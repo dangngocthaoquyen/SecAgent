@@ -134,7 +134,6 @@ export default function GeneratorOnlyPanel({
   const [expandedOriginals, setExpandedOriginals] = useState<Record<string, boolean>>({});
 
   const [datasetName, setDatasetName] = useState('');
-  const [saveConfirmed, setSaveConfirmed] = useState(false);
   const [partialSaveConfirmed, setPartialSaveConfirmed] = useState(false);
   const [saveRecord, setSaveRecord] = useState<PreviewSaveRecord | null>(null);
   const [saveIdempotencyKey, setSaveIdempotencyKey] = useState('');
@@ -168,7 +167,6 @@ export default function GeneratorOnlyPanel({
     setErrorCode('');
     setErrorMessage('');
     setSaveRecord(null);
-    setSaveConfirmed(false);
     setPartialSaveConfirmed(false);
 
     try {
@@ -386,7 +384,7 @@ export default function GeneratorOnlyPanel({
         {
           dataset_name: datasetName.trim(),
           selected_candidate_ids: selectedIds,
-          save_confirmed: saveConfirmed,
+          save_confirmed: true,
           partial_save_confirmed: activePreview.requires_partial_confirmation
             ? partialSaveConfirmed
             : false,
@@ -433,7 +431,6 @@ export default function GeneratorOnlyPanel({
     !pendingEditInfo.validationError &&
     selectedIdsInDraft.length > 0 &&
     datasetName.trim().length > 0 &&
-    saveConfirmed &&
     (!preview?.requires_partial_confirmation || partialSaveConfirmed);
 
   return (
@@ -859,19 +856,6 @@ export default function GeneratorOnlyPanel({
                   disabled={savingDataset}
                   onChange={(e) => setDatasetName(e.target.value)}
                 />
-              </label>
-
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <input
-                  type="checkbox"
-                  aria-label="Confirm explicit save to Dataset Library"
-                  checked={saveConfirmed}
-                  disabled={savingDataset}
-                  onChange={(e) => setSaveConfirmed(e.target.checked)}
-                />
-                <span>
-                  Confirm explicit save of {selectedIdsInDraft.length} selected testcase(s) into Dataset Library
-                </span>
               </label>
 
               {preview.requires_partial_confirmation && (

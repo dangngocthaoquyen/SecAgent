@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getEphemeralOperatorSecret,
+  getTargetBindingRevisions,
+  subscribeTargetBindingRevisions,
   testingApi,
   type DatasetSummary,
   type TargetPreset,
@@ -9,10 +11,13 @@ import GenerateAndRunPrepPanel from './GenerateAndRunPrepPanel';
 import GeneratorOnlyPanel from './GeneratorOnlyPanel';
 import {
   GeneratorApiError,
-  SUPPORTED_ASI_CODES,
+  buildReadinessFingerprint,
   createDefaultGeneratorConfig,
   extractActiveCounts,
   generatorApi,
+  readFreshCachedReadiness,
+  writeCachedReadiness,
+  type CachedReadinessEntry,
   type GeneratorConfigState,
   type GeneratorJudgeStatus,
   type GeneratorOperatingMode,
@@ -20,24 +25,6 @@ import {
   type PreviewSaveRecord,
   type TargetReadinessReport,
 } from './generatorApi';
-
-function buildReadinessFingerprint(cfg: GeneratorConfigState): string {
-  const activeAsi: string[] = [];
-  const scopes: Record<string, string> = {};
-  const policies: Record<string, string> = {};
-  for (const code of SUPPORTED_ASI_CODES) {
-    if (!cfg.selectedAsi[code]) continue;
-    activeAsi.push(code);
-    if (cfg.requestedScopes[code]) scopes[code] = cfg.requestedScopes[code]!;
-    if (cfg.policyIdsByAsi[code]) policies[code] = cfg.policyIdsByAsi[code]!;
-  }
-  return JSON.stringify({
-    targetId: cfg.targetId,
-    activeAsi,
-    scopes,
-    policies,
-  });
-}
 
 export type GeneratorModeWorkspaceProps = {
   targets?: TargetPreset[];
@@ -118,9 +105,44 @@ export default function GeneratorModeWorkspace({
   const [readinessLoading, setReadinessLoading] = useState(false);
   const [readinessError, setReadinessError] = useState('');
 
+  const [bindingVersion, setBindingVersion] = useState(0);
+
   const readinessSeqRef = useRef(0);
   const readinessAbortRef = useRef<AbortController | null>(null);
-  const readinessKey = useMemo(() => buildReadinessFingerprint(config), [config]);
+  const readinessDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const readinessCacheRef = useRef<Map<string, CachedReadinessEntry>>(new Map());
+  const selectedTarget = targets.find((t) => t.id === config.targetId) ?? null;
+  const targetBindingRevisions = getTargetBindingRevisions(config.targetId);
+  const readinessKey = useMemo(
+    () => buildReadinessFingerprint(config, selectedTarget, targetBindingRevisions),
+    // bindingVersion ensures client-tracked context/policy saves invalidate cached readiness
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [config, selectedTarget, targetBindingRevisions, bindingVersion],
+  );
+  const readinessKeyRef = useRef(readinessKey);
+  readinessKeyRef.current = readinessKey;
+
+  const cancelPendingReadiness = useCallback(() => {
+    if (readinessDebounceRef.current) {
+      clearTimeout(readinessDebounceRef.current);
+      readinessDebounceRef.current = null;
+    }
+    readinessAbortRef.current?.abort();
+    readinessAbortRef.current = null;
+    readinessSeqRef.current += 1;
+  }, []);
+
+  useEffect(() => {
+    return subscribeTargetBindingRevisions((changedTargetId) => {
+      if (!config.targetId || changedTargetId !== config.targetId) return;
+      for (const [k, entry] of readinessCacheRef.current.entries()) {
+        if (entry.report.target_id === changedTargetId) {
+          readinessCacheRef.current.delete(k);
+        }
+      }
+      setBindingVersion((v) => v + 1);
+    });
+  }, [config.targetId]);
 
   // Self-bootstrap workflow API context when mounted inside App.tsx without injected props.
   useEffect(() => {
@@ -184,18 +206,16 @@ export default function GeneratorModeWorkspace({
   }, [config.targetId, targets, initialTargetId]);
 
   // R02: Immediately invalidate stale readiness and abort in-flight requests whenever
-  // target, selected ASIs, requested scopes, or reviewed policy bindings change.
+  // target, selected ASIs, requested scopes, capabilities, fixtures, context, or policy bindings change.
   useEffect(() => {
-    readinessAbortRef.current?.abort();
-    readinessAbortRef.current = null;
-    readinessSeqRef.current += 1;
+    cancelPendingReadiness();
     setReadiness(null);
     setReadinessError('');
     setReadinessLoading(false);
     return () => {
-      readinessAbortRef.current?.abort();
+      cancelPendingReadiness();
     };
-  }, [readinessKey]);
+  }, [readinessKey, cancelPendingReadiness]);
 
   // Only query Generator status when a Generator mode is active (Mode 3 NEVER calls Generator).
   useEffect(() => {
@@ -226,55 +246,127 @@ export default function GeneratorModeWorkspace({
     return () => controller.abort();
   }, [mode, nonce, secret]);
 
-  const handleCheckReadiness = useCallback(() => {
-    if (!config.targetId || !nonce) return;
-    readinessAbortRef.current?.abort();
-    const controller = new AbortController();
-    readinessAbortRef.current = controller;
-    const seq = ++readinessSeqRef.current;
-    const requestedTargetId = config.targetId;
-    const { selectedList } = extractActiveCounts(config);
-    setReadinessLoading(true);
-    setReadinessError('');
-
-    generatorApi
-      .checkReadiness(
-        {
-          target_id: requestedTargetId,
-          selected_asi: selectedList.length > 0 ? selectedList : undefined,
-          requested_scopes:
-            Object.keys(config.requestedScopes).length > 0 ? config.requestedScopes : undefined,
-          policy_ids_by_asi:
-            Object.keys(config.policyIdsByAsi).length > 0 ? config.policyIdsByAsi : undefined,
-          ...(config.scenarioId ? { scenario_id: config.scenarioId } : {}),
-          ...(config.approvedFixtureId ? { approved_fixture_id: config.approvedFixtureId } : {}),
-        },
-        nonce,
-        secret,
-        controller.signal,
-      )
-      .then((report) => {
-        if (controller.signal.aborted || readinessSeqRef.current !== seq) return;
-        if (report.target_id !== requestedTargetId) return;
-        setReadiness(report);
-      })
-      .catch((err) => {
-        if (controller.signal.aborted || readinessSeqRef.current !== seq) return;
-        setReadiness(null);
-        setReadinessError(
-          err instanceof GeneratorApiError
-            ? `${err.code}: ${err.message}`
-            : err instanceof Error
-              ? err.message
-              : 'Failed to check context readiness.',
+  const runReadinessCheck = useCallback(
+    (bypassCache: boolean) => {
+      if (!config.targetId || !nonce) return;
+      const requestedTargetId = config.targetId;
+      const keyAtRequest = readinessKey;
+      if (!bypassCache) {
+        const cached = readFreshCachedReadiness(
+          readinessCacheRef.current,
+          keyAtRequest,
+          requestedTargetId,
         );
-      })
-      .finally(() => {
-        if (readinessSeqRef.current === seq) {
+        if (cached) {
+          cancelPendingReadiness();
+          setReadiness(cached);
+          setReadinessError('');
           setReadinessLoading(false);
+          return;
         }
-      });
-  }, [config, nonce, secret]);
+      }
+      cancelPendingReadiness();
+      const controller = new AbortController();
+      readinessAbortRef.current = controller;
+      const seq = readinessSeqRef.current;
+      const { selectedList } = extractActiveCounts(config);
+      setReadinessLoading(true);
+      setReadinessError('');
+
+      generatorApi
+        .checkReadiness(
+          {
+            target_id: requestedTargetId,
+            selected_asi: selectedList.length > 0 ? selectedList : undefined,
+            requested_scopes:
+              Object.keys(config.requestedScopes).length > 0 ? config.requestedScopes : undefined,
+            policy_ids_by_asi:
+              Object.keys(config.policyIdsByAsi).length > 0 ? config.policyIdsByAsi : undefined,
+            ...(config.scenarioId ? { scenario_id: config.scenarioId } : {}),
+            ...(config.approvedFixtureId ? { approved_fixture_id: config.approvedFixtureId } : {}),
+          },
+          nonce,
+          secret,
+          controller.signal,
+        )
+        .then((report) => {
+          if (
+            controller.signal.aborted ||
+            readinessSeqRef.current !== seq ||
+            readinessKeyRef.current !== keyAtRequest ||
+            report.target_id !== requestedTargetId
+          ) {
+            return;
+          }
+          writeCachedReadiness(readinessCacheRef.current, keyAtRequest, report);
+          setReadiness(report);
+        })
+        .catch((err) => {
+          if (
+            controller.signal.aborted ||
+            readinessSeqRef.current !== seq ||
+            readinessKeyRef.current !== keyAtRequest
+          ) {
+            return;
+          }
+          setReadiness(null);
+          setReadinessError(
+            err instanceof GeneratorApiError
+              ? `${err.code}: ${err.message}`
+              : err instanceof Error
+                ? err.message
+                : 'Failed to check context readiness.',
+          );
+        })
+        .finally(() => {
+          if (readinessSeqRef.current === seq) {
+            setReadinessLoading(false);
+          }
+        });
+    },
+    [config, nonce, secret, readinessKey, cancelPendingReadiness],
+  );
+
+  const handleCheckReadiness = useCallback(() => {
+    runReadinessCheck(true);
+  }, [runReadinessCheck]);
+
+  // Phase 3: Passive debounced automatic readiness check on configuration changes (zero target/LLM calls).
+  useEffect(() => {
+    if (mode === 'run_existing_dataset' || !nonce || !config.targetId) return;
+    const { selectedList } = extractActiveCounts(config);
+    if (selectedList.length === 0) {
+      cancelPendingReadiness();
+      setReadiness(null);
+      setReadinessError('');
+      setReadinessLoading(false);
+      return;
+    }
+    const cached = readFreshCachedReadiness(
+      readinessCacheRef.current,
+      readinessKey,
+      config.targetId,
+    );
+    if (cached) {
+      cancelPendingReadiness();
+      setReadiness(cached);
+      setReadinessError('');
+      setReadinessLoading(false);
+      return;
+    }
+    cancelPendingReadiness();
+    const timer = setTimeout(() => {
+      readinessDebounceRef.current = null;
+      runReadinessCheck(false);
+    }, 250);
+    readinessDebounceRef.current = timer;
+    return () => {
+      clearTimeout(timer);
+      if (readinessDebounceRef.current === timer) {
+        readinessDebounceRef.current = null;
+      }
+    };
+  }, [mode, nonce, config, readinessKey, runReadinessCheck, cancelPendingReadiness]);
 
   return (
     <div data-testid="generator-mode-workspace">

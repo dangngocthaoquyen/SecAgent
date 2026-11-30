@@ -10,6 +10,7 @@ import TargetConfiguration from './TargetConfiguration';
 import BatchProgress from './BatchProgress';
 import DatasetLibrary from './DatasetLibrary';
 import SecurityScanWizard from './SecurityScanWizard';
+import type { NewScanDraftState } from './generatorApi';
 function route() {
   const hash = location.hash.slice(1);
   return hash === 'scan' || hash.startsWith('scan/') || hash === 'targets' || hash === 'datasets' || hash === 'generator' || hash === "executions" ||
@@ -21,6 +22,7 @@ function route() {
 export default function App() {
   const [view, setView] = useState(route());
   const [selectedTargetId,setSelectedTargetId]=useState('');
+  const [newScanDraft, setNewScanDraft] = useState<NewScanDraftState | null>(null);
   const generatorAlias = view === 'generator';
   const scanView = view === 'scan' || view.startsWith('scan/') || generatorAlias;
   const scanWorkflowId = view.startsWith('scan/wf/') ? view.slice('scan/wf/'.length) : undefined;
@@ -175,7 +177,7 @@ export default function App() {
           </div>
         </header>
         <main id="main" tabIndex={-1}>
-          {scanView ? <SecurityScanWizard initialRunId={scanRunId} initialWorkflowId={scanWorkflowId} initialTargetId={selectedTargetId} initialSource={generatorAlias ? 'ai_generate' : undefined} onSelectTarget={setSelectedTargetId} onNavigate={navigate}/> : targetsView ? <TargetConfiguration initialTargetId={selectedTargetId} onSelectDataset={setSelectedTargetId}/> : datasetsView ? <DatasetLibrary initialTargetId={selectedTargetId}/> : batchView ? <BatchProgress id={view.slice('batch/'.length)}/> : <>
+          {scanView ? <SecurityScanWizard initialRunId={scanRunId} initialWorkflowId={scanWorkflowId} initialTargetId={selectedTargetId} initialSource={generatorAlias ? 'ai_generate' : undefined} draft={newScanDraft} onDraftChange={setNewScanDraft} onSelectTarget={setSelectedTargetId} onNavigate={navigate}/> : targetsView ? <TargetConfiguration initialTargetId={selectedTargetId} onSelectDataset={setSelectedTargetId}/> : datasetsView ? <DatasetLibrary initialTargetId={selectedTargetId}/> : batchView ? <BatchProgress id={view.slice('batch/'.length)}/> : <>
           <div className="dataset-line">
             <span>
               Selected reporting dataset{" "}

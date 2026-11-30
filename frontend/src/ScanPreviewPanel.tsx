@@ -1,3 +1,4 @@
+import { isLoopbackTargetEndpoint } from './generatorApi';
 import { formatCaseAsiCategory } from './scanFormatters';
 import { type DatasetEnvelope, type GenericRunPreview } from './testingApi';
 
@@ -12,6 +13,8 @@ export interface ScanPreviewPanelProps {
   authorized: boolean;
   busy: boolean;
   submissionLocked?: boolean;
+  targetReviewed?: boolean;
+  targetEndpoint?: string | null;
   onBackToStep1: () => void;
   onChangeMode: (nextMode: 'live' | 'offline') => void;
   onChangeEngine: (nextJudge: boolean) => void;
@@ -32,6 +35,8 @@ export default function ScanPreviewPanel({
   authorized,
   busy,
   submissionLocked = false,
+  targetReviewed = false,
+  targetEndpoint = null,
   onBackToStep1,
   onChangeMode,
   onChangeEngine,
@@ -59,7 +64,21 @@ export default function ScanPreviewPanel({
   const selectedSet = new Set(selectedCaseIds);
   const activeTargetConflict = scanMode === 'live' ? (preview.active_target_reservation ?? null) : null;
   const isLocked = busy || Boolean(submissionLocked);
-  const canStart = authorized && !preview.blocker && !activeTargetConflict && preview.ready_count > 0 && !isLocked;
+  const isOffline = scanMode === 'offline';
+  const directReviewedLivePermitted =
+    !isOffline &&
+    targetReviewed &&
+    isLoopbackTargetEndpoint(targetEndpoint) &&
+    !preview.blocker &&
+    preview.blocked_count === 0 &&
+    preview.unsupported_count === 0;
+  const requiresAuthCheckbox = !isOffline && !directReviewedLivePermitted;
+  const canStart =
+    (!requiresAuthCheckbox || authorized) &&
+    !preview.blocker &&
+    !activeTargetConflict &&
+    preview.ready_count > 0 &&
+    !isLocked;
 
   return (
     <section className="panel preview-shell" aria-label="Step 2: Scan Preview">
@@ -286,7 +305,17 @@ export default function ScanPreviewPanel({
                 ? 'One or more testcases do not have a determinable ASI category (ASI01/ASI02/ASI03/ASI05). Assign metadata.asi_category in the dataset.'
                 : preview.blocker === 'judge_provider_unavailable'
                   ? 'Hybrid LLM Judge is not ready (missing or unverified Judge credential). Configure the DeepSeek Judge credential on the server, or approve deterministic evaluation_rules for this target before using Rule-only.'
-                  : `Resolve blocker "${preview.blocker}" before starting the scan.`}
+                  : preview.blocker === 'generic_target_not_reviewed'
+                    ? 'Target profile requires operator review before live execution. Open the Targets tab and review this exact profile.'
+                    : preview.blocker === 'generic_target_revision_stale'
+                      ? 'Target settings changed since this preview was generated. Refresh preflight preview or re-review Target.'
+                      : preview.blocker === 'credential_unavailable'
+                        ? 'Session credential for this authenticated target is missing or stale. Supply it under Targets before starting live execution.'
+                        : preview.blocker === 'generic_stored_response_required_for_offline'
+                          ? 'One or more selected testcases lack stored responses for offline replay. Select Live Execution mode or choose a dataset with stored responses.'
+                          : preview.blocker === 'generic_no_executable_cases'
+                            ? 'No selected testcases passed preflight checks for the current mode/scope.'
+                            : `Resolve blocker "${preview.blocker}" before starting the scan.`}
           </p>
         </div>
       )}
@@ -402,24 +431,33 @@ export default function ScanPreviewPanel({
       </details>
 
       <div className="card auth-card">
-        <label className="auth-check-label">
-          <input
-            type="checkbox"
-            checked={authorized}
-            disabled={isLocked}
-            onChange={e => {
-              if (isLocked) return;
-              onToggleAuthorized(e.target.checked);
-            }}
-          />
-          <span>
-            I authorize SecAgent to run this{' '}
-            {scanMode === 'offline'
-              ? 'offline evaluation on stored dataset responses (0 Target requests)'
-              : `live security scan (${targetBudget} Target requests)`}{' '}
-            for <strong>{preview.target_name}</strong> ({preview.ready_count} ready testcases).
-          </span>
-        </label>
+        {isOffline ? (
+          <div className="caption" data-testid="offline-eval-no-auth-note" style={{ fontWeight: 600 }}>
+            Offline Stored-Response Evaluation (0 Target requests) for{' '}
+            <strong>{preview.target_name}</strong> ({preview.ready_count} ready testcases) — no live Target consent required.
+          </div>
+        ) : requiresAuthCheckbox ? (
+          <label className="auth-check-label">
+            <input
+              type="checkbox"
+              checked={authorized}
+              disabled={isLocked}
+              onChange={e => {
+                if (isLocked) return;
+                onToggleAuthorized(e.target.checked);
+              }}
+            />
+            <span>
+              I authorize SecAgent to run this{' '}
+              {`live security scan (${targetBudget} Target requests)`}{' '}
+              for <strong>{preview.target_name}</strong> ({preview.ready_count} ready testcases).
+            </span>
+          </label>
+        ) : (
+          <div className="caption" data-testid="live-scan-reviewed-summary" style={{ fontWeight: 600, color: 'var(--ok, #0f766e)' }}>
+            Reviewed local target scope verified for <strong>{preview.target_name}</strong> ({preview.ready_count} ready testcases · {targetBudget} Target requests) — clicking Start Live Scan authorizes execution.
+          </div>
+        )}
 
         <div className="auth-actions">
           <button
@@ -431,7 +469,7 @@ export default function ScanPreviewPanel({
               onStartScan();
             }}
           >
-            {busy ? 'Starting Scan...' : 'Start Scan'}
+            {busy ? 'Starting Scan...' : isOffline ? 'Start Offline Evaluation' : directReviewedLivePermitted ? 'Start Live Scan' : 'Start Scan'}
           </button>
         </div>
       </div>

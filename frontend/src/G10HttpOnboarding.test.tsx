@@ -939,9 +939,7 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
     await waitFor(() => expect((previewBtn as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(previewBtn);
 
-    const authCheckbox = await screen.findByRole('checkbox', { name: /I authorize SecAgent to run this/i });
-    fireEvent.click(authCheckbox);
-    const startBtn = screen.getByRole('button', { name: 'Start Scan' });
+    const startBtn = await screen.findByRole('button', { name: /Start Live Scan|Start Scan/i });
     fireEvent.click(startBtn);
 
     await waitFor(() => expect(startSpy).toHaveBeenCalledWith(
@@ -955,6 +953,6 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
     ));
     // Stale credential rejection clears preview & forces fresh preview/re-confirmation!
     expect(await screen.findByText(/generic_session_credential_stale/i)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Start Scan' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Start Live Scan|Start Scan/i })).toBeNull();
   });
 });

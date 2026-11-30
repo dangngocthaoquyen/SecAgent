@@ -619,6 +619,8 @@ class ManagedTargetCatalog(TargetCatalog):
             revision_names = dict(self._state.revision_names)
             if metadata_only and profile.id not in revision_names:
                 revision_names[profile.id] = existing.name
+            elif not metadata_only:
+                revision_names.pop(profile.id, None)
             reviews = (list(self._state.reviews) if metadata_only else
                        [r for r in self._state.reviews if r.target_id != profile.id])
             platform_sources = dict(self._state.platform_sources)

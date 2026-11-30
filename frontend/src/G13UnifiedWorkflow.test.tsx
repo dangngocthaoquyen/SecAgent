@@ -395,8 +395,7 @@ describe('G13 Unified Security Testing Workflow (P0 + P1 + P2)', () => {
     });
 
     render(<SecurityScanWizard initialSource="ai_generate" />);
-    const consent = await screen.findByLabelText(/Confirm authorized Generate and Run scope/i);
-    fireEvent.click(consent);
+    expect(await screen.findByTestId('generate-and-run-approved-scope-summary')).toBeInTheDocument();
 
     const submitBtn = screen.getByTestId('generate-and-run-submit-btn');
     await waitFor(() => expect(submitBtn).toBeEnabled());
@@ -475,8 +474,7 @@ describe('G13 Unified Security Testing Workflow (P0 + P1 + P2)', () => {
     const banner = await screen.findByTestId('scan-active-target-banner');
     expect(banner).toHaveTextContent(activeWfId);
 
-    const consent = await screen.findByLabelText(/Confirm authorized Generate and Run scope/i);
-    fireEvent.click(consent);
+    expect(await screen.findByTestId('generate-and-run-approved-scope-summary')).toBeInTheDocument();
     expect(screen.getByTestId('generate-and-run-submit-btn')).toBeDisabled();
 
     fireEvent.click(screen.getByTestId('open-active-execution-btn'));

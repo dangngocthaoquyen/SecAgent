@@ -392,7 +392,7 @@ describe('G20 Phase 2 Scenario Selector, Fixture Gating, and 15-vs-20 Partial Ho
     fireEvent.change(screen.getByLabelText('Approved lab fixture'), {
       target: { value: 'flight-html' },
     });
-    fireEvent.click(screen.getByLabelText('Confirm authorized Generate and Run scope'));
+    expect(screen.getByTestId('generate-and-run-approved-scope-summary')).toBeTruthy();
     fireEvent.click(screen.getByTestId('generate-and-run-submit-btn'));
 
     await waitFor(() => expect(startSpy).toHaveBeenCalledTimes(1));

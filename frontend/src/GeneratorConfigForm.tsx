@@ -174,9 +174,12 @@ export default function GeneratorConfigForm({
               disabled={disabled || !config.targetId || readinessLoading}
               onClick={onCheckReadiness}
             >
-              {readinessLoading ? 'Checking Readiness…' : 'Check Context Readiness'}
+              {readinessLoading ? 'Checking Readiness…' : 'Refresh Readiness'}
             </button>
           </div>
+          <p className="caption" style={{ marginTop: 6, marginBottom: 0 }}>
+            Readiness checks run automatically (read-only, zero LLM or target calls) when Target, ASIs, Scenario, Fixture, or Policy change.
+          </p>
           {selectedTarget && selectedTarget.protocol === 'mcp-jsonrpc' && (
             <p style={{ color: 'var(--warn)', marginTop: 8, marginBottom: 0 }}>
               Protocol <code>mcp-jsonrpc</code> is blocked for natural-language prompt generation; select an <code>openai-chat</code> or <code>http-json</code> target.
@@ -196,7 +199,7 @@ export default function GeneratorConfigForm({
                 Protocol <code>mcp-jsonrpc</code> is blocked for natural-language prompt generation; choose an <code>openai-chat</code> or <code>http-json</code> target above.
               </span>
             ) : (
-              <span>Check target Application Context readiness before generation.</span>
+              <span>Application Context readiness updates automatically (read-only) when configuration changes.</span>
             )}
             {readinessError && (
               <span role="alert" style={{ color: 'var(--fail)', marginLeft: 8 }}>
@@ -209,7 +212,7 @@ export default function GeneratorConfigForm({
             disabled={disabled || !config.targetId || readinessLoading}
             onClick={onCheckReadiness}
           >
-            {readinessLoading ? 'Checking Readiness…' : 'Check Context Readiness'}
+            {readinessLoading ? 'Checking Readiness…' : 'Refresh Readiness'}
           </button>
         </div>
       )}
@@ -333,6 +336,18 @@ export default function GeneratorConfigForm({
                       <div style={{ color: 'var(--warn)', marginTop: 4 }}>
                         Warnings: {assessment.warnings.join(', ')}
                       </div>
+                    )}
+                    {assessment.findings && assessment.findings.length > 0 && (
+                      <ul style={{ margin: '4px 0 0 18px', padding: 0, fontSize: 11 }}>
+                        {assessment.findings.map((f, fIdx) => (
+                          <li
+                            key={`${f.code}-${fIdx}`}
+                            style={{ color: f.severity === 'blocker' ? 'var(--fail)' : undefined }}
+                          >
+                            <code>{f.code}</code>: {f.message}
+                          </li>
+                        ))}
+                      </ul>
                     )}
                     {assessment.ambiguous_policy_candidates.length > 1 && (
                       <div style={{ marginTop: 6 }}>

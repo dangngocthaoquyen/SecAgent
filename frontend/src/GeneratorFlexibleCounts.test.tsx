@@ -406,8 +406,7 @@ describe('Generator Flexible Per-ASI Counts (Phase 1)', () => {
     });
 
     render(<GenerateAndRunHarness />);
-    const authCheckbox = screen.getByLabelText('Confirm authorized Generate and Run scope');
-    fireEvent.click(authCheckbox);
+    expect(screen.getByTestId('generate-and-run-approved-scope-summary')).toBeInTheDocument();
 
     const asi01Check = screen.getByLabelText('Select ASI01');
     const asi03Check = screen.getByLabelText('Select ASI03');

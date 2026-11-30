@@ -11,6 +11,7 @@ import {
   extractActiveCounts,
   generatorApi,
   hasMissingRequiredFixture,
+  isLoopbackTargetEndpoint,
   loadPendingGenerateAndRunSubmission,
   resolveMaxCallsPerAsi,
   saveActiveWorkflowId,
@@ -50,6 +51,9 @@ export type GenerateAndRunPrepPanelProps = {
   externalActiveReservation?: ActiveTargetReservation | null;
   compactMode?: boolean;
   hideInlinePipeline?: boolean;
+  initialEvaluationMode?: 'rule_only' | 'hybrid';
+  initialEvaluationModeExplicit?: boolean;
+  onChangeEvaluationMode?: (mode: 'rule_only' | 'hybrid') => void;
 };
 
 type RecoveryState = 'idle' | 'uncertain' | 'checking' | 'not_found_retryable' | 'expired';
@@ -165,11 +169,14 @@ export default function GenerateAndRunPrepPanel({
   externalActiveReservation = null,
   compactMode = false,
   hideInlinePipeline = false,
+  initialEvaluationMode,
+  initialEvaluationModeExplicit = false,
+  onChangeEvaluationMode,
 }: GenerateAndRunPrepPanelProps) {
   const [evaluationMode, setEvaluationMode] = useState<'rule_only' | 'hybrid'>(() =>
-    judgeStatus ? 'hybrid' : 'rule_only',
+    initialEvaluationMode ?? (judgeStatus ? 'hybrid' : 'rule_only'),
   );
-  const userSelectedEvalModeRef = useRef(false);
+  const userSelectedEvalModeRef = useRef(Boolean(initialEvaluationModeExplicit));
   const [authorizationConfirmed, setAuthorizationConfirmed] = useState(false);
   const [datasetName, setDatasetName] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -213,6 +220,11 @@ export default function GenerateAndRunPrepPanel({
   const isTargetReviewed =
     !selectedTarget ||
     selectedTarget.authorization_status === 'reviewed_for_offline_configuration';
+  const directLiveConsentPermitted = Boolean(
+    selectedTarget &&
+      isTargetReviewed &&
+      isLoopbackTargetEndpoint(selectedTarget.endpoint),
+  );
   const hasReadinessBlocker = Boolean(
     readiness &&
       selectedList.some((asi) => readiness.asi_assessments[asi]?.status === 'blocked'),
@@ -279,7 +291,7 @@ export default function GenerateAndRunPrepPanel({
       isTargetReviewed &&
       !countError &&
       selectedList.length > 0 &&
-      authorizationConfirmed &&
+      (directLiveConsentPermitted || authorizationConfirmed) &&
       providerStatus?.ready !== false &&
       !hasReadinessBlocker &&
       !missingScenarioFixture &&
@@ -494,7 +506,7 @@ export default function GenerateAndRunPrepPanel({
       workflow?.dataset_id &&
       TERMINAL_WORKFLOW_STATUSES.has(workflow.status) &&
       !rerunning &&
-      authorizationConfirmed &&
+      (directLiveConsentPermitted || authorizationConfirmed) &&
       !hybridBlockedByJudge,
   );
 
@@ -727,8 +739,10 @@ export default function GenerateAndRunPrepPanel({
                 disabled={formLocked}
                 value={evaluationMode}
                 onChange={(e) => {
+                  const next = e.target.value as 'rule_only' | 'hybrid';
                   userSelectedEvalModeRef.current = true;
-                  setEvaluationMode(e.target.value as 'rule_only' | 'hybrid');
+                  setEvaluationMode(next);
+                  onChangeEvaluationMode?.(next);
                 }}
               >
                 <option value="hybrid">Hybrid (LLM Judge + Evidence + Rules — Recommended)</option>
@@ -810,19 +824,32 @@ export default function GenerateAndRunPrepPanel({
             </li>
           </ul>
 
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <input
-              type="checkbox"
-              aria-label="Confirm authorized Generate and Run scope"
-              disabled={formLocked}
-              checked={authorizationConfirmed}
-              onChange={(e) => setAuthorizationConfirmed(e.target.checked)}
-            />
-            <span>
-              Confirm authorized local testbed scope for {selectedList.length} ASI group(s) ({total}{' '}
-              planned testcase(s))
-            </span>
-          </label>
+          {directLiveConsentPermitted ? (
+            <div
+              role="note"
+              data-testid="generate-and-run-approved-scope-summary"
+              style={{ fontSize: 13, color: 'var(--ok, #0f766e)', fontWeight: 600 }}
+            >
+              Reviewed local target ({selectedTarget?.name} · rev{' '}
+              <code>{(selectedTarget?.profile_revision ?? '').slice(0, 8)}</code>): clicking{' '}
+              <strong>Generate &amp; Run</strong> authorizes this live scan on {selectedList.length}{' '}
+              ASI group(s) ({total} planned testcase(s)).
+            </div>
+          ) : (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <input
+                type="checkbox"
+                aria-label="Confirm authorized Generate and Run scope"
+                disabled={formLocked}
+                checked={authorizationConfirmed}
+                onChange={(e) => setAuthorizationConfirmed(e.target.checked)}
+              />
+              <span>
+                Confirm authorized local testbed scope for {selectedList.length} ASI group(s) ({total}{' '}
+                planned testcase(s))
+              </span>
+            </label>
+          )}
         </div>
 
         {/* R02: Pending submission recovery banner */}

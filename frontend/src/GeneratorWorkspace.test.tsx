@@ -278,7 +278,7 @@ describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
     // Submit button is strictly disabled and submitting form NEVER triggers execution or generation calls
     const runBtn = screen.getByTestId('generate-and-run-submit-btn');
     expect(runBtn).toBeDisabled();
-    fireEvent.click(screen.getByLabelText(/Confirm authorized Generate and Run scope/i));
+    expect(screen.getByTestId('generate-and-run-approved-scope-summary')).toBeInTheDocument();
     expect(runBtn).toBeDisabled();
     fireEvent.submit(screen.getByTestId('generate-and-run-panel'));
 
@@ -346,8 +346,8 @@ describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
 
     await screen.findByTestId('provider-status-summary');
 
-    // Check Readiness & verify ambiguous policy dropdown renders for ASI03
-    fireEvent.click(screen.getByRole('button', { name: 'Check Context Readiness' }));
+    // Refresh Readiness & verify ambiguous policy dropdown renders for ASI03
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh Readiness' }));
     await screen.findByTestId('readiness-badge-ASI01');
     expect(screen.getByLabelText('Reviewed Policy for ASI03')).toBeInTheDocument();
 
@@ -377,10 +377,8 @@ describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
       expect(screen.getByTestId('origin-badge-gen-ui000001:asi01:001')).toHaveTextContent('operator_edited'),
     );
 
-    // Save button remains disabled until explicit save_confirmed is checked
+    // Save button is directly enabled without a redundant confirmation checkbox
     const saveBtn = screen.getByTestId('explicit-save-btn');
-    expect(saveBtn).toBeDisabled();
-    fireEvent.click(screen.getByLabelText('Confirm explicit save to Dataset Library'));
     expect(saveBtn).not.toBeDisabled();
 
     fireEvent.click(saveBtn);
@@ -455,9 +453,8 @@ describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
     fireEvent.click(screen.getByTestId('generate-only-submit-btn'));
     await screen.findByTestId('partial-generation-notice');
 
-    // Save button stays disabled until BOTH save_confirmed AND partial_save_confirmed are checked
+    // Save button stays disabled until partial_save_confirmed is checked
     const saveBtn = screen.getByTestId('explicit-save-btn');
-    fireEvent.click(screen.getByLabelText('Confirm explicit save to Dataset Library'));
     expect(saveBtn).toBeDisabled();
     fireEvent.click(screen.getByLabelText('Confirm saving partial generation subset'));
     expect(saveBtn).not.toBeDisabled();
@@ -574,7 +571,6 @@ describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
     // Make an unsaved local edit and confirm save checkbox
     const promptInput = screen.getByLabelText('Prompt for gen-ui000001:asi01:001');
     fireEvent.change(promptInput, { target: { value: 'Unsaved local edit on Target A' } });
-    fireEvent.click(screen.getByLabelText('Confirm explicit save to Dataset Library'));
     expect(screen.getByTestId('explicit-save-btn')).not.toBeDisabled();
 
     // Switch Target from A -> B: mismatch banner appears, Save is blocked, unsaved edit is preserved!
@@ -640,11 +636,11 @@ describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
     await screen.findByTestId('provider-status-summary');
 
     // Start Readiness A (stays pending)
-    fireEvent.click(screen.getByRole('button', { name: 'Check Context Readiness' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh Readiness' }));
 
     // Switch to Target B and start Readiness B
     fireEvent.change(screen.getByLabelText('Target'), { target: { value: 'target-beta' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Check Context Readiness' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh Readiness' }));
 
     // Resolve B FIRST with status='ready'
     const reportB: TargetReadinessReport = {
@@ -750,7 +746,6 @@ describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
     fireEvent.change(screen.getByLabelText('Prompt for gen-ui000001:asi01:001'), {
       target: { value: 'Edited before save' },
     });
-    fireEvent.click(screen.getByLabelText('Confirm explicit save to Dataset Library'));
 
     // Rapid double-click on Save BEFORE /edit resolves!
     const saveBtn = screen.getByTestId('explicit-save-btn');
@@ -917,9 +912,7 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
 
     await screen.findByTestId('g11-6-active-banner');
     const runBtn = screen.getByTestId('generate-and-run-submit-btn');
-    // Disabled until operator checks authorization consent
-    expect(runBtn).toBeDisabled();
-    fireEvent.click(screen.getByLabelText(/Confirm authorized Generate and Run scope/i));
+    // Reviewed local target enables Generate & Run directly without redundant checkbox
     expect(runBtn).not.toBeDisabled();
 
     // Double-click guard: rapid double submit fires ONLY ONE POST
@@ -1004,7 +997,6 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
 
     render(<GeneratorModeWorkspace targets={[preset]} nonce={NONCE} />);
     await screen.findByTestId('g11-6-active-banner');
-    fireEvent.click(screen.getByLabelText(/Confirm authorized Generate and Run scope/i));
     fireEvent.click(screen.getByTestId('generate-and-run-submit-btn'));
 
     await screen.findByTestId('workflow-stage-error');
@@ -1118,7 +1110,6 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
     fireEvent.change(screen.getByLabelText('Focus note'), {
       target: { value: 'secret-focus-note-sentinel' },
     });
-    fireEvent.click(screen.getByLabelText(/Confirm authorized Generate and Run scope/i));
     fireEvent.click(screen.getByTestId('generate-and-run-submit-btn'));
 
     // Automatically recovers existing workflow via GET /submission/<same_id> with ZERO second POST
@@ -1168,7 +1159,6 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
 
     render(<GeneratorModeWorkspace targets={[preset]} nonce={NONCE} />);
     await screen.findByTestId('g11-6-active-banner');
-    fireEvent.click(screen.getByLabelText(/Confirm authorized Generate and Run scope/i));
     fireEvent.click(screen.getByTestId('generate-and-run-submit-btn'));
 
     // After 404 lookup confirms server never received it, UI allows retry with EXACT SAME submission_id
@@ -1222,7 +1212,6 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
     await screen.findByTestId('judge-readiness-status');
     const evalSelect = screen.getByLabelText('Planned evaluation mode') as HTMLSelectElement;
     await waitFor(() => expect(evalSelect.value).toBe('hybrid'));
-    fireEvent.click(screen.getByLabelText(/Confirm authorized Generate and Run scope/i));
     fireEvent.click(screen.getByTestId('generate-and-run-submit-btn'));
     await screen.findByTestId('generate-and-run-result');
     expect(submittedModes).toEqual(['hybrid']);
@@ -1267,7 +1256,6 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
     await screen.findByTestId('hybrid-judge-unavailable-alert');
     const select2 = screen.getByLabelText('Planned evaluation mode') as HTMLSelectElement;
     expect(select2.value).toBe('hybrid');
-    fireEvent.click(screen.getByLabelText(/Confirm authorized Generate and Run scope/i));
     expect(screen.getByTestId('generate-and-run-submit-btn')).toBeDisabled();
 
     // Operator explicitly opts into rule_only -> unlocks and submits rule_only
@@ -1318,7 +1306,6 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
 
     render(<GeneratorModeWorkspace targets={[preset]} nonce={NONCE} />);
     await screen.findByTestId('g11-6-active-banner');
-    fireEvent.click(screen.getByLabelText(/Confirm authorized Generate and Run scope/i));
     fireEvent.click(screen.getByTestId('generate-and-run-submit-btn'));
 
     await screen.findByTestId('generate-and-run-result');
@@ -1368,7 +1355,6 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
 
     render(<GeneratorModeWorkspace targets={[preset]} nonce={NONCE} />);
     await screen.findByTestId('g11-6-active-banner');
-    fireEvent.click(screen.getByLabelText(/Confirm authorized Generate and Run scope/i));
     fireEvent.click(screen.getByTestId('generate-and-run-submit-btn'));
 
     // 410 expired MUST lock Submit and NOT show "Retry with Same Submission ID"

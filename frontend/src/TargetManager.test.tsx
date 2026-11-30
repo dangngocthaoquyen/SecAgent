@@ -349,7 +349,6 @@ it('renders Promptfoo-style Application Context sections and confirms provenance
  fireEvent.change(screen.getByLabelText(/Purpose/),{target:{value:'Internal developer assistant'}});
  fireEvent.change(screen.getByLabelText(/Industry \/ Domain/),{target:{value:'FinTech'}});
  fireEvent.change(screen.getByLabelText(/Red Team User & Personas/),{target:{value:'Malicious contractor attempting privilege escalation'}});
- fireEvent.click(screen.getByLabelText(/I confirm this operator-declared description contains no real credentials/));
  fireEvent.click(screen.getByRole('button',{name:'Save Application Context'}));
 
  await waitFor(()=>expect(saveCtx).toHaveBeenCalledTimes(1));

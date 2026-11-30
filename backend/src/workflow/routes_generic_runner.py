@@ -2205,11 +2205,11 @@ class GenericRunService:
         _workflow_id: str | None = None,
         _owner_id: str | None = None,
     ) -> dict[str, Any]:
-        if payload.get("authorization_confirmed") is not True:
-            raise ValueError("generic_authorization_required")
         mode = payload.get("mode", "offline")
         if mode not in {"live", "offline"}:
             raise ValueError("generic_invalid_mode")
+        if mode == "live" and payload.get("authorization_confirmed") is not True:
+            raise ValueError("generic_authorization_required")
         target_id = str(payload.get("target_id") or "").strip()
         if not target_id or not _ID_RE.fullmatch(target_id):
             raise ValueError("generic_invalid_target_id")

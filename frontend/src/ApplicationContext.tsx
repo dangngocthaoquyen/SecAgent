@@ -1,5 +1,5 @@
 import {useEffect,useState,type FormEvent} from 'react';
-import {testingApi,type ApplicationContextDraft,type ApplicationContextRecord,type DiscoveryResult,type FieldProvenance,type TargetPreset} from './testingApi';
+import {recordTargetBindingRevision,testingApi,type ApplicationContextDraft,type ApplicationContextRecord,type DiscoveryResult,type FieldProvenance,type TargetPreset} from './testingApi';
 
 type TextFieldKey = Exclude<keyof ApplicationContextDraft,'target_id'|'target_revision'|'field_provenance'>;
 
@@ -74,16 +74,24 @@ function blank(target:TargetPreset):ApplicationContextDraft{
  };
 }
 
+const OBVIOUS_CREDENTIAL_RE=/-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S+/i;
+
 export default function ApplicationContext({target,nonce,secret,discovery}:{target:TargetPreset;nonce:string;secret:string;discovery?:DiscoveryResult|null}){
  const [draft,setDraft]=useState<ApplicationContextDraft>(()=>blank(target));
  const [record,setRecord]=useState<ApplicationContextRecord|null>(null);
  const [status,setStatus]=useState<'current'|'stale'>('current');
- const [confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false);
+ const [busy,setBusy]=useState(false);
  const [message,setMessage]=useState(''),[error,setError]=useState('');
 
+ const secretWarning=ALL_KEYS.some(k=>{
+  const v=draft[k];
+  return typeof v==='string'&&OBVIOUS_CREDENTIAL_RE.test(v);
+ });
+
  useEffect(()=>{
-  setDraft(blank(target));setRecord(null);setStatus('current');setConfirmed(false);setMessage('');setError('');
+  setDraft(blank(target));setRecord(null);setStatus('current');setMessage('');setError('');
   testingApi.getApplicationContext(target.id,secret,nonce).then(row=>{
+   recordTargetBindingRevision(target.id,{applicationContextRevision:row.context?.revision_sha256??null});
    setRecord(row.context);setStatus(row.binding_status);
    if(row.context)setDraft({...blank(target),...row.context.draft,target_revision:target.profile_revision});
   }).catch(e=>setError(e instanceof Error?e.message:'Application Context unavailable.'));
@@ -105,12 +113,11 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
    available_tools:draft.available_tools||tools,
    field_provenance:nextProv,
   });
-  setConfirmed(false);
   setMessage('Imported discovered suggestions as unverified metadata. Review and save to confirm for evaluation.');
  }
 
  async function save(e:FormEvent){
-  e.preventDefault();if(!confirmed||busy)return;setBusy(true);setMessage('');setError('');
+  e.preventDefault();if(busy)return;setBusy(true);setMessage('');setError('');
   const confirmedProv:Record<string,FieldProvenance>={};
   for(const k of ALL_KEYS){
    const val=draft[k];
@@ -121,8 +128,9 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
     {...draft,target_revision:target.profile_revision,field_provenance:confirmedProv},
     record?.revision_sha256??null,secret,nonce,
    );
+   recordTargetBindingRevision(target.id,{applicationContextRevision:saved.revision_sha256,bumpEpoch:true});
    setRecord(saved);setDraft({...blank(target),...saved.draft,target_revision:target.profile_revision});
-   setStatus('current');setConfirmed(false);
+   setStatus('current');
    setMessage('Application Context saved (operator_confirmed). Ready for security scan evaluation context.');
   }catch(e){setError(e instanceof Error?e.message:'Application Context could not be saved.');}
   finally{setBusy(false);}
@@ -161,14 +169,15 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
         if(e.target.value.trim())nextProv[key]='operator_confirmed';
         else delete nextProv[key];
         setDraft({...draft,[key]:e.target.value,field_provenance:nextProv});
-        setConfirmed(false);setMessage('');
+        setMessage('');
        }}/>
       </label>;
      })}
     </fieldset>
    ))}
-   <label className="target-consent"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/><span>I confirm this operator-declared description contains no real credentials or secrets.</span></label>
-   <button type="submit" disabled={!confirmed||busy}>Save Application Context</button>
+   {secretWarning&&<p role="alert" data-testid="app-context-secret-warning" className="notice warn">Potential credential-like syntax detected (basic pattern check only — not exhaustive proof that secrets are absent). Remove API keys, tokens, passwords, or private keys before saving.</p>}
+   <p className="caption">Confirmed Application Context may be transmitted to the configured external Generator LLM during testcase generation. Do not enter real credentials or secrets; server-side secret screening also rejects obvious patterns.</p>
+   <button type="submit" disabled={busy}>Save Application Context</button>
   </form>
   {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}
  </section>;

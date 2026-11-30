@@ -14,20 +14,25 @@ import {
 } from './ScanProgressComponents';
 import ScanResultsView from './ScanResultsView';
 import {
+ buildReadinessFingerprint,
  clearActiveWorkflowId,
  createDefaultGeneratorConfig,
  extractActiveCounts,
  generatorApi,
  GeneratorApiError,
+ isLoopbackTargetEndpoint,
  LIVE_GENERATE_AND_RUN_STAGES,
  loadActiveWorkflowId,
+ readFreshCachedReadiness,
  saveActiveWorkflowId,
- SUPPORTED_ASI_CODES,
+ writeCachedReadiness,
  type ActiveTargetReservation,
+ type CachedReadinessEntry,
  type GenerateAndRunSnapshot,
  type GeneratorConfigState,
  type GeneratorJudgeStatus,
  type GeneratorProviderStatus,
+ type NewScanDraftState,
  type PreviewSaveRecord,
  type StageStatus,
  type TargetReadinessReport,
@@ -37,9 +42,11 @@ import {
  clearPendingScanSubmission,
  consumeScanHandoff,
  getEphemeralOperatorSecret,
+ getTargetBindingRevisions,
  loadPendingScanSubmission,
  savePendingScanSubmission,
  setEphemeralOperatorSecret,
+ subscribeTargetBindingRevisions,
  testingApi,
  type DatasetEnvelope,
  type DatasetSummary,
@@ -58,19 +65,6 @@ type TestSource = 'ai_generate' | 'existing_dataset' | 'import_dataset';
 const TERMINAL_RUN_STATUSES=new Set(['completed','failed','interrupted','cancelled']);
 const TERMINAL_WORKFLOW_STATUSES=new Set(['completed','failed','blocked','partial_stopped','interrupted','cancelled']);
 const WORKFLOW_ID_RE=/^gnr-[a-f0-9]{32}$/;
-
-function buildReadinessFingerprint(cfg:GeneratorConfigState):string{
- const activeAsi:string[]=[];
- const scopes:Record<string,string>={};
- const policies:Record<string,string>={};
- for(const code of SUPPORTED_ASI_CODES){
-  if(!cfg.selectedAsi[code])continue;
-  activeAsi.push(code);
-  if(cfg.requestedScopes[code])scopes[code]=cfg.requestedScopes[code]!;
-  if(cfg.policyIdsByAsi[code])policies[code]=cfg.policyIdsByAsi[code]!;
- }
- return JSON.stringify({targetId:cfg.targetId,activeAsi,scopes,policies});
-}
 
 function stageChipColor(status:StageStatus):string{
  if(status==='completed')return 'var(--ok, #0f766e)';
@@ -95,6 +89,8 @@ export default function SecurityScanWizard({
  initialTargetId,
  initialDatasetId,
  initialSource,
+ draft,
+ onDraftChange,
  onSelectTarget,
  onNavigate,
  maxPollRetries=5,
@@ -104,15 +100,17 @@ export default function SecurityScanWizard({
  initialTargetId?:string;
  initialDatasetId?:string;
  initialSource?:TestSource;
+ draft?:NewScanDraftState|null;
+ onDraftChange?:(next:NewScanDraftState)=>void;
  onSelectTarget?:(targetId:string)=>void;
  onNavigate?:(next:string)=>void;
  maxPollRetries?:number;
 }={}){
  const [step,setStep]=useState<ScanStep>(initialRunId||initialWorkflowId?3:1);
  const [testSource,setTestSource]=useState<TestSource>(
-  initialSource??(initialDatasetId?'existing_dataset':'existing_dataset'),
+  initialSource??(initialDatasetId?'existing_dataset':(draft?.testSource??'existing_dataset')),
  );
- const [aiSubMode,setAiSubMode]=useState<'generate_and_run'|'generate_only'>('generate_and_run');
+ const [aiSubMode,setAiSubMode]=useState<'generate_and_run'|'generate_only'>(draft?.aiSubMode??'generate_and_run');
  const [nonce,setNonce]=useState('');
  const [secret,setSecret]=useState(()=>getEphemeralOperatorSecret());
  const [unlocked,setUnlocked]=useState(()=>Boolean(getEphemeralOperatorSecret()));
@@ -125,13 +123,18 @@ export default function SecurityScanWizard({
  const [savedRuns,setSavedRuns]=useState<GenericRunSummary[]>([]);
  const [activeWorkflows,setActiveWorkflows]=useState<GenerateAndRunSnapshot[]>([]);
  const [activeReservations,setActiveReservations]=useState<ActiveTargetReservation[]>([]);
- const [selectedTargetId,setSelectedTargetId]=useState(initialTargetId||'');
- const [selectedDatasetId,setSelectedDatasetId]=useState(initialDatasetId||'');
+ const [selectedTargetId,setSelectedTargetId]=useState(initialTargetId||draft?.genConfig.targetId||'');
+ const [selectedDatasetId,setSelectedDatasetId]=useState(initialDatasetId||draft?.selectedDatasetId||'');
  const [datasetDetail,setDatasetDetail]=useState<DatasetEnvelope|null>(null);
+ const [datasetLoading,setDatasetLoading]=useState(false);
  const [pendingTestcaseIds,setPendingTestcaseIds]=useState<string[]|null>(null);
 
  // Source #1 (AI Generate) state
- const [genConfig,setGenConfig]=useState<GeneratorConfigState>(()=>createDefaultGeneratorConfig(initialTargetId||''));
+ const [genConfig,setGenConfig]=useState<GeneratorConfigState>(()=>
+  draft?.genConfig
+   ?{...draft.genConfig,targetId:initialTargetId||draft.genConfig.targetId}
+   :createDefaultGeneratorConfig(initialTargetId||''),
+ );
  const [genProviderStatus,setGenProviderStatus]=useState<GeneratorProviderStatus|null>(null);
  const [genJudgeStatus,setGenJudgeStatus]=useState<GeneratorJudgeStatus|null>(null);
  const [genAndRunAvailable,setGenAndRunAvailable]=useState(false);
@@ -140,8 +143,42 @@ export default function SecurityScanWizard({
  const [genReadinessLoading,setGenReadinessLoading]=useState(false);
  const [genReadinessError,setGenReadinessError]=useState('');
  const genReadinessSeqRef=useRef(0);
+ const [genBindingVersion,setGenBindingVersion]=useState(0);
  const genReadinessAbortRef=useRef<AbortController|null>(null);
- const genReadinessKey=useMemo(()=>buildReadinessFingerprint(genConfig),[genConfig]);
+ const genReadinessDebounceRef=useRef<ReturnType<typeof setTimeout>|null>(null);
+ const genReadinessCacheRef=useRef<Map<string,CachedReadinessEntry>>(new Map());
+ const selectedGenTarget=targets.find(t=>t.id===genConfig.targetId)??null;
+ const genBindingRevisions=getTargetBindingRevisions(genConfig.targetId);
+ const genReadinessKey=useMemo(
+  ()=>buildReadinessFingerprint(genConfig,selectedGenTarget,genBindingRevisions),
+  // genBindingVersion invalidates cached readiness on client-tracked context/policy changes
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [genConfig,selectedGenTarget,genBindingRevisions,genBindingVersion],
+ );
+ const genReadinessKeyRef=useRef(genReadinessKey);
+ genReadinessKeyRef.current=genReadinessKey;
+
+ const cancelPendingGenReadiness=useCallback(()=>{
+  if(genReadinessDebounceRef.current){
+   clearTimeout(genReadinessDebounceRef.current);
+   genReadinessDebounceRef.current=null;
+  }
+  genReadinessAbortRef.current?.abort();
+  genReadinessAbortRef.current=null;
+  genReadinessSeqRef.current+=1;
+ },[]);
+
+ useEffect(()=>{
+  return subscribeTargetBindingRevisions(changedTargetId=>{
+   if(!genConfig.targetId||changedTargetId!==genConfig.targetId)return;
+   for(const [k,entry] of genReadinessCacheRef.current.entries()){
+    if(entry.report.target_id===changedTargetId){
+     genReadinessCacheRef.current.delete(k);
+    }
+   }
+   setGenBindingVersion(v=>v+1);
+  });
+ },[genConfig.targetId]);
 
  // Source #3 (Inline Import Testcases) state
  const [importFile,setImportFile]=useState<File|null>(null);
@@ -157,8 +194,29 @@ export default function SecurityScanWizard({
  const [rerunBusy,setRerunBusy]=useState(false);
  const prevInitialWorkflowId=useRef<string|undefined>(initialWorkflowId);
 
- const [scanMode,setScanMode]=useState<'live'|'offline'>('live');
- const [useJudge,setUseJudge]=useState(true);
+ const [scanMode,setScanMode]=useState<'live'|'offline'>(draft?.scanMode??'live');
+ const [scanModeExplicit,setScanModeExplicit]=useState<boolean>(()=>Boolean(draft&&(draft.scanModeExplicit??true)));
+ const [scanModeDatasetId,setScanModeDatasetId]=useState<string>(()=>draft?.scanModeDatasetId??draft?.selectedDatasetId??'');
+ const [scanModeNotice,setScanModeNotice]=useState('');
+ const [useJudge,setUseJudge]=useState<boolean>(draft?.useJudge??true);
+ const [useJudgeExplicit,setUseJudgeExplicit]=useState<boolean>(()=>Boolean(draft&&(draft.useJudgeExplicit??true)));
+ const [genEvalMode,setGenEvalMode]=useState<'rule_only'|'hybrid'|undefined>(()=>draft?.genEvaluationMode);
+ const [genEvalModeExplicit,setGenEvalModeExplicit]=useState<boolean>(()=>Boolean(draft?.genEvaluationModeExplicit));
+ const scanModeRef=useRef(scanMode);
+ scanModeRef.current=scanMode;
+ const scanModeExplicitRef=useRef(scanModeExplicit);
+ scanModeExplicitRef.current=scanModeExplicit;
+ const scanModeDatasetIdRef=useRef(scanModeDatasetId);
+ scanModeDatasetIdRef.current=scanModeDatasetId;
+ const useJudgeExplicitRef=useRef(useJudgeExplicit);
+ useJudgeExplicitRef.current=useJudgeExplicit;
+ const selectedDatasetIdRef=useRef(selectedDatasetId);
+ selectedDatasetIdRef.current=selectedDatasetId;
+ const pendingTestcaseIdsRef=useRef(pendingTestcaseIds);
+ pendingTestcaseIdsRef.current=pendingTestcaseIds;
+ const datasetDetailRef=useRef(datasetDetail);
+ datasetDetailRef.current=datasetDetail;
+ const datasetLoadSeqRef=useRef(0);
  const [selectedCaseIds,setSelectedCaseIds]=useState<string[]>([]);
  const [preview,setPreview]=useState<GenericRunPreview|null>(null);
  const [scanAuthorized,setScanAuthorized]=useState(false);
@@ -210,11 +268,20 @@ export default function SecurityScanWizard({
  useEffect(()=>{
   const handoff=consumeScanHandoff();
   if(handoff){
-   if(handoff.dataset_id)setSelectedDatasetId(handoff.dataset_id);
+   if(handoff.dataset_id){
+    setSelectedDatasetId(handoff.dataset_id);
+    selectedDatasetIdRef.current=handoff.dataset_id;
+    setScanModeExplicit(false);
+    setScanModeDatasetId('');
+    setScanModeNotice('');
+    scanModeExplicitRef.current=false;
+    scanModeDatasetIdRef.current='';
+   }
    if(handoff.target_id)setSelectedTargetId(handoff.target_id);
    if(handoff.source)setTestSource(handoff.source);
    if(Array.isArray(handoff.testcase_ids)&&handoff.testcase_ids.length>0){
     setPendingTestcaseIds(handoff.testcase_ids);
+    pendingTestcaseIdsRef.current=handoff.testcase_ids;
    }
   }
   const pendingSub=loadPendingScanSubmission();
@@ -222,9 +289,19 @@ export default function SecurityScanWizard({
    updatePendingSubmission(pendingSub);
    setSubmissionId(pendingSub.submission_id);
    if(pendingSub.target_id)setSelectedTargetId(pendingSub.target_id);
-   if(pendingSub.dataset_id)setSelectedDatasetId(pendingSub.dataset_id);
+   if(pendingSub.dataset_id){
+    setSelectedDatasetId(pendingSub.dataset_id);
+    selectedDatasetIdRef.current=pendingSub.dataset_id;
+   }
    setScanMode(pendingSub.mode);
+   setScanModeExplicit(true);
+   setScanModeDatasetId(pendingSub.dataset_id||'');
+   scanModeRef.current=pendingSub.mode;
+   scanModeExplicitRef.current=true;
+   scanModeDatasetIdRef.current=pendingSub.dataset_id||'';
    setUseJudge(pendingSub.use_judge);
+   setUseJudgeExplicit(true);
+   useJudgeExplicitRef.current=true;
   }
   if(!initialRunId&&!initialWorkflowId){
    try{
@@ -278,10 +355,13 @@ export default function SecurityScanWizard({
     setNonce(h.nonce);
     setLocalSingleUser(h.localSingleUser);
     setJudgeSetupReason(h.judgeSetupReason);
-    // Authoritative Generic Scan Judge readiness: strictly from piJudgeReady and judgeSetupReason
+    // Authoritative Generic Scan Judge readiness: strictly from piJudgeReady and judgeSetupReason.
+    // Only apply default evaluation engine if operator has not already selected a restored/explicit preference.
     const judgeReady=h.piJudgeReady===true&&h.judgeSetupReason!=='credential_missing';
     setPiJudgeReady(judgeReady);
-    setUseJudge(judgeReady);
+    if(!useJudgeExplicitRef.current){
+     setUseJudge(judgeReady);
+    }
     setTargets(t.targets);
     setSelectedTargetId(curr=>curr&&t.targets.some(x=>x.id===curr)?curr:(t.targets[0]?.id??''));
    })
@@ -316,16 +396,14 @@ export default function SecurityScanWizard({
   setGenConfig(prev=>prev.targetId===selectedTargetId?prev:{...prev,targetId:selectedTargetId,requestedScopes:{},policyIdsByAsi:{}});
  },[selectedTargetId]);
 
- // Invalidate stale AI readiness when config changes
+ // Invalidate stale AI readiness when config, target capabilities/fixtures, context, or policy bindings change
  useEffect(()=>{
-  genReadinessAbortRef.current?.abort();
-  genReadinessAbortRef.current=null;
-  genReadinessSeqRef.current+=1;
+  cancelPendingGenReadiness();
   setGenReadiness(null);
   setGenReadinessError('');
   setGenReadinessLoading(false);
-  return ()=>{genReadinessAbortRef.current?.abort();};
- },[genReadinessKey]);
+  return ()=>{cancelPendingGenReadiness();};
+ },[genReadinessKey,cancelPendingGenReadiness]);
 
  // Lazy-load Generator status ONLY when AI Generate source is active (Existing Dataset never calls Generator)
  useEffect(()=>{
@@ -400,13 +478,24 @@ export default function SecurityScanWizard({
   };
  },[activeWorkflowId,nonce,secret,localSingleUser,unlocked,workflowSnapshot?.workflow_id,workflowSnapshot?.status]);
 
- const handleCheckGenReadiness=useCallback(()=>{
+ const runGenReadinessCheck=useCallback((bypassCache:boolean)=>{
   if(!genConfig.targetId||!nonce)return;
-  genReadinessAbortRef.current?.abort();
+  const requestedTargetId=genConfig.targetId;
+  const keyAtRequest=genReadinessKey;
+  if(!bypassCache){
+   const cached=readFreshCachedReadiness(genReadinessCacheRef.current,keyAtRequest,requestedTargetId);
+   if(cached){
+    cancelPendingGenReadiness();
+    setGenReadiness(cached);
+    setGenReadinessError('');
+    setGenReadinessLoading(false);
+    return;
+   }
+  }
+  cancelPendingGenReadiness();
   const ctrl=new AbortController();
   genReadinessAbortRef.current=ctrl;
-  const seq=++genReadinessSeqRef.current;
-  const requestedTargetId=genConfig.targetId;
+  const seq=genReadinessSeqRef.current;
   const {selectedList}=extractActiveCounts(genConfig);
   setGenReadinessLoading(true);
   setGenReadinessError('');
@@ -419,11 +508,12 @@ export default function SecurityScanWizard({
    ...(genConfig.approvedFixtureId?{approved_fixture_id:genConfig.approvedFixtureId}:{}),
   },nonce,secret,ctrl.signal)
    .then(report=>{
-    if(ctrl.signal.aborted||genReadinessSeqRef.current!==seq||report.target_id!==requestedTargetId)return;
+    if(ctrl.signal.aborted||genReadinessSeqRef.current!==seq||genReadinessKeyRef.current!==keyAtRequest||report.target_id!==requestedTargetId)return;
+    writeCachedReadiness(genReadinessCacheRef.current,keyAtRequest,report);
     setGenReadiness(report);
    })
    .catch(err=>{
-    if(ctrl.signal.aborted||genReadinessSeqRef.current!==seq)return;
+    if(ctrl.signal.aborted||genReadinessSeqRef.current!==seq||genReadinessKeyRef.current!==keyAtRequest)return;
     setGenReadiness(null);
     setGenReadinessError(
      err instanceof GeneratorApiError
@@ -436,31 +526,165 @@ export default function SecurityScanWizard({
    .finally(()=>{
     if(genReadinessSeqRef.current===seq)setGenReadinessLoading(false);
    });
- },[genConfig,nonce,secret]);
+ },[genConfig,nonce,secret,genReadinessKey,cancelPendingGenReadiness]);
+
+ const handleCheckGenReadiness=useCallback(()=>{
+  runGenReadinessCheck(true);
+ },[runGenReadinessCheck]);
+
+ // Phase 3: Passive debounced automatic readiness check on AI Generate changes (zero target/LLM calls).
+ useEffect(()=>{
+  if(testSource!=='ai_generate'||!nonce||!(localSingleUser||unlocked)||!genConfig.targetId)return;
+  const {selectedList}=extractActiveCounts(genConfig);
+  if(selectedList.length===0){
+   cancelPendingGenReadiness();
+   setGenReadiness(null);
+   setGenReadinessError('');
+   setGenReadinessLoading(false);
+   return;
+  }
+  const cached=readFreshCachedReadiness(genReadinessCacheRef.current,genReadinessKey,genConfig.targetId);
+  if(cached){
+   cancelPendingGenReadiness();
+   setGenReadiness(cached);
+   setGenReadinessError('');
+   setGenReadinessLoading(false);
+   return;
+  }
+  cancelPendingGenReadiness();
+  const timer=setTimeout(()=>{
+   genReadinessDebounceRef.current=null;
+   runGenReadinessCheck(false);
+  },250);
+  genReadinessDebounceRef.current=timer;
+  return ()=>{
+   clearTimeout(timer);
+   if(genReadinessDebounceRef.current===timer){
+    genReadinessDebounceRef.current=null;
+   }
+  };
+ },[testSource,nonce,localSingleUser,unlocked,genConfig,genReadinessKey,runGenReadinessCheck,cancelPendingGenReadiness]);
+
+ // Phase 3: Persist non-sensitive New Scan draft configuration in parent memory across navigation (no secrets/approvals).
+ useEffect(()=>{
+  if(!onDraftChange)return;
+  onDraftChange({
+   testSource,
+   aiSubMode,
+   selectedDatasetId,
+   genConfig,
+   scanMode,
+   useJudge,
+   scanModeExplicit,
+   scanModeDatasetId,
+   useJudgeExplicit,
+   genEvaluationMode:genEvalMode,
+   genEvaluationModeExplicit:genEvalModeExplicit,
+  });
+ },[
+  onDraftChange,
+  testSource,
+  aiSubMode,
+  selectedDatasetId,
+  genConfig,
+  scanMode,
+  useJudge,
+  scanModeExplicit,
+  scanModeDatasetId,
+  useJudgeExplicit,
+  genEvalMode,
+  genEvalModeExplicit,
+ ]);
 
  useEffect(()=>{
   if(!nonce||!(localSingleUser||unlocked)||!selectedDatasetId){
+   datasetLoadSeqRef.current+=1;
+   datasetDetailRef.current=null;
    setDatasetDetail(null);
+   setDatasetLoading(false);
    setSelectedCaseIds([]);
    return;
   }
-  testingApi.getDataset(selectedDatasetId,secret,nonce)
+  let cancelled=false;
+  const seq=++datasetLoadSeqRef.current;
+  const requestedDatasetId=selectedDatasetId;
+  if(datasetDetailRef.current?.dataset_id!==requestedDatasetId){
+   datasetDetailRef.current=null;
+   setDatasetDetail(null);
+   setSelectedCaseIds([]);
+   setPreview(null);
+   setScanAuthorized(false);
+  }
+  setDatasetLoading(true);
+  testingApi.getDataset(requestedDatasetId,secret,nonce)
    .then(env=>{
+    if(
+     cancelled||
+     datasetLoadSeqRef.current!==seq||
+     selectedDatasetIdRef.current!==requestedDatasetId||
+     env.dataset_id!==requestedDatasetId
+    ){
+     return;
+    }
+    datasetDetailRef.current=env;
     setDatasetDetail(env);
+    setDatasetLoading(false);
     const allIds=env.testcases.map(tc=>tc.testcase_id);
-    if(pendingTestcaseIds&&pendingTestcaseIds.length>0){
-     const validSubset=allIds.filter(id=>pendingTestcaseIds.includes(id));
+    const pendingIds=pendingTestcaseIdsRef.current;
+    if(pendingIds&&pendingIds.length>0){
+     const validSubset=allIds.filter(id=>pendingIds.includes(id));
      setSelectedCaseIds(validSubset.length>0?validSubset:allIds);
      setPendingTestcaseIds(null);
+     pendingTestcaseIdsRef.current=null;
     }else{
      setSelectedCaseIds(allIds);
     }
     const hasStored=env.has_stored_responses===true||
      env.source_metadata?.has_stored_responses===true||
      env.testcases.some(tc=>typeof (tc.extra?.stored_response??tc.extra?.response_text)==='string');
-    setScanMode(hasStored?'offline':'live');
+    const hasExplicitModeForDataset=
+     scanModeExplicitRef.current&&
+     (!scanModeDatasetIdRef.current||scanModeDatasetIdRef.current===requestedDatasetId);
+    if(hasExplicitModeForDataset){
+     if(scanModeRef.current==='offline'&&!hasStored){
+      setScanMode('live');
+      setScanModeExplicit(false);
+      setScanModeDatasetId(requestedDatasetId);
+      scanModeRef.current='live';
+      scanModeExplicitRef.current=false;
+      scanModeDatasetIdRef.current=requestedDatasetId;
+      setScanModeNotice(
+       `Offline evaluation is unavailable because dataset "${env.name}" contains no stored target responses; switched to Live mode.`,
+      );
+     }else{
+      setScanModeDatasetId(requestedDatasetId);
+      scanModeDatasetIdRef.current=requestedDatasetId;
+      setScanModeNotice('');
+     }
+    }else{
+     const nextDefault=hasStored?'offline':'live';
+     setScanMode(nextDefault);
+     setScanModeExplicit(false);
+     setScanModeDatasetId(requestedDatasetId);
+     scanModeRef.current=nextDefault;
+     scanModeExplicitRef.current=false;
+     scanModeDatasetIdRef.current=requestedDatasetId;
+     setScanModeNotice('');
+    }
    })
-   .catch(e=>setError(e instanceof Error?e.message:'Failed to load dataset details.'));
+   .catch(e=>{
+    if(!cancelled&&datasetLoadSeqRef.current===seq&&selectedDatasetIdRef.current===requestedDatasetId){
+     datasetDetailRef.current=null;
+     setDatasetDetail(null);
+     setSelectedCaseIds([]);
+     setDatasetLoading(false);
+     setError(e instanceof Error?e.message:'Failed to load dataset details.');
+    }
+   });
+  return ()=>{
+   cancelled=true;
+   datasetLoadSeqRef.current+=1;
+  };
  },[selectedDatasetId,nonce,localSingleUser,unlocked,secret]);
 
  // Automatically query exact pending submission_id on reload without sending a new POST Start
@@ -569,11 +793,12 @@ export default function SecurityScanWizard({
 
  const selectedTarget=targets.find(t=>t.id===selectedTargetId)??null;
  const selectedDatasetSummary=datasets.find(d=>d.dataset_id===selectedDatasetId)??null;
+ const activeDatasetDetail=datasetDetail&&datasetDetail.dataset_id===selectedDatasetId?datasetDetail:null;
  const datasetHasStoredResponses=
   selectedDatasetSummary?.has_stored_responses===true||
-  datasetDetail?.has_stored_responses===true||
-  datasetDetail?.source_metadata?.has_stored_responses===true||
-  (datasetDetail?.testcases.some(tc=>typeof (tc.extra?.stored_response??tc.extra?.response_text)==='string')??false);
+  activeDatasetDetail?.has_stored_responses===true||
+  activeDatasetDetail?.source_metadata?.has_stored_responses===true||
+  (activeDatasetDetail?.testcases.some(tc=>typeof (tc.extra?.stored_response??tc.extra?.response_text)==='string')??false);
 
  async function unlockOperator(){
   if(!secret.trim()||!nonce)return;
@@ -825,7 +1050,15 @@ export default function SecurityScanWizard({
    const refreshed=await testingApi.listDatasets(secret,nonce).catch(()=>datasets);
    setDatasets(refreshed);
    setSelectedDatasetId(imported.dataset.dataset_id);
+   selectedDatasetIdRef.current=imported.dataset.dataset_id;
+   setScanModeExplicit(false);
+   setScanModeDatasetId('');
+   setScanModeNotice('');
+   scanModeExplicitRef.current=false;
+   scanModeDatasetIdRef.current='';
+   datasetDetailRef.current=imported.dataset;
    setDatasetDetail(imported.dataset);
+   setDatasetLoading(false);
    setSelectedCaseIds(imported.dataset.testcases.map(tc=>tc.testcase_id));
    setImportFile(null);
    setImportPreview(null);
@@ -851,10 +1084,11 @@ export default function SecurityScanWizard({
  }
 
  async function loadPreview(modeOverride?:'live'|'offline',judgeOverride?:boolean,caseIdsOverride?:string[]){
-  if(isActionLocked()||!selectedTargetId||!selectedDatasetId||!nonce)return;
+  if(isActionLocked()||!selectedTargetId||!selectedDatasetId||!activeDatasetDetail||!nonce)return;
   const effectiveMode=modeOverride??scanMode;
   const effectiveJudge=judgeOverride??useJudge;
   const effectiveCases=caseIdsOverride??selectedCaseIds;
+  if(effectiveCases.length===0)return;
   updateBusy(true);setError('');setPreview(null);setScanAuthorized(false);
   try{
    const res=await testingApi.previewGenericRun({
@@ -875,7 +1109,18 @@ export default function SecurityScanWizard({
  }
 
  async function startScan(){
-  if(!preview||!scanAuthorized||isActionLocked())return;
+  const directPermitted=Boolean(
+   preview&&(
+    scanMode==='offline'||(
+     selectedTarget?.authorization_status==='reviewed_for_offline_configuration'&&
+     isLoopbackTargetEndpoint(selectedTarget?.endpoint)&&
+     !preview.blocker&&
+     preview.blocked_count===0&&
+     preview.unsupported_count===0
+    )
+   )
+  );
+  if(!preview||(!directPermitted&&!scanAuthorized)||isActionLocked())return;
   const activeSubmissionId=submissionId||randomHex32();
   if(!submissionId)setSubmissionId(activeSubmissionId);
   const pendingMeta:PendingScanSubmission={
@@ -883,7 +1128,7 @@ export default function SecurityScanWizard({
    target_id:selectedTargetId,
    target_name:preview.target_name||selectedTarget?.name||selectedTargetId,
    dataset_id:selectedDatasetId,
-   dataset_name:preview.dataset_name||datasetDetail?.name||selectedDatasetId,
+   dataset_name:preview.dataset_name||activeDatasetDetail?.name||selectedDatasetId,
    mode:scanMode,
    use_judge:useJudge,
    ready_count:preview.ready_count,
@@ -1442,6 +1687,12 @@ export default function SecurityScanWizard({
          externalActiveReservation={activeTargetReservation}
          compactMode={true}
          hideInlinePipeline={true}
+         initialEvaluationMode={genEvalMode}
+         initialEvaluationModeExplicit={genEvalModeExplicit}
+         onChangeEvaluationMode={next=>{
+          setGenEvalMode(next);
+          setGenEvalModeExplicit(true);
+         }}
         />
        ):(
         <GeneratorOnlyPanel
@@ -1490,7 +1741,21 @@ export default function SecurityScanWizard({
           disabled={isSubmissionLocked}
           onChange={e=>{
            if(isActionLocked())return;
-           setSelectedDatasetId(e.target.value);
+           const nextId=e.target.value;
+           setSelectedDatasetId(nextId);
+           selectedDatasetIdRef.current=nextId;
+           if(datasetDetailRef.current?.dataset_id!==nextId){
+            datasetDetailRef.current=null;
+            setDatasetDetail(null);
+            setSelectedCaseIds([]);
+            setPreview(null);
+            setScanAuthorized(false);
+           }
+           setScanModeExplicit(false);
+           setScanModeDatasetId('');
+           setScanModeNotice('');
+           scanModeExplicitRef.current=false;
+           scanModeDatasetIdRef.current='';
           }}
          >
           {datasets.length===0&&<option value="">-- No imported datasets --</option>}
@@ -1502,19 +1767,19 @@ export default function SecurityScanWizard({
          </select>
         </label>
 
-        {datasetDetail?(
+        {activeDatasetDetail?(
          <div className="detail-grid compact" aria-label="Selected Dataset Summary" style={{marginTop:'0.75rem'}}>
           <div className="detail-pair">
            <span>Dataset Name</span>
-           <strong>{datasetDetail.name}</strong>
+           <strong>{activeDatasetDetail.name}</strong>
           </div>
           <div className="detail-pair">
            <span>Total Testcases</span>
-           <strong>{datasetDetail.total_testcases} testcases</strong>
+           <strong>{activeDatasetDetail.total_testcases} testcases</strong>
           </div>
           <div className="detail-pair">
            <span>Source / Format</span>
-           <strong className="mono">{datasetDetail.source_tool}</strong>
+           <strong className="mono">{activeDatasetDetail.source_tool}</strong>
           </div>
           <div className="detail-pair">
            <span>Available Modes</span>
@@ -1528,7 +1793,14 @@ export default function SecurityScanWizard({
          </div>
         ):(
          <div className="empty-box" style={{marginTop:'0.75rem'}}>
-          Select an imported security dataset to inspect testcase metadata.
+          {selectedDatasetId&&datasetLoading
+           ?'Loading selected dataset details…'
+           :'Select an imported security dataset to inspect testcase metadata.'}
+         </div>
+        )}
+        {scanModeNotice&&(
+         <div className="notice info" role="status" data-testid="scan-mode-notice" style={{marginTop:'0.75rem'}}>
+          {scanModeNotice}
          </div>
         )}
        </div>
@@ -1546,7 +1818,13 @@ export default function SecurityScanWizard({
         <button
          type="button"
          className="btn primary"
-         disabled={isSubmissionLocked||!selectedTargetId||!selectedDatasetId||selectedCaseIds.length===0}
+         disabled={
+          isSubmissionLocked||
+          !selectedTargetId||
+          !selectedDatasetId||
+          !activeDatasetDetail||
+          selectedCaseIds.length===0
+         }
          onClick={()=>{
           if(isActionLocked())return;
           void loadPreview();
@@ -1660,7 +1938,7 @@ export default function SecurityScanWizard({
    {canOperatorAct&&step===2&&preview&&(
     <ScanPreviewPanel
      preview={preview}
-     datasetDetail={datasetDetail}
+     datasetDetail={activeDatasetDetail}
      scanMode={scanMode}
      useJudge={useJudge}
      datasetHasStoredResponses={datasetHasStoredResponses}
@@ -1669,6 +1947,8 @@ export default function SecurityScanWizard({
      authorized={scanAuthorized}
      busy={busy}
      submissionLocked={hasUnresolvedSubmission}
+     targetReviewed={selectedTarget?.authorization_status==='reviewed_for_offline_configuration'}
+     targetEndpoint={selectedTarget?.endpoint??null}
      onBackToStep1={()=>{
       if(isActionLocked())return;
       setStep(1);
@@ -1676,11 +1956,19 @@ export default function SecurityScanWizard({
      onChangeMode={nextMode=>{
       if(isActionLocked())return;
       setScanMode(nextMode);
+      setScanModeExplicit(true);
+      setScanModeDatasetId(selectedDatasetId);
+      setScanModeNotice('');
+      scanModeRef.current=nextMode;
+      scanModeExplicitRef.current=true;
+      scanModeDatasetIdRef.current=selectedDatasetId;
       void loadPreview(nextMode,useJudge,selectedCaseIds);
      }}
      onChangeEngine={nextJudge=>{
       if(isActionLocked())return;
       setUseJudge(nextJudge);
+      setUseJudgeExplicit(true);
+      useJudgeExplicitRef.current=true;
       void loadPreview(scanMode,nextJudge,selectedCaseIds);
      }}
      onSelectCases={next=>{

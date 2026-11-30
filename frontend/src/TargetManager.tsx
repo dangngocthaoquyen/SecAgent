@@ -1182,7 +1182,11 @@ export default function TargetManager({
       }
       setAwaitingSelection(!(mode === 'edit' && row.profile_revision === target?.profile_revision));
       setMode(null); setDiscovering(false); setDiscoveryId(null); setDiscoveryProtocol(null); setChecked(false);
-      setMessage('Target saved without review or security execution permission. Review this exact profile before testcase selection.');
+      setMessage(
+        mode === 'edit' && row.authorization_status === 'reviewed_for_offline_configuration'
+          ? 'Cosmetic target metadata saved; existing target review and revision remain intact.'
+          : 'Target saved without review or security execution permission. Review this exact profile before testcase selection.',
+      );
       onDiscoveryFlowChange?.(false); onChanged(row.id);
     } catch {
       if (token === generation.current) setError('Configuration could not be saved. Reload the catalog and check the profile.');

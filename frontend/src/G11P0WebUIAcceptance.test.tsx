@@ -365,9 +365,8 @@ describe('P3 — Web UI Acceptance (Target Manager, Focus Note, Fixture & Non-Fi
     fireEvent.change(focusInput, { target: { value: longNote } });
     expect(screen.queryByTestId('focus-note-url-warning')).toBeNull();
 
-    // 2. Submit Generate & Run WITHOUT selecting a fixture
+    // 2. Submit Generate & Run WITHOUT selecting a fixture (reviewed local target needs no extra consent checkbox)
     fireEvent.change(screen.getByLabelText('ASI01 testcase count'), { target: { value: '2' } });
-    fireEvent.click(screen.getByLabelText('Confirm authorized Generate and Run scope'));
     fireEvent.click(screen.getByTestId('generate-and-run-submit-btn'));
 
     await waitFor(() => expect(screen.getByTestId('workflow-overall-status').textContent).toBe('completed'));

@@ -142,10 +142,9 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   expect(screen.getByText('2 Max Judge Calls')).toBeInTheDocument();
   expect(screen.getByText('ASI02: 2')).toBeInTheDocument();
 
-  // Start Scan is disabled until authorized
-  const startBtn=screen.getByRole('button',{name:'Start Scan'});
-  expect(startBtn).toBeDisabled();
-  fireEvent.click(screen.getByLabelText(/I authorize SecAgent to run this/));
+  // Offline evaluation needs no live authorization checkbox
+  expect(screen.queryByLabelText(/I authorize SecAgent to run this/)).not.toBeInTheDocument();
+  const startBtn=screen.getByRole('button',{name:'Start Offline Evaluation'});
   expect(startBtn).toBeEnabled();
   fireEvent.click(startBtn);
 
@@ -462,8 +461,7 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   fireEvent.click(continueBtn);
 
   expect(await screen.findByRole('heading',{name:'2 · Scan Preview'})).toBeInTheDocument();
-  fireEvent.click(screen.getByLabelText(/I authorize SecAgent to run this/));
-  fireEvent.click(screen.getByRole('button',{name:'Start Scan'}));
+  fireEvent.click(screen.getByRole('button',{name:/^Start (Offline Evaluation|Live Scan|Scan)$/}));
 
   // Automatically recovers from Start timeout (including initial 404 retry), survives transient poll failure, and transitions to 3 · Scan Results!
   expect(await screen.findByRole('heading',{name:/3 · Scan Results:/},{timeout:5000})).toBeInTheDocument();
@@ -826,8 +824,7 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   expect(screen.getByRole('option',{name:/Hybrid LLM Judge \+ Rules \(Credential Missing\)/})).toBeInTheDocument();
 
   // 2. Start Scan saves pending submission to sessionStorage BEFORE startGenericRun resolves and does NOT race GET /submission/ during POST Start
-  fireEvent.click(screen.getByLabelText(/I authorize SecAgent to run this/));
-  fireEvent.click(screen.getByRole('button',{name:'Start Scan'}));
+  fireEvent.click(screen.getByRole('button',{name:/^Start (Offline Evaluation|Live Scan|Scan)$/}));
   await waitFor(()=>expect(startPostCount).toBe(1));
   expect(submissionGetCount).toBe(0);
   expect(sessionStorage.getItem('secagent_pending_generic_submission')).toContain(capturedSubId);

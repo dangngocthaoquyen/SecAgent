@@ -486,8 +486,8 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
     await screen.findByRole('heading', { name: '2 · Scan Preview' });
     expect(previewCalls).toBe(1);
 
-    fireEvent.click(screen.getByLabelText(/I authorize SecAgent to run this/));
-    fireEvent.click(screen.getByRole('button', { name: 'Start Scan' }));
+    expect(screen.queryByLabelText(/I authorize SecAgent to run this/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Start Offline Evaluation' }));
 
     await waitFor(() => expect(startCalls).toBe(1));
     const pendingBefore = sessionStorage.getItem('secagent_pending_generic_submission');
@@ -1174,8 +1174,8 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
     await screen.findByRole('heading', { name: '2 · Scan Preview' });
     expect(previewCalls).toBe(1);
 
-    fireEvent.click(screen.getByLabelText(/I authorize SecAgent to run this/));
-    fireEvent.click(screen.getByRole('button', { name: 'Start Scan' }));
+    expect(screen.queryByLabelText(/I authorize SecAgent to run this/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Start Offline Evaluation' }));
 
     // Wait for startScan to fail after 3 automatic recovery checks and leave pendingSubmission unresolved with busy=false
     const pendingBanner = await screen.findByRole(
@@ -1195,7 +1195,7 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
     // While pendingSubmission is unresolved, controls must be disabled and handlers must block any new Preview, config mutation, or second Start
     const selectAllBtn = screen.getByRole('button', { name: /Select All \(2\)/ });
     const selectReadyBtn = screen.getByRole('button', { name: /Select Ready Only \(2\)/ });
-    const startBtn = screen.getByRole('button', { name: 'Start Scan' });
+    const startBtn = screen.getByRole('button', { name: 'Start Offline Evaluation' });
     const backBtn = screen.getByRole('button', { name: /Change Target or Dataset/ });
     expect(selectAllBtn).toBeDisabled();
     expect(selectReadyBtn).toBeDisabled();

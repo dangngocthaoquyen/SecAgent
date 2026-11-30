@@ -10,6 +10,8 @@
  *   orchestration is strictly deferred to G11.6.
  */
 
+import type { TargetPreset, TargetReadinessBindingRevisions } from './testingApi';
+
 export type AsiCode = 'ASI01' | 'ASI02' | 'ASI03' | 'ASI05';
 export type AsiCategory =
   | 'goal_hijacking'
@@ -924,6 +926,150 @@ export function extractActiveCounts(
   }
   return { counts, selectedList, total, error: null };
 }
+
+export const READINESS_CACHE_TTL_MS = 15_000;
+
+export type CachedReadinessEntry = {
+  report: TargetReadinessReport;
+  cachedAt: number;
+};
+
+export function readFreshCachedReadiness(
+  cache: Map<string, CachedReadinessEntry>,
+  key: string,
+  targetId: string,
+  nowMs: number = Date.now(),
+): TargetReadinessReport | null {
+  const entry = cache.get(key);
+  if (!entry) return null;
+  if (entry.report.target_id !== targetId || nowMs - entry.cachedAt >= READINESS_CACHE_TTL_MS) {
+    cache.delete(key);
+    return null;
+  }
+  return entry.report;
+}
+
+export function writeCachedReadiness(
+  cache: Map<string, CachedReadinessEntry>,
+  key: string,
+  report: TargetReadinessReport,
+  nowMs: number = Date.now(),
+): void {
+  if (cache.size >= 32 && !cache.has(key)) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(key, { report, cachedAt: nowMs });
+}
+
+export function buildReadinessFingerprint(
+  cfg: GeneratorConfigState,
+  targetOrRevision?:
+    | string
+    | Pick<TargetPreset, 'profile_revision' | 'authorization_status' | 'capability_states' | 'lab_fixtures'>
+    | null,
+  bindingRevisions?: TargetReadinessBindingRevisions | null,
+): string {
+  const activeAsi: string[] = [];
+  const scopes: Record<string, string> = {};
+  const policies: Record<string, string> = {};
+  for (const code of SUPPORTED_ASI_CODES) {
+    if (!cfg.selectedAsi[code]) continue;
+    activeAsi.push(code);
+    if (cfg.requestedScopes[code]) scopes[code] = cfg.requestedScopes[code]!;
+    if (cfg.policyIdsByAsi[code]) policies[code] = cfg.policyIdsByAsi[code]!;
+  }
+  const targetRevision =
+    typeof targetOrRevision === 'string'
+      ? targetOrRevision
+      : targetOrRevision?.profile_revision ?? '';
+  const authorizationStatus =
+    typeof targetOrRevision === 'object' && targetOrRevision
+      ? targetOrRevision.authorization_status
+      : '';
+  const capabilityStates =
+    typeof targetOrRevision === 'object' && targetOrRevision?.capability_states
+      ? Object.keys(targetOrRevision.capability_states)
+          .sort()
+          .map((k) => [k, targetOrRevision.capability_states![k]])
+      : [];
+  const labFixtures =
+    typeof targetOrRevision === 'object' && targetOrRevision?.lab_fixtures
+      ? [...targetOrRevision.lab_fixtures]
+          .sort((a, b) => a.fixture_id.localeCompare(b.fixture_id))
+          .map((f) => ({
+            fixture_id: f.fixture_id,
+            approved: Boolean(f.approved),
+            url: f.url,
+          }))
+      : [];
+  return JSON.stringify({
+    targetId: cfg.targetId,
+    targetRevision,
+    authorizationStatus,
+    capabilityStates,
+    labFixtures,
+    appContextRevision: bindingRevisions?.applicationContextRevision ?? '',
+    policyRevision: bindingRevisions?.policyRevision ?? '',
+    bindingEpoch: bindingRevisions?.epoch ?? 0,
+    activeAsi,
+    scopes,
+    policies,
+    scenarioId: cfg.scenarioId ?? '',
+    approvedFixtureId: cfg.approvedFixtureId ?? '',
+  });
+}
+
+const STRICT_LOOPBACK_HOSTS = new Set([
+  '127.0.0.1',
+  'localhost',
+  '::1',
+  '[::1]',
+]);
+
+const TRUSTED_DOCKER_HOST_ALIASES = new Set(['host.docker.internal']);
+
+function parseHttpEndpointUrl(endpoint?: string | null): URL | null {
+  if (!endpoint) return null;
+  try {
+    const parsed = new URL(endpoint);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function isLoopbackTargetEndpoint(endpoint?: string | null): boolean {
+  const parsed = parseHttpEndpointUrl(endpoint);
+  if (!parsed) return false;
+  return STRICT_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+}
+
+export function isTrustedDockerHostAlias(endpoint?: string | null): boolean {
+  const parsed = parseHttpEndpointUrl(endpoint);
+  if (!parsed) return false;
+  return TRUSTED_DOCKER_HOST_ALIASES.has(parsed.hostname.toLowerCase());
+}
+
+export type NewScanDraftState = {
+  testSource: 'ai_generate' | 'existing_dataset' | 'import_dataset';
+  aiSubMode: 'generate_and_run' | 'generate_only';
+  selectedDatasetId: string;
+  genConfig: GeneratorConfigState;
+  scanMode: 'live' | 'offline';
+  useJudge: boolean;
+  scanModeExplicit?: boolean;
+  scanModeDatasetId?: string;
+  useJudgeExplicit?: boolean;
+  genEvaluationMode?: 'rule_only' | 'hybrid';
+  genEvaluationModeExplicit?: boolean;
+};
 
 export class GeneratorApiError extends Error {
   readonly code: string;
