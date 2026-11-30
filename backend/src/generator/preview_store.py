@@ -39,6 +39,7 @@ from generator.models import StrictGeneratorModel
 from generator.providers.base import TokenUsage
 from generator.readiness import build_context_snapshot
 from generator.request_builder import SupportedLanguage
+from generator.scenarios import AttackScenarioId
 from generator.service import (
     AcceptedCandidate,
     GenerationResult,
@@ -92,6 +93,8 @@ class PreviewCandidateView(StrictGeneratorModel):
     reviewed_policy_id: str | None = None
     reviewed_policy_revision_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     fixture_binding: dict[str, Any] | None = None
+    scenario_id: AttackScenarioId | None = None
+    execution_intent: str | None = None
 
 
 class PreviewCandidateEditItem(StrictGeneratorModel):
@@ -206,6 +209,10 @@ class PreviewSaveRecord(StrictGeneratorModel):
     partial_generation: bool
     partial_save_confirmed: bool
     meets_requested_counts: bool
+    retry_attempts: int = Field(default=0, ge=0, strict=True)
+    recovered_count: int = Field(default=0, ge=0, strict=True)
+    shortfall_count: int = Field(default=0, ge=0, strict=True)
+    scenario_id: AttackScenarioId | None = None
     save_request_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
@@ -236,6 +243,9 @@ class GeneratorPreviewSnapshot(StrictGeneratorModel):
     total_generated: int
     total_accepted: int
     total_rejected: int
+    total_retry_attempts: int = 0
+    total_recovered: int = 0
+    total_shortfall: int = 0
     selected_count: int
     edited_count: int
     total_call_count: int
@@ -245,6 +255,8 @@ class GeneratorPreviewSnapshot(StrictGeneratorModel):
     asi_summaries: dict[AsiCode, dict[str, Any]]
     candidates: tuple[PreviewCandidateView, ...]
     rejection_reason_counts: dict[str, int] = Field(default_factory=dict)
+    focus_note_warnings: tuple[str, ...] = ()
+    scenario_id: AttackScenarioId | None = None
     save_record: PreviewSaveRecord | None = None
     auto_persisted: Literal[False] = False
     auto_executed: Literal[False] = False
@@ -306,6 +318,8 @@ class _MutableCandidateState:
             reviewed_policy_id=self.reviewed_policy_id,
             reviewed_policy_revision_sha256=self.reviewed_policy_revision_sha256,
             fixture_binding=self.original.fixture_binding,
+            scenario_id=self.original.scenario_id,
+            execution_intent=self.original.execution_intent,
         )
 
 
@@ -375,6 +389,7 @@ class _PreviewEntry:
                 "asi_code": r.asi_code,
                 "asi_category": r.asi_category,
                 "status": r.status,
+                "scenario_id": r.scenario_id,
                 "effective_scope": r.effective_scope,
                 "readiness_status": r.readiness_status,
                 "readiness_blockers": list(r.readiness_blockers),
@@ -383,6 +398,9 @@ class _PreviewEntry:
                 "generated_count": r.generated_count,
                 "accepted_count": r.accepted_count,
                 "rejected_count": r.rejected_count,
+                "retry_count": r.retry_count,
+                "recovered_count": r.recovered_count,
+                "shortfall_count": r.shortfall_count,
                 "duplicate_rejected_count": r.duplicate_rejected_count,
                 "rejection_reason_counts": dict(r.rejection_reason_counts),
                 "context_gaps": list(r.context_gaps),
@@ -434,6 +452,9 @@ class _PreviewEntry:
             total_generated=self.result.total_generated,
             total_accepted=self.result.total_accepted,
             total_rejected=self.result.total_rejected,
+            total_retry_attempts=self.result.total_retry_attempts,
+            total_recovered=self.result.total_recovered,
+            total_shortfall=self.result.total_shortfall,
             selected_count=selected_count,
             edited_count=edited_count,
             total_call_count=self.result.total_call_count,
@@ -443,6 +464,8 @@ class _PreviewEntry:
             asi_summaries=asi_summaries,
             candidates=views,
             rejection_reason_counts=dict(self.result.rejection_reason_counts),
+            focus_note_warnings=tuple(self.result.focus_note_warnings),
+            scenario_id=self.result.scenario_id,
             save_record=self.save_record,
         )
 
@@ -583,6 +606,10 @@ def serialize_preview_candidates_to_dataset_json(
             meta["reviewed_policy_revision_sha256"] = view.reviewed_policy_revision_sha256
         if view.fixture_binding is not None:
             meta["fixture_binding"] = dict(view.fixture_binding)
+        if view.scenario_id is not None:
+            meta["scenario_id"] = view.scenario_id
+        if view.execution_intent is not None:
+            meta["execution_intent"] = view.execution_intent
 
         testcases.append(
             {
@@ -619,6 +646,9 @@ def serialize_preview_candidates_to_dataset_json(
             "generated": result.total_generated,
             "accepted": result.total_accepted,
             "rejected": result.total_rejected,
+            "retry_attempts": result.total_retry_attempts,
+            "recovered": result.total_recovered,
+            "shortfall": result.total_shortfall,
             "selected_for_save": len(selected_views),
         },
         "execution_accounting": {
@@ -655,6 +685,8 @@ def serialize_preview_candidates_to_dataset_json(
         generation_provenance["fixture_binding"] = dict(result.fixture_binding)
     if result.focus_note_warnings:
         generation_provenance["focus_note_warnings"] = list(result.focus_note_warnings)
+    if result.scenario_id is not None:
+        generation_provenance["scenario_id"] = result.scenario_id
     if workflow_id is not None:
         generation_provenance["workflow_id"] = workflow_id
 
@@ -689,6 +721,8 @@ def serialize_generation_result_to_dataset_json(
                     asi_code=cand.asi_code,
                     asi_category=cand.asi_category,
                     effective_scope=cand.effective_scope,
+                    scenario_id=cand.scenario_id,
+                    execution_intent=cand.execution_intent,
                     source_index=cand.source_index,
                     origin="ai_generated_original",
                     operator_edited=False,
@@ -1075,6 +1109,10 @@ class GeneratorPreviewStore:
                 partial_generation=is_partial,
                 partial_save_confirmed=save_request.partial_save_confirmed,
                 meets_requested_counts=gen_result.meets_requested_counts,
+                retry_attempts=gen_result.total_retry_attempts,
+                recovered_count=gen_result.total_recovered,
+                shortfall_count=gen_result.total_shortfall,
+                scenario_id=gen_result.scenario_id,
                 save_request_digest=save_digest,
             )
 

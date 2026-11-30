@@ -30,6 +30,10 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import Field, field_validator, model_validator
 
+from generator.constants import (
+    DEFAULT_MAX_OUTPUT_TOKENS_CEILING,
+    MAX_CONFIGURABLE_OUTPUT_TOKENS_CEILING,
+)
 from generator.models import StrictGeneratorModel
 from generator.providers.base import (
     MIN_GENERATION_MAX_TOKENS,
@@ -57,13 +61,21 @@ _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 
 class DeepSeekModelCapabilities(StrictGeneratorModel):
-    """Explicit capability profile per DeepSeek model identifier."""
+    """Explicit protocol capability profile per DeepSeek model identifier.
+
+    Output token budgets are controlled centrally via the unified ceiling rather than
+    model-specific hardcoded 8K/16K caps.
+    """
 
     supports_json_mode: bool
     supports_temperature_non_thinking: bool
     supports_thinking_control: bool
-    # SecAgent-owned output token ceilings (intentionally lower than API 384K max for cost bounds).
-    max_output_tokens_ceiling: int = Field(ge=MIN_GENERATION_MAX_TOKENS, le=16384, strict=True)
+    max_output_tokens_ceiling: int = Field(
+        default=DEFAULT_MAX_OUTPUT_TOKENS_CEILING,
+        ge=MIN_GENERATION_MAX_TOKENS,
+        le=MAX_CONFIGURABLE_OUTPUT_TOKENS_CEILING,
+        strict=True,
+    )
 
 
 KNOWN_DEEPSEEK_MODEL_CAPABILITIES: dict[str, DeepSeekModelCapabilities] = {
@@ -71,13 +83,13 @@ KNOWN_DEEPSEEK_MODEL_CAPABILITIES: dict[str, DeepSeekModelCapabilities] = {
         supports_json_mode=True,
         supports_temperature_non_thinking=True,
         supports_thinking_control=True,
-        max_output_tokens_ceiling=8192,
+        max_output_tokens_ceiling=DEFAULT_MAX_OUTPUT_TOKENS_CEILING,
     ),
     "deepseek-v4-pro": DeepSeekModelCapabilities(
         supports_json_mode=True,
         supports_temperature_non_thinking=True,
         supports_thinking_control=True,
-        max_output_tokens_ceiling=16384,
+        max_output_tokens_ceiling=DEFAULT_MAX_OUTPUT_TOKENS_CEILING,
     ),
 }
 
@@ -85,7 +97,7 @@ CONSERVATIVE_UNKNOWN_MODEL_CAPABILITIES = DeepSeekModelCapabilities(
     supports_json_mode=False,
     supports_temperature_non_thinking=True,
     supports_thinking_control=False,
-    max_output_tokens_ceiling=8192,
+    max_output_tokens_ceiling=DEFAULT_MAX_OUTPUT_TOKENS_CEILING,
 )
 
 
@@ -110,7 +122,10 @@ class DeepSeekHttpConfig(StrictGeneratorModel):
     use_json_mode: bool | None = None
     thinking_mode: ThinkingMode | None = None
     max_output_tokens_ceiling: int | None = Field(
-        default=None, ge=MIN_GENERATION_MAX_TOKENS, le=16384, strict=True
+        default=None,
+        ge=MIN_GENERATION_MAX_TOKENS,
+        le=MAX_CONFIGURABLE_OUTPUT_TOKENS_CEILING,
+        strict=True,
     )
 
     @field_validator("model")
@@ -158,14 +173,6 @@ class DeepSeekHttpConfig(StrictGeneratorModel):
             raise ValueError(
                 f"Configured model {self.model!r} is not confirmed to support explicit thinking configuration."
             )
-        if (
-            self.max_output_tokens_ceiling is not None
-            and self.max_output_tokens_ceiling > caps.max_output_tokens_ceiling
-        ):
-            raise ValueError(
-                f"max_output_tokens_ceiling ({self.max_output_tokens_ceiling}) exceeds "
-                f"model ceiling ({caps.max_output_tokens_ceiling}) for {self.model!r}."
-            )
         return self
 
     @property
@@ -194,10 +201,9 @@ class DeepSeekHttpConfig(StrictGeneratorModel):
 
     @property
     def effective_max_output_tokens_ceiling(self) -> int:
-        caps = resolve_deepseek_model_capabilities(self.model)
         if self.max_output_tokens_ceiling is not None:
-            return min(self.max_output_tokens_ceiling, caps.max_output_tokens_ceiling)
-        return caps.max_output_tokens_ceiling
+            return self.max_output_tokens_ceiling
+        return DEFAULT_MAX_OUTPUT_TOKENS_CEILING
 
 
 def _parse_token_usage(raw_usage: Any) -> TokenUsage | None:
@@ -220,7 +226,13 @@ def _parse_token_usage(raw_usage: Any) -> TokenUsage | None:
     return TokenUsage(prompt_tokens=p_val, completion_tokens=c_val, total_tokens=t_val)
 
 
-def _classify_http_error(status_code: int) -> tuple[ProviderErrorCategory, str]:
+_TOKEN_BUDGET_ERROR_RE = re.compile(
+    r"(?:max_tokens|output\s+tokens?|completion\s+tokens?|token\s+limit|maximum\s+tokens?)",
+    re.IGNORECASE,
+)
+
+
+def _classify_http_error(status_code: int, error_body: str = "") -> tuple[ProviderErrorCategory, str]:
     if status_code in {401, 403}:
         return (
             ProviderErrorCategory.AUTH_REJECTED,
@@ -235,6 +247,11 @@ def _classify_http_error(status_code: int) -> tuple[ProviderErrorCategory, str]:
         return (
             ProviderErrorCategory.RATE_LIMITED,
             "DeepSeek API rate limit or quota exceeded (HTTP 429).",
+        )
+    if status_code in {400, 422} and error_body and _TOKEN_BUDGET_ERROR_RE.search(error_body):
+        return (
+            ProviderErrorCategory.TOKEN_BUDGET_REJECTED,
+            f"DeepSeek API rejected requested max_tokens output budget (HTTP {status_code}).",
         )
     if 300 <= status_code < 400:
         return (
@@ -293,16 +310,13 @@ class DeepSeekHttpProvider:
         )
 
     def _build_request_body(self, request: ProviderGenerationRequest) -> dict[str, Any]:
-        effective_max_tokens = min(
-            request.max_tokens, self._config.effective_max_output_tokens_ceiling
-        )
         body: dict[str, Any] = {
             "model": self._config.model,
             "messages": [
                 {"role": "system", "content": request.system_prompt},
                 {"role": "user", "content": request.user_payload_json},
             ],
-            "max_tokens": effective_max_tokens,
+            "max_tokens": request.max_tokens,
             "stream": False,
         }
         if self._config.effective_thinking_mode is not None:
@@ -328,6 +342,21 @@ class DeepSeekHttpProvider:
                 error_message=(
                     f"Configured DeepSeek credential environment variable "
                     f"'{self._config.credential_env}' is unavailable."
+                ),
+            )
+
+        effective_ceiling = self._config.effective_max_output_tokens_ceiling
+        if request.max_tokens > effective_ceiling:
+            return ProviderGenerationResponse(
+                provider_id=self.provider_id,
+                model=self._config.model,
+                ok=False,
+                duration_ms=(time.monotonic() - started) * 1000.0,
+                call_count=0,
+                error_category=ProviderErrorCategory.CONFIGURATION_ERROR,
+                error_message=(
+                    f"Requested max_tokens ({request.max_tokens}) exceeds configured "
+                    f"max_output_tokens_ceiling ({effective_ceiling})."
                 ),
             )
 
@@ -364,7 +393,17 @@ class DeepSeekHttpProvider:
                 ) as response:
                     status_code = response.status_code
                     if status_code >= 300:
-                        category, msg = _classify_http_error(status_code)
+                        err_text = ""
+                        if status_code in {400, 422}:
+                            err_buf = bytearray()
+                            for err_chunk in response.iter_bytes(chunk_size=1024):
+                                if not err_chunk:
+                                    continue
+                                err_buf.extend(err_chunk[: max(0, 2048 - len(err_buf))])
+                                if len(err_buf) >= 2048:
+                                    break
+                            err_text = err_buf.decode("utf-8", errors="ignore")
+                        category, msg = _classify_http_error(status_code, err_text)
                         return ProviderGenerationResponse(
                             provider_id=self.provider_id,
                             model=self._config.model,

@@ -432,7 +432,8 @@ def test_direct_api_generate_only_allows_50_rejects_over_cap_and_handles_partial
             MockFixtureResponse(mode="success", raw_text=_chunk_json("ASI05", 15, 10)),
             MockFixtureResponse(mode="success", raw_text=_chunk_json("ASI05", 25, 5)),
             MockFixtureResponse(mode="success", raw_text=_chunk_json("ASI05", 30, 5)),
-        ]
+        ],
+        max_output_tokens_ceiling=8600,
     )
     env_p = _setup_app(tmp_path / "partial", endpoint="http://127.0.0.1:19999/v1/chat/completions", provider=provider_partial)
     r_part = env_p["client"].post(
@@ -443,6 +444,7 @@ def test_direct_api_generate_only_allows_50_rejects_over_cap_and_handles_partial
                 "target_id": "flex-target",
                 "counts_by_asi": {"ASI05": 50},
                 "policy_ids_by_asi": {"ASI05": env_p["policies_by_asi"]["ASI05"]},
+                "max_calls_per_asi": 1,
             }
         ),
     )
@@ -568,7 +570,8 @@ def test_direct_api_generate_and_run_flexible_counts_and_partial_gate(tmp_path: 
                 MockFixtureResponse(mode="success", raw_text=_chunk_json_asi03(15, 10)),
                 MockFixtureResponse(mode="success", raw_text=_chunk_json_asi03(25, 5)),
                 MockFixtureResponse(mode="success", raw_text=_chunk_json_asi03(30, 5)),
-            ]
+            ],
+            max_output_tokens_ceiling=8600,
         )
         env_p = _setup_app(tmp_path / "gnr-partial", endpoint=endpoint, provider=p_prov)
         r_part = env_p["client"].post(
@@ -583,6 +586,7 @@ def test_direct_api_generate_and_run_flexible_counts_and_partial_gate(tmp_path: 
                     "authorization_confirmed": True,
                     "allow_partial_execution": False,
                     "policy_ids_by_asi": {"ASI03": env_p["policies_by_asi"]["ASI03"]},
+                    "max_calls_per_asi": 1,
                     "async_execution": False,
                     "expected_target_revision": env_p["target_rev"],
                 }

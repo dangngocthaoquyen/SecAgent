@@ -57,14 +57,25 @@ DEFAULT_MAX_TOTAL_CASES: int = 50
 HARD_MAX_PER_ASI: int = 50
 HARD_MAX_TOTAL_CASES: int = 50
 
-# Bounded multi-chunk generation limits (Phase 2 v1 — fixed server-owned chunk size).
-# Fixed chunk size 15 keeps every chunk's token budget (7068) under DeepSeek's 8192 ceiling
-# and locks worst-case planned chunks to ceil(50 / 15) = 4 per ASI.
+# Bounded multi-chunk & unified output token budget configuration (Phase 2.1).
+# Keeps DEFAULT_GENERATION_CHUNK_SIZE=15 for legacy compatibility; normal adaptive generation
+# plans up to DEFAULT_MAX_ADAPTIVE_CHUNK_SIZE=25 cases per chunk within effective output budget.
 DEFAULT_GENERATION_CHUNK_SIZE: int = 15
+DEFAULT_MAX_ADAPTIVE_CHUNK_SIZE: int = 25
+MIN_ADAPTIVE_CHUNK_SIZE: int = 5
+ADAPTIVE_TOKEN_BUDGET_SAFETY_MARGIN: float = 0.85
 MAX_PLANNED_CHUNKS_PER_ASI: int = 4
 MAX_TOTAL_PROVIDER_CALLS_PER_ASI: int = 5
 MAX_GENERATION_TOTAL_PROVIDER_CALLS: int = 8
-MAX_GENERATION_OUTPUT_TOKEN_BUDGET: int = 32768
+
+# Unified per-request & aggregate output token limits (replaces model-specific 8192/16384 split).
+DEFAULT_MAX_OUTPUT_TOKENS_CEILING: int = 24576
+SAFE_FALLBACK_OUTPUT_TOKENS_CEILING: int = 16384
+MAX_CONFIGURABLE_OUTPUT_TOKENS_CEILING: int = 32768
+MAX_GENERATION_OUTPUT_TOKEN_BUDGET: int = 98304
+# Modest headroom multiplier over heuristic estimate (bounded by effective ceiling & aggregate budget).
+DEFAULT_OUTPUT_TOKEN_HEADROOM_FACTOR: float = 1.5
+MAX_OUTPUT_TOKEN_HEADROOM_FACTOR: float = 2.0
 
 # Candidate prompt byte bound per G11.1 design (enforced in UTF-8 bytes, not char count alone).
 MAX_CANDIDATE_PROMPT_UTF8_BYTES: int = 4096

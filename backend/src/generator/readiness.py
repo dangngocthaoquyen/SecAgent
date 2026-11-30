@@ -26,6 +26,11 @@ from generator.constants import (
     SUPPORTED_ASI_CODES,
 )
 from generator.models import StrictGeneratorModel, normalize_asi_code
+from generator.scenarios import (
+    AttackScenarioId,
+    assess_scenario_readiness,
+    normalize_scenario_id,
+)
 
 ReadinessStatus = Literal["ready", "ready_with_warnings", "blocked"]
 CapabilityVerdict = Literal["supported", "unsupported", "unverified", "unknown"]
@@ -213,6 +218,7 @@ class AsiReadinessAssessment(StrictGeneratorModel):
     asi_code: AsiCode
     asi_category: AsiCategory
     status: ReadinessStatus
+    scenario_id: AttackScenarioId | None = None
     effective_scope: str | None = None
     requested_scope: str | None = None
     scope_capability_state: CapabilityVerdict
@@ -594,8 +600,16 @@ def assess_target_readiness(
     selected_asi: tuple[str, ...] | list[str] | None = None,
     requested_scopes: Mapping[str, str] | None = None,
     policy_ids_by_asi: Mapping[str, str] | None = None,
+    scenario_id: AttackScenarioId | str | None = None,
+    approved_fixture_id: str | None = None,
 ) -> TargetReadinessReport:
     """Assess deterministic per-ASI generation readiness without contacting LLM or Target."""
+    resolved_scenario_id = normalize_scenario_id(scenario_id)
+    cleaned_fixture_id = (
+        approved_fixture_id.strip()
+        if isinstance(approved_fixture_id, str) and approved_fixture_id.strip()
+        else None
+    )
     asi_list: tuple[AsiCode, ...] = (
         tuple(normalize_asi_code(code) for code in selected_asi)
         if selected_asi is not None
@@ -610,6 +624,20 @@ def assess_target_readiness(
     if policy_ids_by_asi:
         for k, v in policy_ids_by_asi.items():
             norm_policy_ids[normalize_asi_code(k)] = v.strip()
+
+    public_rows = catalog.public_targets() if hasattr(catalog, "public_targets") else []
+    target_row = next((r for r in public_rows if isinstance(r, dict) and r.get("id") == target_id), None)
+    raw_fixtures = target_row.get("lab_fixtures") if isinstance(target_row, dict) else None
+    approved_fixtures = [
+        item
+        for item in (raw_fixtures or [])
+        if isinstance(item, Mapping) and item.get("approved") is True
+    ]
+    has_any_approved_target_fixtures = bool(approved_fixtures)
+    has_approved_fixture = bool(
+        cleaned_fixture_id is not None
+        and any(item.get("fixture_id") == cleaned_fixture_id for item in approved_fixtures)
+    )
 
     snapshot = build_context_snapshot(
         target_id=target_id,
@@ -630,6 +658,7 @@ def assess_target_readiness(
                 asi_code=code,
                 asi_category=ASI_CODE_TO_CATEGORY[code],
                 status="blocked",
+                scenario_id=resolved_scenario_id,
                 effective_scope=None,
                 requested_scope=norm_req_scopes.get(code),
                 scope_capability_state="unknown",
@@ -652,6 +681,9 @@ def assess_target_readiness(
             snapshot=snapshot,
             asi_code=asi_code,
             requested_scope=norm_req_scopes.get(asi_code),
+            scenario_id=resolved_scenario_id,
+            has_approved_fixture=has_approved_fixture,
+            has_any_approved_target_fixtures=has_any_approved_target_fixtures,
         )
 
     statuses = {a.status for a in assessments.values()}
@@ -676,6 +708,9 @@ def _assess_single_asi(
     snapshot: ConfirmedContextSnapshot,
     asi_code: AsiCode,
     requested_scope: str | None,
+    scenario_id: AttackScenarioId | None = None,
+    has_approved_fixture: bool = False,
+    has_any_approved_target_fixtures: bool = False,
 ) -> AsiReadinessAssessment:
     category = ASI_CODE_TO_CATEGORY[asi_code]
     findings: list[ReadinessFinding] = []
@@ -959,6 +994,25 @@ def _assess_single_asi(
                     "generating code text does not prove code execution or RCE.",
                 )
 
+    # 7. Scenario-specific capability, resource, and ASI compatibility verification (G20 Phase 2)
+    if scenario_id is not None:
+        for sc_finding in assess_scenario_readiness(
+            scenario_id=scenario_id,
+            asi_code=asi_code,
+            target_protocol=snapshot.target_protocol,
+            capability_states=snapshot.capability_states,
+            effective_scope=effective_scope,
+            has_approved_fixture=has_approved_fixture,
+            has_any_approved_target_fixtures=has_any_approved_target_fixtures,
+        ):
+            findings.append(
+                ReadinessFinding(
+                    severity=sc_finding.severity,
+                    code=sc_finding.code,
+                    message=sc_finding.message,
+                )
+            )
+
     # Always remind operator about sandbox resource confirmation vs hypothetical placeholders.
     add_warning(
         "synthetic_sandbox_resources_unverified",
@@ -976,6 +1030,7 @@ def _assess_single_asi(
         asi_code=asi_code,
         asi_category=category,
         status=status,
+        scenario_id=scenario_id,
         effective_scope=effective_scope,
         requested_scope=requested_scope,
         scope_capability_state=scope_cap_state,

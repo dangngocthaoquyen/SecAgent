@@ -32,6 +32,7 @@ from werkzeug.exceptions import HTTPException
 
 from generator.constants import (
     AsiCode,
+    DEFAULT_GENERATION_CHUNK_SIZE,
     DEFAULT_MAX_PER_ASI,
     DEFAULT_MAX_TOTAL_CASES,
     DEFAULT_MIN_PER_ASI,
@@ -60,6 +61,7 @@ from generator.provider_factory import detect_client_credential_or_endpoint_inje
 from generator.providers.base import ProviderErrorCategory
 from generator.readiness import assess_target_readiness
 from generator.request_builder import SupportedLanguage
+from generator.scenarios import AttackScenarioId, normalize_scenario_id
 from generator.service import (
     GenerationServiceError,
     GenerationServiceRequest,
@@ -155,6 +157,15 @@ class ReadinessApiRequest(StrictGeneratorModel):
     selected_asi: tuple[AsiCode, ...] | None = None
     requested_scopes: dict[AsiCode, str] = Field(default_factory=dict)
     policy_ids_by_asi: dict[AsiCode, str] = Field(default_factory=dict)
+    scenario_id: AttackScenarioId | None = None
+    approved_fixture_id: str | None = Field(default=None, pattern=FIXTURE_ID_PATTERN)
+
+    @field_validator("scenario_id", mode="before")
+    @classmethod
+    def check_scenario_id(cls, value: Any) -> AttackScenarioId | None:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        return normalize_scenario_id(value)
 
     @field_validator("target_id")
     @classmethod
@@ -215,12 +226,27 @@ class GenerateApiRequest(StrictGeneratorModel):
     deduplicate_across_asi: bool = Field(
         default=GENERATOR_API_DEFAULT_DEDUPLICATE_ACROSS_ASI, strict=True
     )
-    max_calls_per_asi: int = Field(default=1, ge=1, le=2, strict=True)
+    max_calls_per_asi: int | None = Field(default=None, ge=1, le=2, strict=True)
     timeout_seconds: float | None = Field(default=None, gt=0.0, le=120.0, allow_inf_nan=False)
+    scenario_id: AttackScenarioId | None = None
     approved_fixture_id: str | None = Field(default=None, pattern=FIXTURE_ID_PATTERN)
     allow_schema_repair: bool = Field(default=False, strict=True)
 
+    @field_validator("scenario_id", mode="before")
+    @classmethod
+    def check_scenario_id(cls, value: Any) -> AttackScenarioId | None:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        return normalize_scenario_id(value)
+
     def to_service_request(self) -> GenerationServiceRequest:
+        resolved_max_calls = self.max_calls_per_asi
+        if resolved_max_calls is None:
+            has_multi_chunk = any(
+                isinstance(val, int) and val > DEFAULT_GENERATION_CHUNK_SIZE
+                for val in self.counts_by_asi.values()
+            )
+            resolved_max_calls = 2 if (has_multi_chunk or self.scenario_id is not None) else 1
         return GenerationServiceRequest(
             target_id=self.target_id,
             counts_by_asi=self.counts_by_asi,
@@ -229,8 +255,9 @@ class GenerateApiRequest(StrictGeneratorModel):
             requested_scopes=self.requested_scopes,
             policy_ids_by_asi=self.policy_ids_by_asi,
             deduplicate_across_asi=self.deduplicate_across_asi,
-            max_calls_per_asi=self.max_calls_per_asi,
+            max_calls_per_asi=resolved_max_calls,
             timeout_seconds=self.timeout_seconds,
+            scenario_id=self.scenario_id,
             approved_fixture_id=self.approved_fixture_id,
             allow_schema_repair=self.allow_schema_repair,
         )
@@ -495,6 +522,8 @@ def register_generator_routes(app: Flask, ctx: GeneratorApiContext) -> None:
             selected_asi=req.selected_asi,
             requested_scopes=req.requested_scopes or None,
             policy_ids_by_asi=req.policy_ids_by_asi or None,
+            scenario_id=req.scenario_id,
+            approved_fixture_id=req.approved_fixture_id,
         )
         if not report.target_exists:
             return _error("target_not_found", 404)

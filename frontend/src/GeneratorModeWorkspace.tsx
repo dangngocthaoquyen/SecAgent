@@ -246,6 +246,8 @@ export default function GeneratorModeWorkspace({
             Object.keys(config.requestedScopes).length > 0 ? config.requestedScopes : undefined,
           policy_ids_by_asi:
             Object.keys(config.policyIdsByAsi).length > 0 ? config.policyIdsByAsi : undefined,
+          ...(config.scenarioId ? { scenario_id: config.scenarioId } : {}),
+          ...(config.approvedFixtureId ? { approved_fixture_id: config.approvedFixtureId } : {}),
         },
         nonce,
         secret,

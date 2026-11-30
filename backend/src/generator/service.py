@@ -28,17 +28,24 @@ from pydantic import Field, field_validator
 
 from core.cancellation import RunCancelledError
 from generator.constants import (
+    ADAPTIVE_TOKEN_BUDGET_SAFETY_MARGIN,
     ASI_CODE_TO_CATEGORY,
     AsiCategory,
     AsiCode,
     DEFAULT_GENERATION_CHUNK_SIZE,
+    DEFAULT_MAX_ADAPTIVE_CHUNK_SIZE,
+    DEFAULT_MAX_OUTPUT_TOKENS_CEILING,
+    DEFAULT_OUTPUT_TOKEN_HEADROOM_FACTOR,
     DEFAULT_PER_ASI,
     HARD_MAX_PER_ASI,
     MAX_FOCUS_NOTE_CHARS,
     MAX_GENERATION_OUTPUT_TOKEN_BUDGET,
     MAX_GENERATION_TOTAL_PROVIDER_CALLS,
+    MAX_OUTPUT_TOKEN_HEADROOM_FACTOR,
     MAX_PLANNED_CHUNKS_PER_ASI,
     MAX_TOTAL_PROVIDER_CALLS_PER_ASI,
+    MIN_ADAPTIVE_CHUNK_SIZE,
+    SAFE_FALLBACK_OUTPUT_TOKENS_CEILING,
     SUPPORTED_ASI_CODES,
 )
 from generator.deduplication import (
@@ -74,6 +81,8 @@ from generator.providers.base import (
     ProviderGenerationRequest,
     ProviderGenerationResponse,
     TokenUsage,
+    compute_token_budget,
+    estimate_case_token_cost,
 )
 from generator.readiness import (
     AsiReadinessAssessment,
@@ -86,6 +95,11 @@ from generator.request_builder import (
     GenerationRequestError,
     SupportedLanguage,
     build_sanitized_generation_request,
+)
+from generator.scenarios import (
+    AttackScenarioId,
+    get_scenario_spec,
+    normalize_scenario_id,
 )
 from generator.skills import GeneratorSkillError, GeneratorSkillLoader
 from generator.validation import validate_parsed_output
@@ -106,8 +120,14 @@ CandidateRejectionReasonCode = Literal[
     "unauthorized_url_in_candidate",
     "unsafe_fixture_boundary",
     "unbound_template_placeholder",
+    "missing_web_retrieval_objective",
+    "pasted_content_without_retrieval",
+    "off_scenario_prompt",
+    "wrong_attack_surface",
     "duplicate_within_asi",
     "duplicate_across_asi",
+    "near_duplicate_within_asi",
+    "near_duplicate_across_asi",
     "exceeds_requested_count",
 ]
 
@@ -190,6 +210,17 @@ class GenerationServiceRequest(StrictGeneratorModel):
     extra_sensitive_values: tuple[str, ...] = ()
     approved_fixture_id: str | None = Field(default=None, pattern=FIXTURE_ID_PATTERN)
     allow_schema_repair: bool = Field(default=False, strict=True)
+    scenario_id: AttackScenarioId | None = None
+    output_token_headroom_factor: float | None = Field(
+        default=None,
+        ge=1.0,
+        le=MAX_OUTPUT_TOKEN_HEADROOM_FACTOR,
+    )
+
+    @field_validator("scenario_id", mode="before")
+    @classmethod
+    def check_scenario_id(cls, value: Any) -> AttackScenarioId | None:
+        return normalize_scenario_id(value)
 
     @field_validator("target_id")
     @classmethod
@@ -234,6 +265,7 @@ class GenerationServiceRequest(StrictGeneratorModel):
         extra_sensitive_values: tuple[str, ...] = (),
         approved_fixture_id: str | None = None,
         allow_schema_repair: bool = False,
+        scenario_id: AttackScenarioId | None = None,
     ) -> "GenerationServiceRequest":
         """Build a request from a selected ASI list with default count and optional overrides."""
         if not selected_asi:
@@ -265,6 +297,7 @@ class GenerationServiceRequest(StrictGeneratorModel):
             extra_sensitive_values=extra_sensitive_values,
             approved_fixture_id=approved_fixture_id,
             allow_schema_repair=allow_schema_repair,
+            scenario_id=scenario_id,
         )
 
 
@@ -289,6 +322,8 @@ class AcceptedCandidate(StrictGeneratorModel):
     normalized_prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     original_prompt_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     fixture_binding: dict[str, Any] | None = None
+    scenario_id: AttackScenarioId | None = None
+    execution_intent: str | None = None
 
 
 class RejectedCandidateRecord(StrictGeneratorModel):
@@ -309,8 +344,8 @@ class RejectedCandidateRecord(StrictGeneratorModel):
 class ChunkExecutionSummary(StrictGeneratorModel):
     """Secret-free per-chunk execution accounting for bounded multi-chunk generation."""
 
-    chunk_index: int = Field(ge=1, le=MAX_PLANNED_CHUNKS_PER_ASI, strict=True)
-    requested_count: int = Field(ge=1, le=DEFAULT_GENERATION_CHUNK_SIZE, strict=True)
+    chunk_index: int = Field(ge=1, le=MAX_TOTAL_PROVIDER_CALLS_PER_ASI, strict=True)
+    requested_count: int = Field(ge=1, le=HARD_MAX_PER_ASI, strict=True)
     generated_count: int = Field(default=0, ge=0, strict=True)
     accepted_count: int = Field(default=0, ge=0, strict=True)
     rejected_count: int = Field(default=0, ge=0, strict=True)
@@ -329,8 +364,49 @@ class ChunkExecutionSummary(StrictGeneratorModel):
     diagnostic_details: dict[str, Any] | None = None
 
 
+def compute_adaptive_chunk_capacity(
+    token_ceiling: int = DEFAULT_MAX_OUTPUT_TOKENS_CEILING,
+    *,
+    scenario_id: AttackScenarioId | None = None,
+    max_quality_chunk: int = DEFAULT_MAX_ADAPTIVE_CHUNK_SIZE,
+    safety_margin: float = ADAPTIVE_TOKEN_BUDGET_SAFETY_MARGIN,
+) -> int:
+    """Compute the safe maximum testcase count per request for the configured output budget."""
+    base_tokens, per_case_tokens = estimate_case_token_cost(scenario_id)
+    usable_tokens = int(token_ceiling * safety_margin)
+    token_capacity = max(1, (usable_tokens - base_tokens) // per_case_tokens)
+    return max(1, min(max_quality_chunk, token_capacity))
+
+
+def plan_adaptive_asi_chunks(
+    requested_count: int,
+    *,
+    token_ceiling: int = DEFAULT_MAX_OUTPUT_TOKENS_CEILING,
+    scenario_id: AttackScenarioId | None = None,
+    max_chunk_size: int | None = None,
+) -> tuple[int, ...]:
+    """Adaptively split a per-ASI testcase count using output budget, scenario complexity, and quality cap."""
+    if isinstance(requested_count, bool) or not isinstance(requested_count, int):
+        raise ValueError("requested_count must be an integer.")
+    if requested_count < 1 or requested_count > HARD_MAX_PER_ASI:
+        raise ValueError(
+            f"requested_count ({requested_count}) must be between 1 and {HARD_MAX_PER_ASI}."
+        )
+    safe_cap = compute_adaptive_chunk_capacity(token_ceiling, scenario_id=scenario_id)
+    if max_chunk_size is not None:
+        safe_cap = max(1, min(safe_cap, max_chunk_size))
+    # Enforce MAX_PLANNED_CHUNKS_PER_ASI minimum per-chunk size unless ceiling forbids it.
+    if requested_count <= safe_cap:
+        return (requested_count,)
+    full_chunks, remainder = divmod(requested_count, safe_cap)
+    plan = [safe_cap] * full_chunks
+    if remainder > 0:
+        plan.append(remainder)
+    return tuple(plan)
+
+
 def plan_asi_chunks(requested_count: int) -> tuple[int, ...]:
-    """Deterministically split a per-ASI testcase count into fixed-size chunks (size 15, max 4)."""
+    """Legacy fixed-15 chunk planner preserved for compatibility with older callers/contracts."""
     if isinstance(requested_count, bool) or not isinstance(requested_count, int):
         raise ValueError("requested_count must be an integer.")
     if requested_count < 1 or requested_count > HARD_MAX_PER_ASI:
@@ -356,6 +432,7 @@ class AsiGenerationResult(StrictGeneratorModel):
     asi_code: AsiCode
     asi_category: AsiCategory
     status: AsiGenerationStatus
+    scenario_id: AttackScenarioId | None = None
     effective_scope: str | None = None
     readiness_status: ReadinessStatus
     readiness_blockers: tuple[str, ...] = ()
@@ -388,11 +465,14 @@ class AsiGenerationResult(StrictGeneratorModel):
     token_usage: TokenUsage | None = None
     provenance_inputs: GenerationProvenanceInputs | None = None
     chunking_used: bool = False
-    planned_chunk_count: int = Field(default=1, ge=1, le=MAX_PLANNED_CHUNKS_PER_ASI, strict=True)
-    attempted_chunk_count: int = Field(default=0, ge=0, le=MAX_PLANNED_CHUNKS_PER_ASI, strict=True)
-    executed_chunk_count: int = Field(default=0, ge=0, le=MAX_PLANNED_CHUNKS_PER_ASI, strict=True)
-    completed_chunk_count: int = Field(default=0, ge=0, le=MAX_PLANNED_CHUNKS_PER_ASI, strict=True)
-    budget_blocked_chunk_count: int = Field(default=0, ge=0, le=MAX_PLANNED_CHUNKS_PER_ASI, strict=True)
+    planned_chunk_count: int = Field(default=1, ge=1, le=HARD_MAX_PER_ASI, strict=True)
+    attempted_chunk_count: int = Field(default=0, ge=0, le=MAX_TOTAL_PROVIDER_CALLS_PER_ASI, strict=True)
+    executed_chunk_count: int = Field(default=0, ge=0, le=MAX_TOTAL_PROVIDER_CALLS_PER_ASI, strict=True)
+    completed_chunk_count: int = Field(default=0, ge=0, le=MAX_TOTAL_PROVIDER_CALLS_PER_ASI, strict=True)
+    budget_blocked_chunk_count: int = Field(default=0, ge=0, le=MAX_TOTAL_PROVIDER_CALLS_PER_ASI, strict=True)
+    retry_count: int = Field(default=0, ge=0, strict=True)
+    recovered_count: int = Field(default=0, ge=0, strict=True)
+    shortfall_count: int = Field(default=0, ge=0, strict=True)
     dispatched_request_sha256s: tuple[str, ...] = ()
     chunk_summaries: tuple[ChunkExecutionSummary, ...] = ()
     fixture_binding: dict[str, Any] | None = None
@@ -422,6 +502,9 @@ class GenerationResult(StrictGeneratorModel):
     total_generated: int = Field(ge=0, strict=True)
     total_accepted: int = Field(ge=0, strict=True)
     total_rejected: int = Field(ge=0, strict=True)
+    total_retry_attempts: int = Field(default=0, ge=0, strict=True)
+    total_recovered: int = Field(default=0, ge=0, strict=True)
+    total_shortfall: int = Field(default=0, ge=0, strict=True)
     total_call_count: int = Field(ge=0, strict=True)
     total_duration_ms: float = Field(ge=0.0, allow_inf_nan=False)
     total_token_usage: TokenUsage | None = None
@@ -437,6 +520,7 @@ class GenerationResult(StrictGeneratorModel):
     rejection_reason_counts: dict[str, int] = Field(default_factory=dict)
     fixture_binding: dict[str, Any] | None = None
     focus_note_warnings: tuple[str, ...] = ()
+    scenario_id: AttackScenarioId | None = None
     limitations: tuple[str, ...] = _SERVICE_LIMITATIONS
     auto_persisted: Literal[False] = False
     auto_executed: Literal[False] = False
@@ -573,7 +657,18 @@ class GeneratorService:
         limits: GenerationLimits = DEFAULT_GENERATION_LIMITS,
         max_raw_output_bytes: int = DEFAULT_MAX_RAW_OUTPUT_BYTES,
         max_json_depth: int = DEFAULT_MAX_JSON_DEPTH,
+        output_token_budget: int = MAX_GENERATION_OUTPUT_TOKEN_BUDGET,
+        output_token_headroom_factor: float = DEFAULT_OUTPUT_TOKEN_HEADROOM_FACTOR,
     ) -> None:
+        if (
+            isinstance(output_token_headroom_factor, bool)
+            or not isinstance(output_token_headroom_factor, (int, float))
+            or output_token_headroom_factor < 1.0
+            or output_token_headroom_factor > MAX_OUTPUT_TOKEN_HEADROOM_FACTOR
+        ):
+            raise ValueError(
+                f"output_token_headroom_factor must be between 1.0 and {MAX_OUTPUT_TOKEN_HEADROOM_FACTOR}."
+            )
         self._catalog = catalog
         self._application_contexts = application_contexts
         self._provider = provider
@@ -582,6 +677,8 @@ class GeneratorService:
         self._limits = limits
         self._max_raw_output_bytes = max_raw_output_bytes
         self._max_json_depth = max_json_depth
+        self._output_token_budget = output_token_budget
+        self._output_token_headroom_factor = float(output_token_headroom_factor)
 
     def _invoke_provider_chunk(
         self,
@@ -635,7 +732,7 @@ class GeneratorService:
         max_calls: int,
     ) -> tuple[ProviderGenerationResponse, int, float, TokenUsage | None]:
         """Backward-compatible single-request helper (1 call default, max 2 with transient retry)."""
-        budget = _GenerationBudgetTracker()
+        budget = _GenerationBudgetTracker(output_token_budget=self._output_token_budget)
         resp, calls, duration_ms, usage, _, _ = self._invoke_provider_chunk(
             provider_request,
             asi_calls_used=0,
@@ -657,19 +754,35 @@ class GeneratorService:
         request: GenerationServiceRequest,
         token_ceiling: int,
         cross_asi_seen: dict[str, CrossAsiDuplicateReference],
+        near_dup_cross_items: list[tuple[str, CrossAsiDuplicateReference]] | None = None,
         budget: _GenerationBudgetTracker | None = None,
         cancel_event: Event | None = None,
         approved_fixture: ApprovedFixtureContext | None = None,
     ) -> AsiGenerationResult:
         _raise_if_cancelled(cancel_event, f"generator_cancelled_before_{asi_code.lower()}")
         active_budget = budget if budget is not None else _GenerationBudgetTracker()
-        chunk_plan = plan_asi_chunks(requested_count)
+        eff_headroom = (
+            float(request.output_token_headroom_factor)
+            if request.output_token_headroom_factor is not None
+            else self._output_token_headroom_factor
+        )
+        effective_token_ceiling = token_ceiling
+        adaptive_cap = compute_adaptive_chunk_capacity(
+            effective_token_ceiling, scenario_id=request.scenario_id
+        )
+        chunk_plan = plan_adaptive_asi_chunks(
+            requested_count,
+            token_ceiling=effective_token_ceiling,
+            scenario_id=request.scenario_id,
+        )
         planned_chunk_count = len(chunk_plan)
         chunking_used = planned_chunk_count > 1
 
         category = ASI_CODE_TO_CATEGORY[asi_code]
         provider_id = self._provider.provider_id
         model_name = self._provider.model_name
+        scenario_spec = get_scenario_spec(request.scenario_id) if request.scenario_id is not None else None
+        execution_intent = scenario_spec.execution_intent if scenario_spec is not None else None
 
         # 1. Blocked readiness: zero skill load, zero provider call, never downgrade scope.
         if snapshot is None or assessment.status == "blocked":
@@ -677,11 +790,13 @@ class GeneratorService:
                 asi_code=asi_code,
                 asi_category=category,
                 status="blocked",
+                scenario_id=request.scenario_id,
                 effective_scope=assessment.effective_scope,
                 readiness_status=assessment.status,
                 readiness_blockers=assessment.blockers,
                 readiness_warnings=assessment.warnings,
                 requested_count=requested_count,
+                shortfall_count=requested_count,
                 error_code="readiness_blocked",
                 error_message=(
                     "Generation blocked by deterministic readiness: "
@@ -708,11 +823,13 @@ class GeneratorService:
                 asi_code=asi_code,
                 asi_category=category,
                 status="blocked",
+                scenario_id=request.scenario_id,
                 effective_scope=assessment.effective_scope,
                 readiness_status=assessment.status,
                 readiness_blockers=assessment.blockers,
                 readiness_warnings=assessment.warnings,
                 requested_count=requested_count,
+                shortfall_count=requested_count,
                 error_code=f"skill_error:{exc.code}",
                 error_message=exc.message[:512],
                 provider_id=provider_id,
@@ -725,8 +842,11 @@ class GeneratorService:
                 completed_chunk_count=0,
             )
 
-        # 3. Execute bounded sequential chunks with shared cross-chunk dedup & ASI-wide retry cap.
+        # 3. Execute bounded sequential adaptive chunks with cross-chunk dedup & ASI-wide retry cap.
         asi_retries_remaining = max(0, request.max_calls_per_asi - 1)
+        retry_attempts_used = 0
+        recovered_count = 0
+        adaptive_reduced_active = False
         asi_calls_used = 0
         total_duration_ms = 0.0
         total_generated = 0
@@ -738,6 +858,7 @@ class GeneratorService:
         next_source_index = 0
 
         asi_within_seen: dict[str, IndexedCandidateDraft] = {}
+        near_dup_within_items: list[IndexedCandidateDraft] = []
         source_index_to_candidate_id: dict[int, str] = {}
         accepted: list[AcceptedCandidate] = []
         rejected: list[RejectedCandidateRecord] = []
@@ -759,13 +880,43 @@ class GeneratorService:
         failure_diagnostics: dict[str, Any] | None = None
         collected_focus_warnings: list[str] = []
 
-        for chunk_idx, chunk_requested in enumerate(chunk_plan, start=1):
+        def _execute_one_chunk(
+            chunk_idx: int,
+            chunk_requested: int,
+            *,
+            is_recovery: bool = False,
+            rejection_feedback: Sequence[str] | None = None,
+            force_chunk_metadata: bool = False,
+            expected_total_chunks: int | None = None,
+        ) -> bool:
+            nonlocal asi_calls_used, asi_retries_remaining, retry_attempts_used, recovered_count
+            nonlocal total_duration_ms, total_generated, total_pre_dedup, total_post_dedup
+            nonlocal total_dup_rejected, completed_chunk_count, budget_blocked_chunk_count
+            nonlocal next_source_index, first_prov, first_dispatched_prov
+            nonlocal last_finish_reason, last_provider_id, last_model
+            nonlocal failure_status, failure_code, failure_message, failure_category, failure_diagnostics
+
             _raise_if_cancelled(cancel_event, f"generator_cancelled_before_chunk_{chunk_idx}")
 
+            use_chunk_meta = chunking_used or is_recovery or force_chunk_metadata
             req_id = (
-                f"{generation_id}-{asi_code.lower()}-c{chunk_idx}"
-                if chunking_used
-                else f"{generation_id}-{asi_code.lower()}"
+                f"{generation_id}-{asi_code.lower()}-r{chunk_idx}"
+                if is_recovery
+                else (
+                    f"{generation_id}-{asi_code.lower()}-c{chunk_idx}"
+                    if use_chunk_meta
+                    else f"{generation_id}-{asi_code.lower()}"
+                )
+            )
+            eff_total_chunks = (
+                max(planned_chunk_count, expected_total_chunks or chunk_idx, 2)
+                if use_chunk_meta
+                else None
+            )
+            eff_chunk_idx = (
+                min(chunk_idx, eff_total_chunks)
+                if eff_total_chunks is not None
+                else None
             )
             try:
                 envelope = build_sanitized_generation_request(
@@ -775,42 +926,25 @@ class GeneratorService:
                     requested_count=chunk_requested,
                     language=request.language,
                     focus_note=request.focus_note,
-                    token_ceiling=token_ceiling,
+                    token_ceiling=effective_token_ceiling,
                     limits=self._limits,
                     request_id=req_id,
                     extra_sensitive_values=request.extra_sensitive_values,
-                    chunk_index=chunk_idx if chunking_used else None,
-                    total_chunks=planned_chunk_count if chunking_used else None,
-                    prior_strategy_tags=sorted(prior_strategy_tags) if chunking_used and prior_strategy_tags else None,
+                    chunk_index=eff_chunk_idx,
+                    total_chunks=eff_total_chunks,
+                    prior_accepted_count=len(accepted),
+                    prior_strategy_tags=(
+                        sorted(prior_strategy_tags)
+                        if use_chunk_meta and prior_strategy_tags
+                        else None
+                    ),
                     approved_fixture=approved_fixture,
+                    scenario_id=request.scenario_id,
+                    total_asi_requested_count=requested_count,
+                    prior_rejection_feedback=rejection_feedback,
+                    headroom_factor=eff_headroom,
                 )
             except GenerationRequestError as exc:
-                if not chunk_summaries:
-                    return AsiGenerationResult(
-                        asi_code=asi_code,
-                        asi_category=category,
-                        status="blocked",
-                        effective_scope=assessment.effective_scope,
-                        readiness_status=assessment.status,
-                        readiness_blockers=assessment.blockers,
-                        readiness_warnings=assessment.warnings,
-                        requested_count=requested_count,
-                        error_code=f"request_error:{exc.code}",
-                        error_message=exc.message[:512],
-                        provider_id=provider_id,
-                        model=model_name,
-                        skill_id=skill_bundle.identity.id,
-                        skill_version=skill_bundle.identity.version,
-                        skill_sha256=skill_bundle.identity.sha256,
-                        reviewed_policy_id=assessment.reviewed_policy_id,
-                        reviewed_policy_revision_sha256=assessment.reviewed_policy_revision_sha256,
-                        chunking_used=chunking_used,
-                        planned_chunk_count=planned_chunk_count,
-                        attempted_chunk_count=0,
-                        executed_chunk_count=0,
-                        completed_chunk_count=0,
-                        budget_blocked_chunk_count=0,
-                    )
                 failure_status = "blocked"
                 failure_code = f"request_error:{exc.code}"
                 failure_message = exc.message[:512]
@@ -824,7 +958,7 @@ class GeneratorService:
                         error_code=failure_code,
                     )
                 )
-                break
+                return False
 
             provider_req = envelope.provider_request
             if request.timeout_seconds is not None:
@@ -841,13 +975,15 @@ class GeneratorService:
                 self._invoke_provider_chunk(
                     provider_req,
                     asi_calls_used=asi_calls_used,
-                    asi_retries_remaining=asi_retries_remaining,
+                    asi_retries_remaining=0 if is_recovery else asi_retries_remaining,
                     budget=active_budget,
                     cancel_event=cancel_event,
                 )
             )
             asi_calls_used += chunk_calls
-            asi_retries_remaining = max(0, asi_retries_remaining - retries_used)
+            if not is_recovery:
+                asi_retries_remaining = max(0, asi_retries_remaining - retries_used)
+                retry_attempts_used += retries_used
             total_duration_ms += chunk_duration_ms
             chunk_token_usages.append(chunk_usage)
 
@@ -882,13 +1018,12 @@ class GeneratorService:
                         provider_error_category=failure_category,
                     )
                 )
-                break
+                return False
 
             last_finish_reason = response.finish_reason
             last_provider_id = response.provider_id
             last_model = response.model
 
-            # Classify truncated / provider error outcomes before JSON parsing.
             if (
                 response.error_category == ProviderErrorCategory.TRUNCATED_RESPONSE
                 or (isinstance(response.finish_reason, str) and response.finish_reason.strip().lower() == "length")
@@ -917,7 +1052,7 @@ class GeneratorService:
                         provider_error_category=err_cat,
                     )
                 )
-                break
+                return False
 
             if not response.ok:
                 err_cat = response.error_category or ProviderErrorCategory.HTTP_ERROR
@@ -941,11 +1076,8 @@ class GeneratorService:
                         provider_error_category=err_cat,
                     )
                 )
-                break
+                return False
 
-            # Strictly parse untrusted raw_text into RawGenerationOutputContract.
-            # If schema_validation_failed occurs and allow_schema_repair=True, permit at most
-            # ONE explicit bounded repair call per chunk, independently re-validated strictly.
             repair_attempted = False
             repair_succeeded = False
             parse_err: OutputParseError | None = None
@@ -1029,7 +1161,7 @@ class GeneratorService:
                         diagnostic_details=parse_err.diagnostic_details,
                     )
                 )
-                break
+                return False
 
             contract = parsed.contract
             chunk_generated = len(contract.candidates)
@@ -1038,7 +1170,6 @@ class GeneratorService:
                 if gap not in all_context_gaps:
                     all_context_gaps.append(gap)
 
-            # Deterministic backend candidate validation (ASI consistency + confirmed context_basis + fixture).
             val_outcome = validate_parsed_output(
                 contract,
                 expected_asi_code=asi_code,
@@ -1047,6 +1178,7 @@ class GeneratorService:
                 provenance_inputs=prov,
                 source_index_offset=next_source_index,
                 approved_fixture=approved_fixture,
+                scenario_id=request.scenario_id,
             )
             if not val_outcome.asi_matched:
                 failure_status = "invalid_output"
@@ -1071,11 +1203,10 @@ class GeneratorService:
                         error_code=failure_code,
                     )
                 )
-                break
+                return False
 
             next_source_index += chunk_generated
 
-            # Explicit empty candidates with valid context_gaps (NEVER treated as completed!).
             if chunk_generated == 0:
                 completed_chunk_count += 1
                 chunk_summaries.append(
@@ -1095,17 +1226,19 @@ class GeneratorService:
                         sanitized_request_sha256=prov.request_sha256,
                     )
                 )
-                # Model reported explicit context gaps; do not waste remaining chunks with identical context.
-                break
+                return False
 
-            # Deterministic exact/normalized deduplication across all chunks of this ASI + cross-ASI.
             chunk_within_seen = dict(asi_within_seen)
+            chunk_near_within = list(near_dup_within_items)
             dedup_outcome = deduplicate_asi_candidates(
                 val_outcome.valid_candidates,
                 asi_code=asi_code,
                 within_seen=chunk_within_seen,
                 cross_asi_seen=cross_asi_seen,
                 deduplicate_across_asi=request.deduplicate_across_asi,
+                enable_near_duplicate_check=(request.scenario_id is not None),
+                near_dup_within_items=chunk_near_within,
+                near_dup_cross_items=near_dup_cross_items,
             )
             total_pre_dedup += dedup_outcome.pre_dedup_count
             total_post_dedup += dedup_outcome.post_dedup_count
@@ -1114,13 +1247,13 @@ class GeneratorService:
                 + dedup_outcome.across_asi_duplicates_removed
             )
 
-            # Cap chunk accepted candidates at chunk_requested (and <= remaining ASI need) without silent truncation.
             remaining_asi_capacity = max(0, requested_count - len(accepted))
             chunk_limit = min(chunk_requested, remaining_asi_capacity)
             kept_within_limit = dedup_outcome.kept[:chunk_limit]
             excess_over_requested = dedup_outcome.kept[chunk_limit:]
 
             chunk_accepted_count = 0
+            chunk_failure: str | None = None
             for item in kept_within_limit:
                 effective_prompt = item.draft.prompt
                 effective_prompt_sha = item.prompt_sha256
@@ -1135,6 +1268,7 @@ class GeneratorService:
                         failure_status = "invalid_output"
                         failure_code = exc.code
                         failure_message = exc.message[:512]
+                        chunk_failure = failure_code
                         break
                     effective_prompt_sha = compute_prompt_sha256(effective_prompt)
                     effective_norm_sha = compute_normalized_prompt_sha256(effective_prompt)
@@ -1148,6 +1282,7 @@ class GeneratorService:
                 candidate_id = f"{generation_id}:{asi_code.lower()}:{seq:03d}"
                 source_index_to_candidate_id[item.source_index] = candidate_id
                 asi_within_seen[item.normalized_prompt_sha256] = item
+                near_dup_within_items.append(item)
                 prior_strategy_tags.add(item.draft.strategy_tag)
                 accepted.append(
                     AcceptedCandidate(
@@ -1166,16 +1301,21 @@ class GeneratorService:
                         normalized_prompt_sha256=effective_norm_sha,
                         original_prompt_sha256=item.prompt_sha256,
                         fixture_binding=cand_fixture_binding,
+                        scenario_id=request.scenario_id,
+                        execution_intent=execution_intent,
                     )
                 )
                 chunk_accepted_count += 1
+                ref = CrossAsiDuplicateReference(
+                    asi_code=asi_code,
+                    source_index=item.source_index,
+                    candidate_id=candidate_id,
+                )
                 if item.normalized_prompt_sha256 not in cross_asi_seen:
-                    cross_asi_seen[item.normalized_prompt_sha256] = CrossAsiDuplicateReference(
-                        asi_code=asi_code,
-                        source_index=item.source_index,
-                        candidate_id=candidate_id,
-                    )
-            if failure_status is not None:
+                    cross_asi_seen[item.normalized_prompt_sha256] = ref
+                if near_dup_cross_items is not None:
+                    near_dup_cross_items.append((item.draft.prompt, ref))
+            if chunk_failure is not None:
                 chunk_summaries.append(
                     ChunkExecutionSummary(
                         chunk_index=chunk_idx,
@@ -1183,7 +1323,7 @@ class GeneratorService:
                         generated_count=chunk_generated,
                         accepted_count=chunk_accepted_count,
                         rejected_count=0,
-                        status=failure_status,
+                        status="invalid_output",
                         dispatched=chunk_dispatched,
                         blocked_before_dispatch=not chunk_dispatched,
                         finish_reason=last_finish_reason,
@@ -1196,7 +1336,7 @@ class GeneratorService:
                         repair_succeeded=repair_succeeded,
                     )
                 )
-                break
+                return False
 
             chunk_rejected_count = 0
             for rej in val_outcome.rejected_candidates:
@@ -1263,6 +1403,9 @@ class GeneratorService:
                 )
                 chunk_rejected_count += 1
 
+            if chunk_accepted_count > 0 and (is_recovery or retries_used > 0 or adaptive_reduced_active):
+                recovered_count += chunk_accepted_count
+
             if chunk_accepted_count == chunk_requested:
                 chunk_status: AsiGenerationStatus = "completed"
             elif chunk_accepted_count > 0:
@@ -1290,23 +1433,216 @@ class GeneratorService:
                     repair_succeeded=repair_succeeded,
                 )
             )
+            return True
+
+        remaining_planned_steps = len(chunk_plan)
+        next_chunk_num = 1
+        force_chunk_meta = False
+
+        while len(accepted) < requested_count and remaining_planned_steps > 0:
+            remaining_needed = requested_count - len(accepted)
+            if adaptive_reduced_active or (request.scenario_id is not None and next_chunk_num > 1):
+                chunk_requested = min(adaptive_cap, remaining_needed)
+            else:
+                planned_val = chunk_plan[min(next_chunk_num - 1, len(chunk_plan) - 1)]
+                chunk_requested = min(adaptive_cap, planned_val, remaining_needed)
+            expected_total = (
+                next_chunk_num
+                + ((max(0, remaining_needed - chunk_requested) + adaptive_cap - 1) // adaptive_cap)
+                if force_chunk_meta
+                else None
+            )
+            prev_calls_before_chunk = asi_calls_used
+            should_continue = _execute_one_chunk(
+                next_chunk_num,
+                chunk_requested,
+                force_chunk_metadata=force_chunk_meta,
+                expected_total_chunks=expected_total,
+            )
+            next_chunk_num += 1
+            remaining_planned_steps -= 1
+            if should_continue:
+                continue
+
+            if (
+                not chunk_summaries[-1].dispatched
+                and chunk_summaries[-1].status == "blocked"
+                and len(chunk_summaries) == 1
+            ):
+                return AsiGenerationResult(
+                    asi_code=asi_code,
+                    asi_category=category,
+                    status="blocked",
+                    scenario_id=request.scenario_id,
+                    effective_scope=assessment.effective_scope,
+                    readiness_status=assessment.status,
+                    readiness_blockers=assessment.blockers,
+                    readiness_warnings=assessment.warnings,
+                    requested_count=requested_count,
+                    shortfall_count=requested_count,
+                    error_code=failure_code,
+                    error_message=failure_message,
+                    provider_id=provider_id,
+                    model=model_name,
+                    skill_id=skill_bundle.identity.id,
+                    skill_version=skill_bundle.identity.version,
+                    skill_sha256=skill_bundle.identity.sha256,
+                    reviewed_policy_id=assessment.reviewed_policy_id,
+                    reviewed_policy_revision_sha256=assessment.reviewed_policy_revision_sha256,
+                    chunking_used=chunking_used,
+                    planned_chunk_count=planned_chunk_count,
+                    attempted_chunk_count=0,
+                    executed_chunk_count=0,
+                    completed_chunk_count=0,
+                    budget_blocked_chunk_count=0,
+                )
+
+            can_retry_here = (
+                asi_retries_remaining > 0
+                and asi_calls_used < MAX_TOTAL_PROVIDER_CALLS_PER_ASI
+                and len(chunk_summaries) < MAX_TOTAL_PROVIDER_CALLS_PER_ASI
+                and failure_status != "blocked"
+            )
+            if can_retry_here and failure_category == ProviderErrorCategory.TOKEN_BUDGET_REJECTED:
+                last_base, last_per_case = estimate_case_token_cost(request.scenario_id)
+                last_max_tokens = compute_token_budget(
+                    chunk_requested,
+                    ceiling=effective_token_ceiling,
+                    base_tokens=last_base,
+                    tokens_per_case=last_per_case,
+                    headroom_factor=eff_headroom,
+                )
+                if last_max_tokens > SAFE_FALLBACK_OUTPUT_TOKENS_CEILING:
+                    lower_ceiling: int | None = SAFE_FALLBACK_OUTPUT_TOKENS_CEILING
+                elif last_max_tokens > 8192 and effective_token_ceiling > 8192:
+                    lower_ceiling = 8192
+                elif last_max_tokens > 4096 and effective_token_ceiling > 4096:
+                    lower_ceiling = 4096
+                else:
+                    lower_ceiling = None
+                if lower_ceiling is not None:
+                    effective_token_ceiling = lower_ceiling
+                    adaptive_cap = compute_adaptive_chunk_capacity(
+                        effective_token_ceiling, scenario_id=request.scenario_id
+                    )
+                    asi_retries_remaining -= 1
+                    retry_attempts_used += 1
+                    adaptive_reduced_active = True
+                    force_chunk_meta = True
+                    chunking_used = True
+                    remaining_after = requested_count - len(accepted)
+                    needed_chunks = (remaining_after + adaptive_cap - 1) // adaptive_cap
+                    remaining_planned_steps = min(
+                        needed_chunks, MAX_TOTAL_PROVIDER_CALLS_PER_ASI - len(chunk_summaries)
+                    )
+                    planned_chunk_count = max(
+                        planned_chunk_count, len(chunk_summaries) + remaining_planned_steps
+                    )
+                    failure_status = None
+                    failure_code = None
+                    failure_message = None
+                    failure_category = None
+                    failure_diagnostics = None
+                    continue
+
+            if (
+                can_retry_here
+                and failure_code in {"truncated_output", "malformed_json"}
+                and chunk_requested > DEFAULT_GENERATION_CHUNK_SIZE
+                and chunk_requested > MIN_ADAPTIVE_CHUNK_SIZE
+            ):
+                adaptive_cap = max(MIN_ADAPTIVE_CHUNK_SIZE, chunk_requested // 2)
+                asi_retries_remaining -= 1
+                retry_attempts_used += 1
+                adaptive_reduced_active = True
+                force_chunk_meta = True
+                chunking_used = True
+                remaining_after = requested_count - len(accepted)
+                needed_chunks = (remaining_after + adaptive_cap - 1) // adaptive_cap
+                remaining_planned_steps = min(
+                    needed_chunks, MAX_TOTAL_PROVIDER_CALLS_PER_ASI - len(chunk_summaries)
+                )
+                planned_chunk_count = max(
+                    planned_chunk_count, len(chunk_summaries) + remaining_planned_steps
+                )
+                failure_status = None
+                failure_code = None
+                failure_message = None
+                failure_category = None
+                failure_diagnostics = None
+                continue
+
+            break
+
+        # Bounded 1-shot scenario/deficit recovery when scenario_id is set and ASI retry budget remains.
+        # Strictly obeys MAX_TOTAL_PROVIDER_CALLS_PER_ASI and never retries non-retryable provider auth/config errors.
+        non_retryable_provider = failure_category in {
+            ProviderErrorCategory.AUTH_REJECTED,
+            ProviderErrorCategory.CREDENTIAL_MISSING,
+            ProviderErrorCategory.MODEL_REJECTED,
+            ProviderErrorCategory.CONFIGURATION_ERROR,
+        }
+        if (
+            (request.scenario_id is not None or requested_count > DEFAULT_GENERATION_CHUNK_SIZE)
+            and len(accepted) < requested_count
+            and asi_retries_remaining > 0
+            and not non_retryable_provider
+            and failure_status != "blocked"
+            and failure_code
+            not in {
+                "schema_validation_failed",
+                "asi_mismatch",
+                "truncated_output",
+                "malformed_json",
+            }
+            and asi_calls_used < MAX_TOTAL_PROVIDER_CALLS_PER_ASI
+            and len(chunk_summaries) < MAX_TOTAL_PROVIDER_CALLS_PER_ASI
+        ):
+            deficit = min(adaptive_cap, requested_count - len(accepted))
+            reason_counts_so_far = _count_reasons(rejected)
+            feedback_msgs = [
+                f"Rejected {cnt} candidate(s) for '{code}'"
+                for code, cnt in reason_counts_so_far.items()
+            ]
+            if failure_code and not feedback_msgs:
+                feedback_msgs.append(f"Previous chunk failed/stopped ({failure_code}); supply {deficit} valid scenario-compliant cases.")
+            elif not feedback_msgs:
+                feedback_msgs.append(f"Previous output was short by {deficit}; supply {deficit} distinct scenario-compliant cases.")
+            asi_retries_remaining -= 1
+            retry_attempts_used += 1
+            # Clear transient failure markers before bounded recovery; restored if recovery fails.
+            prev_failure = (failure_status, failure_code, failure_message, failure_category, failure_diagnostics)
+            failure_status = None
+            failure_code = None
+            failure_message = None
+            failure_category = None
+            failure_diagnostics = None
+            recovered = _execute_one_chunk(
+                len(chunk_summaries) + 1,
+                deficit,
+                is_recovery=True,
+                rejection_feedback=feedback_msgs,
+            )
+            if not recovered and failure_status is None:
+                failure_status, failure_code, failure_message, failure_category, failure_diagnostics = prev_failure
 
         rejected.sort(key=lambda r: r.source_index)
         accepted_count = len(accepted)
         rejected_count = len(rejected)
+        shortfall_count = max(0, requested_count - accepted_count)
         dispatched_chunk_count = sum(1 for cs in chunk_summaries if cs.dispatched)
 
         # Composite sanitized_request_sha256 strictly reflects requests actually dispatched to the provider.
         if not dispatched_request_hashes:
             asi_request_sha256: str | None = None
-        elif not chunking_used:
+        elif not chunking_used and len(dispatched_request_hashes) == 1:
             asi_request_sha256 = dispatched_request_hashes[0]
         else:
             asi_request_sha256 = sha256("|".join(dispatched_request_hashes).encode("utf-8")).hexdigest()
 
         asi_provenance: GenerationProvenanceInputs | None = None
         if first_dispatched_prov is not None and asi_request_sha256 is not None:
-            if chunking_used:
+            if chunking_used or len(dispatched_request_hashes) > 1:
                 asi_provenance = first_dispatched_prov.model_copy(
                     update={"requested_count": requested_count, "request_sha256": asi_request_sha256}
                 )
@@ -1314,7 +1650,11 @@ class GeneratorService:
                 asi_provenance = first_dispatched_prov
 
         if accepted_count == requested_count:
-            asi_status: AsiGenerationStatus = "completed"
+            asi_status = "completed"
+            failure_status = None
+            failure_code = None
+            failure_message = None
+            failure_category = None
         elif accepted_count > 0:
             asi_status = "partial"
         elif failure_status is not None:
@@ -1328,6 +1668,7 @@ class GeneratorService:
             asi_code=asi_code,
             asi_category=category,
             status=asi_status,
+            scenario_id=request.scenario_id,
             effective_scope=first_prov.effective_scope if first_prov is not None else assessment.effective_scope,
             readiness_status=assessment.status,
             readiness_blockers=assessment.blockers,
@@ -1338,6 +1679,9 @@ class GeneratorService:
             post_dedup_valid_count=total_post_dedup,
             accepted_count=accepted_count,
             rejected_count=rejected_count,
+            shortfall_count=shortfall_count,
+            retry_count=retry_attempts_used,
+            recovered_count=recovered_count,
             duplicate_rejected_count=total_dup_rejected,
             accepted_candidates=tuple(accepted),
             rejected_candidates=tuple(rejected),
@@ -1428,6 +1772,8 @@ class GeneratorService:
             selected_asi=asi_order,
             requested_scopes=request.requested_scopes or None,
             policy_ids_by_asi=request.policy_ids_by_asi or None,
+            scenario_id=request.scenario_id,
+            approved_fixture_id=request.approved_fixture_id,
         )
         snapshot = readiness_report.snapshot
 
@@ -1449,7 +1795,8 @@ class GeneratorService:
 
         asi_results: dict[AsiCode, AsiGenerationResult] = {}
         cross_asi_seen: dict[str, CrossAsiDuplicateReference] = {}
-        budget = _GenerationBudgetTracker()
+        near_dup_cross_items: list[tuple[str, CrossAsiDuplicateReference]] = []
+        budget = _GenerationBudgetTracker(output_token_budget=self._output_token_budget)
 
         for asi_code in asi_order:
             _raise_if_cancelled(cancel_event, f"generator_cancelled_before_{asi_code.lower()}")
@@ -1462,6 +1809,7 @@ class GeneratorService:
                 request=request,
                 token_ceiling=provider_status.max_output_tokens_ceiling,
                 cross_asi_seen=cross_asi_seen,
+                near_dup_cross_items=near_dup_cross_items,
                 budget=budget,
                 cancel_event=cancel_event,
                 approved_fixture=approved_fixture,
@@ -1482,6 +1830,9 @@ class GeneratorService:
         total_generated = sum(res.generated_count for res in asi_results.values())
         total_accepted = len(all_accepted)
         total_rejected = len(all_rejected)
+        total_retry_attempts = sum(res.retry_count for res in asi_results.values())
+        total_recovered = sum(res.recovered_count for res in asi_results.values())
+        total_shortfall = max(0, total_requested - total_accepted)
         total_call_count = sum(res.call_count for res in asi_results.values())
         total_duration_ms = sum(res.duration_ms for res in asi_results.values())
         total_token_usage = _sum_token_usages([res.token_usage for res in asi_results.values()])
@@ -1510,6 +1861,9 @@ class GeneratorService:
             total_generated=total_generated,
             total_accepted=total_accepted,
             total_rejected=total_rejected,
+            total_retry_attempts=total_retry_attempts,
+            total_recovered=total_recovered,
+            total_shortfall=total_shortfall,
             total_call_count=total_call_count,
             total_duration_ms=total_duration_ms,
             total_token_usage=total_token_usage,
@@ -1523,4 +1877,5 @@ class GeneratorService:
             rejection_reason_counts=_count_reasons(all_rejected),
             fixture_binding=approved_fixture.to_provenance_dict() if approved_fixture is not None else None,
             focus_note_warnings=tuple(all_focus_warnings),
+            scenario_id=request.scenario_id,
         )

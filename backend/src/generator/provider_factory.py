@@ -18,8 +18,12 @@ from typing import Any, Literal, Mapping
 import httpx
 from pydantic import Field, field_validator
 
+from generator.constants import (
+    DEFAULT_MAX_OUTPUT_TOKENS_CEILING,
+    MAX_CONFIGURABLE_OUTPUT_TOKENS_CEILING,
+)
 from generator.models import StrictGeneratorModel
-from generator.providers.base import GeneratorLLMProvider
+from generator.providers.base import GeneratorLLMProvider, MIN_GENERATION_MAX_TOKENS
 from generator.providers.deepseek_http import (
     ALLOWED_DEEPSEEK_ENDPOINTS,
     DEFAULT_DEEPSEEK_CREDENTIAL_ENV,
@@ -85,6 +89,12 @@ class ServerGeneratorProviderConfig(StrictGeneratorModel):
         default=DEFAULT_DEEPSEEK_TIMEOUT_SECONDS, gt=0.0, le=120.0, allow_inf_nan=False
     )
     thinking_mode: ThinkingMode | None = None
+    max_output_tokens_ceiling: int | None = Field(
+        default=None,
+        ge=MIN_GENERATION_MAX_TOKENS,
+        le=MAX_CONFIGURABLE_OUTPUT_TOKENS_CEILING,
+        strict=True,
+    )
 
     @field_validator("endpoint")
     @classmethod
@@ -132,6 +142,7 @@ def create_server_generator_provider(
             credential_env=cfg.credential_env,
             timeout_seconds=cfg.timeout_seconds,
             thinking_mode=cfg.thinking_mode,
+            max_output_tokens_ceiling=cfg.max_output_tokens_ceiling,
         )
     except ValueError as exc:
         raise ProviderConfigurationError("invalid_provider_configuration", str(exc)) from exc

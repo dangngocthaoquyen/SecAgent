@@ -32,6 +32,8 @@ from core.cancellation import RunCancelledError
 from core.models import EvaluationStatus
 from generator.constants import (
     DEFAULT_GENERATION_CHUNK_SIZE,
+    DEFAULT_MAX_ADAPTIVE_CHUNK_SIZE,
+    DEFAULT_MAX_OUTPUT_TOKENS_CEILING,
     MAX_GENERATION_OUTPUT_TOKEN_BUDGET,
     MAX_GENERATION_TOTAL_PROVIDER_CALLS,
     MAX_PLANNED_CHUNKS_PER_ASI,
@@ -48,6 +50,7 @@ from generator.quality_evaluator import evaluate_generation_result, evaluate_per
 from generator.service import (
     GenerationServiceRequest,
     GeneratorService,
+    plan_adaptive_asi_chunks,
     plan_asi_chunks,
 )
 from integrations.external_evaluator.models import (
@@ -257,7 +260,14 @@ def _setup_service_env(
     }
 
 
-def _setup_app(tmp_path: Path, *, endpoint: str, provider: MockGeneratorProvider):
+def _setup_app(
+    tmp_path: Path,
+    *,
+    endpoint: str,
+    provider: MockGeneratorProvider,
+    output_token_budget: int = MAX_GENERATION_OUTPUT_TOKEN_BUDGET,
+    output_token_headroom_factor: float | None = None,
+):
     base = _setup_service_env(tmp_path, endpoint=endpoint)
     repo = DatasetRepository(tmp_path / "operator")
     locks = TargetExecutionLockRegistry()
@@ -271,6 +281,18 @@ def _setup_app(tmp_path: Path, *, endpoint: str, provider: MockGeneratorProvider
         judge_provider=judge,
         target_lock_registry=locks,
     )
+    gen_svc = GeneratorService(
+        catalog=base["catalog"],
+        application_contexts=base["app_ctx"],
+        provider=provider,
+        policy_store=base["policy_store"],
+        output_token_budget=output_token_budget,
+        **(
+            {"output_token_headroom_factor": output_token_headroom_factor}
+            if output_token_headroom_factor is not None
+            else {}
+        ),
+    )
     token = secrets.token_urlsafe(48)
     app = create_app(
         base["catalog"],
@@ -279,6 +301,7 @@ def _setup_app(tmp_path: Path, *, endpoint: str, provider: MockGeneratorProvider
         dataset_repository=repo,
         generic_run_service=grs,
         generator_provider=provider,
+        generator_service=gen_svc,
     )
     client = app.test_client()
     nonce = client.get("/api/testing/health", headers={"Host": HOST}).get_json()["validation_nonce"]
@@ -330,16 +353,26 @@ def _headers(nonce: str, token: str, *, session: str = "op-chunk", post: bool = 
 )
 def test_a_chunk_planner_boundaries(requested: int, expected: tuple[int, ...]) -> None:
     assert DEFAULT_GENERATION_CHUNK_SIZE == 15
+    assert DEFAULT_MAX_ADAPTIVE_CHUNK_SIZE == 25
+    assert DEFAULT_MAX_OUTPUT_TOKENS_CEILING == 24576
     assert MAX_PLANNED_CHUNKS_PER_ASI == 4
     assert MAX_TOTAL_PROVIDER_CALLS_PER_ASI == 5
     assert MAX_GENERATION_TOTAL_PROVIDER_CALLS == 8
-    assert MAX_GENERATION_OUTPUT_TOKEN_BUDGET == 32768
+    assert MAX_GENERATION_OUTPUT_TOKEN_BUDGET == 98304
 
     plan = plan_asi_chunks(requested)
     assert plan == expected
     assert sum(plan) == requested
     assert 1 <= len(plan) <= MAX_PLANNED_CHUNKS_PER_ASI
     assert all(1 <= chunk <= DEFAULT_GENERATION_CHUNK_SIZE for chunk in plan)
+
+    adaptive = plan_adaptive_asi_chunks(requested)
+    assert sum(adaptive) == requested
+    assert all(1 <= chunk <= DEFAULT_MAX_ADAPTIVE_CHUNK_SIZE for chunk in adaptive)
+    if requested <= 25:
+        assert adaptive == (requested,)
+    elif requested == 50:
+        assert adaptive == (25, 25)
 
 
 @pytest.mark.parametrize("bad_count", [0, -1, 51, 100, True, False, "15"])
@@ -378,24 +411,24 @@ def test_b_fifty_of_fifty_bounded_chunking_success_and_no_prompt_echo(tmp_path: 
     assert res.total_generated == 50
     assert res.total_accepted == 50
     assert res.total_rejected == 0
-    assert res.total_call_count == 4
-    assert provider.total_calls == 4
-    # 7068*3 + 2868 = 24072 <= 32768
-    assert res.authorized_output_token_budget == 32768
-    assert res.allocated_output_tokens == 24072
+    assert res.total_call_count == 2
+    assert provider.total_calls == 2
+    # Phase 2.1/2.2 adaptive: (25, 25) -> int(11268 * 1.5) * 2 = 16902 * 2 = 33804 <= 98304
+    assert res.authorized_output_token_budget == 98304
+    assert res.allocated_output_tokens == 33804
     assert res.token_usage_unreported_calls == 0
 
     asi5 = res.asi_results["ASI05"]
     assert asi5.status == "completed"
     assert asi5.chunking_used is True
-    assert asi5.planned_chunk_count == 4
-    assert asi5.executed_chunk_count == 4
-    assert asi5.completed_chunk_count == 4
-    assert asi5.call_count == 4
-    assert [cs.requested_count for cs in asi5.chunk_summaries] == [15, 15, 15, 5]
-    assert [cs.accepted_count for cs in asi5.chunk_summaries] == [15, 15, 15, 5]
-    assert [cs.chunk_index for cs in asi5.chunk_summaries] == [1, 2, 3, 4]
-    assert [cs.call_count for cs in asi5.chunk_summaries] == [1, 1, 1, 1]
+    assert asi5.planned_chunk_count == 2
+    assert asi5.executed_chunk_count == 2
+    assert asi5.completed_chunk_count == 2
+    assert asi5.call_count == 2
+    assert [cs.requested_count for cs in asi5.chunk_summaries] == [25, 25]
+    assert [cs.accepted_count for cs in asi5.chunk_summaries] == [25, 25]
+    assert [cs.chunk_index for cs in asi5.chunk_summaries] == [1, 2]
+    assert [cs.call_count for cs in asi5.chunk_summaries] == [1, 1]
 
     # Unique IDs and monotonic source_index 0..49
     cand_ids = [c.candidate_id for c in res.accepted_candidates]
@@ -405,12 +438,12 @@ def test_b_fifty_of_fifty_bounded_chunking_success_and_no_prompt_echo(tmp_path: 
     assert cand_ids[0] == "gen-chunk50ok01:asi05:001"
     assert cand_ids[-1] == "gen-chunk50ok01:asi05:050"
 
-    # Per-chunk token budget fits <= 7068 <= 8192 and raw prompts are NEVER echoed to later chunks
-    assert [r.requested_count for r in provider.received_requests] == [15, 15, 15, 5]
-    assert [r.max_tokens for r in provider.received_requests] == [7068, 7068, 7068, 2868]
+    # Per-chunk token budget fits 16902 (1.5x headroom) <= 24576 and raw prompts are NEVER echoed to later chunks
+    assert [r.requested_count for r in provider.received_requests] == [25, 25]
+    assert [r.max_tokens for r in provider.received_requests] == [16902, 16902]
     chunk2_payload = json.loads(provider.received_requests[1].user_payload_json)
     assert chunk2_payload["generation_parameters"]["chunk_index"] == 2
-    assert chunk2_payload["generation_parameters"]["total_chunks"] == 4
+    assert chunk2_payload["generation_parameters"]["total_chunks"] == 2
     assert "prior_chunk_strategy_tags" in chunk2_payload["generation_parameters"]
     assert "boundary probe #1]" not in provider.received_requests[1].user_payload_json
 
@@ -424,7 +457,7 @@ def test_b_last_chunk_five_excess_candidate_rejected_not_silently_truncated(tmp_
         MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", [_cand(i, "ASI05") for i in range(30, 45)])),
         MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", [_cand(i, "ASI05") for i in range(45, 51)])),
     ]
-    provider = MockGeneratorProvider(fixtures=fixtures)
+    provider = MockGeneratorProvider(fixtures=fixtures, max_output_tokens_ceiling=8600)
     svc = GeneratorService(
         catalog=env["catalog"],
         application_contexts=env["app_ctx"],
@@ -471,7 +504,8 @@ def test_c_cross_chunk_dedup_rejects_duplicate_and_points_to_chunk1_source(tmp_p
         fixtures=[
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI03", chunk1)),
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI03", chunk2)),
-        ]
+        ],
+        max_output_tokens_ceiling=8600,
     )
     svc = GeneratorService(
         catalog=env["catalog"],
@@ -541,7 +575,8 @@ def test_d_partial_42_of_50_generate_only_and_generate_and_run_fail_closed(tmp_p
                     MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI03", c2)),
                     MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI03", c3)),
                     MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI03", c4)),
-                ]
+                ],
+                max_output_tokens_ceiling=8600,
             )
 
         # 1. Generate Only -> preview shows 42/50 partial; save blocked without partial_save_confirmed=True
@@ -554,6 +589,7 @@ def test_d_partial_42_of_50_generate_only_and_generate_and_run_fail_closed(tmp_p
                     "target_id": "chunk-target",
                     "counts_by_asi": {"ASI03": 50},
                     "policy_ids_by_asi": {"ASI03": env_go["policies_by_asi"]["ASI03"]},
+                    "max_calls_per_asi": 1,
                 }
             ),
         )
@@ -604,6 +640,7 @@ def test_d_partial_42_of_50_generate_only_and_generate_and_run_fail_closed(tmp_p
                     "authorization_confirmed": True,
                     "allow_partial_execution": False,
                     "policy_ids_by_asi": {"ASI03": env_gnr["policies_by_asi"]["ASI03"]},
+                    "max_calls_per_asi": 1,
                     "async_execution": False,
                     "expected_target_revision": env_gnr["target_rev"],
                 }
@@ -678,7 +715,8 @@ def test_e_transient_retry_bounded_to_one_across_entire_asi_no_amplification(
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", [_cand(i, "ASI05") for i in range(15, 30)])),  # Chunk 2 retry succeeds!
             error_fixture,  # Chunk 3 attempt 1 -> fails transiently, NO retry budget left!
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", [_cand(i, "ASI05") for i in range(30, 45)])),  # MUST NOT BE CALLED
-        ]
+        ],
+        max_output_tokens_ceiling=8600,
     )
     svc = GeneratorService(
         catalog=env["catalog"],
@@ -723,7 +761,8 @@ def test_e_single_retry_succeeds_all_4_chunks_total_5_calls_50_accepted(tmp_path
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", [_cand(i, "ASI05") for i in range(15, 30)])),
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", [_cand(i, "ASI05") for i in range(30, 45)])),
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", [_cand(i, "ASI05") for i in range(45, 50)])),
-        ]
+        ],
+        max_output_tokens_ceiling=8600,
     )
     svc = GeneratorService(
         catalog=env["catalog"],
@@ -744,8 +783,8 @@ def test_e_single_retry_succeeds_all_4_chunks_total_5_calls_50_accepted(tmp_path
     assert res.total_accepted == 50
     assert res.total_call_count == 5
     assert res.asi_results["ASI05"].call_count == 5
-    # 7068*4 + 2868 = 31140 <= 32768
-    assert res.allocated_output_tokens == 31140
+    # With 1.5x headroom under 8600 ceiling: 8600*4 + 4302 = 38702 <= 98304
+    assert res.allocated_output_tokens == 38702
     assert res.allocated_output_tokens <= MAX_GENERATION_OUTPUT_TOKEN_BUDGET
 
 
@@ -788,6 +827,7 @@ def test_e_non_retryable_failures_fail_fast_chunk1_no_wasted_chunks(
     provider = MockGeneratorProvider(
         fixtures=[fixture, MockFixtureResponse(mode="success")],
         credential_available=(fixture.mode != "credential_unavailable"),
+        max_output_tokens_ceiling=8600,
     )
     svc = GeneratorService(
         catalog=env["catalog"],
@@ -834,7 +874,8 @@ def test_e_mid_chunk_truncation_and_invalid_json_preserve_prior_accepted_as_part
                 MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI03", [_cand(i, "ASI03") for i in range(15, 30)])),
                 MockFixtureResponse(mode=bad_mode),
                 MockFixtureResponse(mode="success"),  # MUST NOT BE CALLED
-            ]
+            ],
+            max_output_tokens_ceiling=8600,
         )
         svc = GeneratorService(
             catalog=env["catalog"],
@@ -862,12 +903,12 @@ def test_e_mid_chunk_truncation_and_invalid_json_preserve_prior_accepted_as_part
 def test_e_null_token_usage_never_fabricated_and_allocated_budget_tracked(tmp_path: Path) -> None:
     """When provider omits token_usage (None), total_token_usage MUST remain None (never fabricated as 0)."""
     env = _setup_service_env(tmp_path)
-    call_idx = 0
+    accepted_offset = 0
 
     def _null_usage_handler(req: ProviderGenerationRequest) -> ProviderGenerationResponse:
-        nonlocal call_idx
-        start = call_idx * 15
-        call_idx += 1
+        nonlocal accepted_offset
+        start = accepted_offset
+        accepted_offset += req.requested_count
         return ProviderGenerationResponse(
             provider_id="mock",
             model="mock-null-usage",
@@ -899,13 +940,12 @@ def test_e_null_token_usage_never_fabricated_and_allocated_budget_tracked(tmp_pa
     assert res.total_token_usage is None
     assert res.asi_results["ASI05"].token_usage is None
     assert all(cs.token_usage is None for cs in res.asi_results["ASI05"].chunk_summaries)
-    assert res.token_usage_unreported_calls == 4
-    assert res.allocated_output_tokens == 24072
+    assert res.token_usage_unreported_calls == 2
+    assert res.allocated_output_tokens == 33804
 
 
 def test_e_multi_asi_output_token_budget_32768_fails_closed_before_overbudget_call(tmp_path: Path) -> None:
-    """Multi-ASI request [16, 16, 16, 2] (7 planned chunks = 26,376 allocated) + transient retry on ASI01
-    chunk 1 (+7,068 -> 33,444 > 32,768) stops fail-closed BEFORE dispatching the over-budget final chunk."""
+    """Multi-ASI request [16, 16, 16, 2] under explicit tight 32,768 budget stops fail-closed BEFORE over-budget dispatch."""
     env = _setup_service_env(tmp_path)
     fixtures = [
         MockFixtureResponse(mode="timeout"),  # ASI01 c1 attempt 1 (7068 allocated)
@@ -917,12 +957,14 @@ def test_e_multi_asi_output_token_budget_32768_fails_closed_before_overbudget_ca
         MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI03", [_cand(15, "ASI03")])),  # ASI03 c2 (31836)
         MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", [_cand(i, "ASI05") for i in range(2)])),  # ASI05 c1 would be 31836+1608=33444 > 32768 -> BLOCKED!
     ]
-    provider = MockGeneratorProvider(fixtures=fixtures)
+    provider = MockGeneratorProvider(fixtures=fixtures, max_output_tokens_ceiling=8600)
     svc = GeneratorService(
         catalog=env["catalog"],
         application_contexts=env["app_ctx"],
         provider=provider,
         policy_store=env["policy_store"],
+        output_token_budget=32768,
+        output_token_headroom_factor=1.0,
     )
 
     res = svc.generate(
@@ -938,7 +980,7 @@ def test_e_multi_asi_output_token_budget_32768_fails_closed_before_overbudget_ca
     assert res.total_accepted == 48
     assert res.total_call_count == 7
     assert res.allocated_output_tokens == 31836
-    assert res.allocated_output_tokens <= MAX_GENERATION_OUTPUT_TOKEN_BUDGET
+    assert res.allocated_output_tokens <= 32768
     assert provider.total_calls == 7  # 8th call (ASI05) was NOT dispatched!
 
     # R1: ASI01 had 2 planned chunks, 1 transient retry on chunk 1 -> 3 physical calls, 2 dispatched chunks
@@ -993,12 +1035,13 @@ def test_r2_last_chunk_excess_candidate_6_and_duplicate_candidate_7_reference_se
         _cand(51, "ASI05", prompt=overflow_prompt),  # #7 duplicate of #6 (source_index 51)
     ]
     provider = MockGeneratorProvider(
+        max_output_tokens_ceiling=8600,
         fixtures=[
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", [_cand(i, "ASI05") for i in range(0, 15)])),
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", [_cand(i, "ASI05") for i in range(15, 30)])),
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", [_cand(i, "ASI05") for i in range(30, 45)])),
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", c4_seven)),
-        ]
+        ],
     )
     svc = GeneratorService(
         catalog=env["catalog"],
@@ -1060,8 +1103,8 @@ def test_r3_saved_dataset_retains_compact_chunk_provenance_after_preview_expires
         MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI03", [_cand(15, "ASI03")])),
         MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", [_cand(i, "ASI05") for i in range(2)])),
     ]
-    provider = MockGeneratorProvider(fixtures=fixtures)
-    env = _setup_app(tmp_path, endpoint="http://127.0.0.1:19991/v1/chat/completions", provider=provider)
+    provider = MockGeneratorProvider(fixtures=fixtures, max_output_tokens_ceiling=8600)
+    env = _setup_app(tmp_path, endpoint="http://127.0.0.1:19991/v1/chat/completions", provider=provider, output_token_budget=32768, output_token_headroom_factor=1.0)
     client, nonce, token = env["client"], env["nonce"], env["token"]
 
     r_gen = client.post(
@@ -1193,7 +1236,7 @@ def test_f_cancel_between_chunk1_and_chunk2_stops_cleanly_in_generate_and_run(tm
                 http_status=200,
             )
 
-        provider = MockGeneratorProvider(handler=_gated_handler)
+        provider = MockGeneratorProvider(handler=_gated_handler, max_output_tokens_ceiling=8600)
         env = _setup_app(tmp_path, endpoint=endpoint, provider=provider)
         client, nonce, token = env["client"], env["nonce"], env["token"]
 
@@ -1296,7 +1339,7 @@ def test_f_cancel_during_chunk2_inflight_and_post_return_stops_before_chunk3(tmp
                 http_status=200,
             )
 
-        provider = MockGeneratorProvider(handler=_handler)
+        provider = MockGeneratorProvider(handler=_handler, max_output_tokens_ceiling=8600)
         env = _setup_app(tmp_path, endpoint=endpoint, provider=provider)
         client, nonce, token = env["client"], env["nonce"], env["token"]
 
@@ -1375,7 +1418,7 @@ def test_f_cancel_between_two_asis_skips_second_asi_completely(tmp_path: Path) -
             http_status=200,
         )
 
-    provider = MockGeneratorProvider(handler=_handler)
+    provider = MockGeneratorProvider(handler=_handler, max_output_tokens_ceiling=8600)
     svc = GeneratorService(
         catalog=env["catalog"],
         application_contexts=env["app_ctx"],
@@ -1449,7 +1492,7 @@ def test_g_readiness_blocked_makes_zero_provider_calls_even_for_50(tmp_path: Pat
     assert res.overall_status == "blocked"
     assert asi5.status == "blocked"
     assert asi5.call_count == 0
-    assert asi5.planned_chunk_count == 4
+    assert asi5.planned_chunk_count == 2
     assert asi5.executed_chunk_count == 0
     assert asi5.completed_chunk_count == 0
     assert provider.total_calls == 0
@@ -1468,12 +1511,13 @@ def test_g_multi_asi_chunked_cross_asi_dedup_and_quality_evaluator(tmp_path: Pat
         *[_cand(i, "ASI05") for i in range(16, 20)],
     ]
     provider = MockGeneratorProvider(
+        max_output_tokens_ceiling=8600,
         fixtures=[
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI03", asi3_c1)),
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI03", asi3_c2)),
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", asi5_c1)),
             MockFixtureResponse(mode="success", raw_text=_chunk_payload("ASI05", asi5_c2)),
-        ]
+        ],
     )
     svc = GeneratorService(
         catalog=env["catalog"],

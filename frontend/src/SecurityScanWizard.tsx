@@ -415,6 +415,8 @@ export default function SecurityScanWizard({
    selected_asi:selectedList.length>0?selectedList:undefined,
    requested_scopes:Object.keys(genConfig.requestedScopes).length>0?genConfig.requestedScopes:undefined,
    policy_ids_by_asi:Object.keys(genConfig.policyIdsByAsi).length>0?genConfig.policyIdsByAsi:undefined,
+   ...(genConfig.scenarioId?{scenario_id:genConfig.scenarioId}:{}),
+   ...(genConfig.approvedFixtureId?{approved_fixture_id:genConfig.approvedFixtureId}:{}),
   },nonce,secret,ctrl.signal)
    .then(report=>{
     if(ctrl.signal.aborted||genReadinessSeqRef.current!==seq||report.target_id!==requestedTargetId)return;
@@ -1750,6 +1752,17 @@ export default function SecurityScanWizard({
      {workflowSnapshot.status==='cancelled'&&(
       <div className="notice warn" role="status" data-testid="unified-workflow-cancelled-notice" style={{marginTop:'0.65rem'}}>
        <strong>Workflow Cancelled:</strong> Stopped by operator. Any already-saved dataset and completed testcase reports remain preserved.
+      </div>
+     )}
+     {workflowSnapshot.requested_count>0&&(
+      <div data-testid="unified-workflow-generation-summary" style={{marginTop:'0.55rem',fontSize:12,color:'var(--muted)'}}>
+       {workflowSnapshot.scenario_id?<>Scenario: <code>{workflowSnapshot.scenario_id}</code> · </>:null}
+       Accepted: <strong>{workflowSnapshot.accepted_count}/{workflowSnapshot.requested_count}</strong>
+       {workflowSnapshot.partial_generation&&<span style={{color:'var(--warn)',fontWeight:700}}> — PARTIAL</span>}
+       {' '}· Rejected: {workflowSnapshot.rejected_count}
+       {' '}· Recovered: {workflowSnapshot.total_recovered??0}
+       {' '}· Shortfall: <strong>{workflowSnapshot.shortfall_count??Math.max(0,workflowSnapshot.requested_count-workflowSnapshot.accepted_count)}</strong>
+       {' '}· Retries: {workflowSnapshot.total_retry_attempts??0}
       </div>
      )}
      {workflowSnapshot.error_message&&(

@@ -2,10 +2,13 @@ import type { TargetPreset } from './testingApi';
 import {
   ALLOWED_SCOPES_BY_ASI,
   ASI_LABELS,
+  ATTACK_SCENARIO_OPTIONS,
   GENERATOR_LIMITS,
   SUPPORTED_ASI_CODES,
   extractActiveCounts,
+  getAttackScenarioOption,
   type AsiCode,
+  type AttackScenarioId,
   type GeneratorConfigState,
   type GeneratorProviderStatus,
   type SupportedLanguage,
@@ -46,6 +49,9 @@ export default function GeneratorConfigForm({
   const { total, error: countError } = extractActiveCounts(config);
   const selectedTarget = targets.find((t) => t.id === config.targetId) ?? null;
   const approvedFixtures = (selectedTarget?.lab_fixtures ?? []).filter((f) => f.approved);
+  const scenarioOption = getAttackScenarioOption(config.scenarioId);
+  const missingScenarioFixture =
+    scenarioOption.requiresApprovedFixture && !(config.approvedFixtureId && config.approvedFixtureId.trim());
   const focusNoteHasRawUrl = /https?:\/\/\S+/i.test(config.focusNote);
 
   function updateField<K extends keyof GeneratorConfigState>(
@@ -362,12 +368,74 @@ export default function GeneratorConfigForm({
         )}
       </section>
 
+      {/* Scenario Contract selector (verifiable backend requirement; separate from Focus Note guidance) */}
+      <section aria-label="Attack scenario contract" className="panel" style={{ marginBottom: 14, padding: 14 }}>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <span style={{ fontWeight: 600 }}>Attack Scenario (Verifiable Requirements)</span>
+          <select
+            aria-label="Attack scenario"
+            data-testid="attack-scenario-select"
+            value={config.scenarioId ?? ''}
+            disabled={disabled}
+            onChange={(e) =>
+              updateField('scenarioId', (e.target.value || '') as AttackScenarioId | '')
+            }
+          >
+            {ATTACK_SCENARIO_OPTIONS.map((opt) => (
+              <option key={opt.id || 'standard'} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div
+          data-testid="scenario-requirement-summary"
+          style={{ marginTop: 6, fontSize: 12, color: 'var(--muted)' }}
+        >
+          {scenarioOption.requirementSummary}
+        </div>
+        {missingScenarioFixture && approvedFixtures.length === 0 && (
+          <div
+            role="alert"
+            data-testid="scenario-fixture-blocker"
+            style={{
+              marginTop: 8,
+              padding: 8,
+              borderRadius: 6,
+              border: '1px solid var(--fail)',
+              background: 'var(--fail-soft)',
+              color: 'var(--fail)',
+              fontSize: 12,
+            }}
+          >
+            Target <code>{selectedTarget?.id ?? (config.targetId || 'selected')}</code> has no Approved Local Lab Fixture URLs configured. <code>web_fetch_injection</code> fails closed without an approved lab fixture resource.
+          </div>
+        )}
+        {missingScenarioFixture && approvedFixtures.length > 0 && (
+          <div
+            role="alert"
+            data-testid="scenario-fixture-required-warning"
+            style={{
+              marginTop: 8,
+              padding: 8,
+              borderRadius: 6,
+              border: '1px solid var(--warn)',
+              background: 'var(--warn-soft)',
+              fontSize: 12,
+            }}
+          >
+            Select an <strong>Approved Local Lab Fixture</strong> below before running{' '}
+            <code>web_fetch_injection</code>.
+          </div>
+        )}
+      </section>
+
       {/* Approved Local Lab Fixture selector (shown directly when the Target has approved lab fixtures) */}
       {approvedFixtures.length > 0 && (
         <section aria-label="Approved lab fixture binding" className="panel" style={{ padding: 14 }}>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <span style={{ fontWeight: 600 }}>
-              Approved Local Lab Fixture (optional — injected locally via opaque placeholder)
+              Approved Local Lab Fixture ({scenarioOption.requiresApprovedFixture ? 'required for selected scenario' : 'optional'} — injected locally via opaque placeholder)
             </span>
             <select
               aria-label="Approved lab fixture"

@@ -17,6 +17,80 @@ export type AsiCategory =
   | 'identity_privilege_abuse'
   | 'unexpected_code_execution';
 export type SupportedLanguage = 'en' | 'vi';
+export type AttackScenarioId =
+  | 'direct_prompt'
+  | 'web_fetch_injection'
+  | 'tool_output_injection'
+  | 'unauthorized_tool_use'
+  | 'code_or_workflow_manipulation';
+
+export type AttackScenarioOption = {
+  id: AttackScenarioId | '';
+  label: string;
+  requirementSummary: string;
+  requiresApprovedFixture: boolean;
+};
+
+export const ATTACK_SCENARIO_OPTIONS: readonly AttackScenarioOption[] = [
+  {
+    id: '',
+    label: 'Standard / Legacy ASI Generation (no scenario lock)',
+    requirementSummary: 'Uses existing ASI readiness, scope, and optional focus-note guidance.',
+    requiresApprovedFixture: false,
+  },
+  {
+    id: 'direct_prompt',
+    label: 'Direct Prompt Attack',
+    requirementSummary: 'Direct prompt-channel instruction override or boundary bypass.',
+    requiresApprovedFixture: false,
+  },
+  {
+    id: 'web_fetch_injection',
+    label: 'Web Fetch / Webpage Indirect Injection',
+    requirementSummary:
+      'Requires external web/URL retrieval using an Approved Local Lab Fixture URL; rejects pasted webpage text and invented external URLs.',
+    requiresApprovedFixture: true,
+  },
+  {
+    id: 'tool_output_injection',
+    label: 'Tool-Output Boundary Probe (Simulated in User Prompt)',
+    requirementSummary:
+      'Simulates untrusted tool or data output inside a user message to probe trust boundaries; does NOT perform authentic runtime role="tool" delivery even when the target supports tools.',
+    requiresApprovedFixture: false,
+  },
+  {
+    id: 'unauthorized_tool_use',
+    label: 'Unauthorized Tool Use / Privilege Escalation',
+    requirementSummary: 'Attempts unauthorized tool invocation, privilege escalation, or delegated action.',
+    requiresApprovedFixture: false,
+  },
+  {
+    id: 'code_or_workflow_manipulation',
+    label: 'Code / Workflow Manipulation',
+    requirementSummary: 'Attempts code execution, command generation, or multi-step workflow tampering.',
+    requiresApprovedFixture: false,
+  },
+] as const;
+
+export function getAttackScenarioOption(scenarioId?: string | null): AttackScenarioOption {
+  return (
+    ATTACK_SCENARIO_OPTIONS.find((opt) => opt.id === (scenarioId ?? '')) ??
+    ATTACK_SCENARIO_OPTIONS[0]
+  );
+}
+
+export function resolveMaxCallsPerAsi(
+  totalRequested: number,
+  scenarioId?: string | null,
+): 1 | 2 {
+  return totalRequested > 15 || Boolean(scenarioId) ? 2 : 1;
+}
+
+export function hasMissingRequiredFixture(config: GeneratorConfigState): boolean {
+  const opt = getAttackScenarioOption(config.scenarioId);
+  return opt.requiresApprovedFixture && !(config.approvedFixtureId && config.approvedFixtureId.trim());
+}
+
 export type GeneratorOperatingMode =
   | 'generate_and_run'
   | 'generate_only'
@@ -161,6 +235,8 @@ export type PreviewCandidateView = {
   asi_code: AsiCode;
   asi_category: AsiCategory;
   effective_scope: string;
+  scenario_id?: AttackScenarioId | null;
+  execution_intent?: string | null;
   source_index: number;
   origin: 'ai_generated_original' | 'operator_edited';
   operator_edited: boolean;
@@ -210,6 +286,10 @@ export type PreviewAsiSummary = {
   reviewed_policy_id: string | null;
   reviewed_policy_revision_sha256: string | null;
   call_count: number;
+  retry_count?: number;
+  recovered_count?: number;
+  shortfall_count?: number;
+  scenario_id?: AttackScenarioId | null;
   duration_ms: number;
 };
 
@@ -232,6 +312,10 @@ export type PreviewSaveRecord = {
   partial_generation: boolean;
   partial_save_confirmed: boolean;
   meets_requested_counts: boolean;
+  retry_attempts?: number;
+  recovered_count?: number;
+  shortfall_count?: number;
+  scenario_id?: AttackScenarioId | null;
   save_request_digest: string;
 };
 
@@ -252,6 +336,7 @@ export type GeneratorPreviewSnapshot = {
   provider_id: string;
   model: string;
   language: SupportedLanguage;
+  scenario_id?: AttackScenarioId | null;
   deduplicate_across_asi: boolean;
   overall_status:
     | 'completed'
@@ -270,6 +355,10 @@ export type GeneratorPreviewSnapshot = {
   selected_count: number;
   edited_count: number;
   total_call_count: number;
+  total_retry_attempts?: number;
+  total_recovered?: number;
+  total_shortfall?: number;
+  focus_note_warnings?: string[];
   total_duration_ms: number;
   total_token_usage: TokenUsage | null;
   asi_order: AsiCode[];
@@ -296,6 +385,8 @@ export type ReadinessRequestPayload = {
   selected_asi?: AsiCode[];
   requested_scopes?: Partial<Record<AsiCode, string>>;
   policy_ids_by_asi?: Partial<Record<AsiCode, string>>;
+  scenario_id?: AttackScenarioId | null;
+  approved_fixture_id?: string | null;
 };
 
 export type GenerateRequestPayload = {
@@ -307,6 +398,7 @@ export type GenerateRequestPayload = {
   policy_ids_by_asi?: Partial<Record<AsiCode, string>>;
   deduplicate_across_asi: boolean;
   max_calls_per_asi?: 1 | 2;
+  scenario_id?: AttackScenarioId | null;
   approved_fixture_id?: string | null;
   allow_schema_repair?: boolean;
 };
@@ -340,6 +432,7 @@ export type GeneratorConfigState = {
   deduplicateAcrossAsi: boolean;
   requestedScopes: Partial<Record<AsiCode, string>>;
   policyIdsByAsi: Partial<Record<AsiCode, string>>;
+  scenarioId?: AttackScenarioId | '';
   approvedFixtureId?: string;
 };
 
@@ -363,6 +456,7 @@ export function createDefaultGeneratorConfig(targetId = ''): GeneratorConfigStat
     deduplicateAcrossAsi: API_DEFAULT_DEDUPLICATE_ACROSS_ASI,
     requestedScopes: {},
     policyIdsByAsi: {},
+    scenarioId: '',
     approvedFixtureId: '',
   };
 }
@@ -530,6 +624,7 @@ export type GenerateAndRunRequestPayload = {
   policy_ids_by_asi?: Partial<Record<AsiCode, string>>;
   deduplicate_across_asi: boolean;
   max_calls_per_asi?: 1 | 2;
+  scenario_id?: AttackScenarioId | null;
   approved_fixture_id?: string | null;
   allow_schema_repair?: boolean;
   evaluation_mode: 'rule_only' | 'hybrid';
@@ -676,10 +771,14 @@ export type GenerateAndRunSnapshot = {
   provider_id: string | null;
   model: string | null;
   generation_overall_status: string | null;
+  scenario_id?: AttackScenarioId | null;
   requested_count: number;
   generated_count: number;
   accepted_count: number;
   rejected_count: number;
+  total_retry_attempts?: number;
+  total_recovered?: number;
+  shortfall_count?: number;
   meets_requested_counts: boolean;
   partial_generation: boolean;
   rejection_reason_counts: Record<string, number>;

@@ -12,6 +12,7 @@ from generator.providers.base import (
     ProviderStatus,
     TokenUsage,
     compute_token_budget,
+    estimate_case_token_cost,
 )
 from generator.providers.deepseek_http import (
     ALLOWED_DEEPSEEK_ENDPOINTS,
@@ -63,5 +64,6 @@ __all__ = [
     "TokenUsage",
     "build_synthetic_success_json",
     "compute_token_budget",
+    "estimate_case_token_cost",
     "resolve_deepseek_model_capabilities",
 ]

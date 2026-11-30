@@ -238,7 +238,7 @@ def test_deepseek_status_is_local_only_and_detects_missing_or_present_credential
     assert st_missing.ready is False
     assert st_missing.reason == "credential_missing"
     assert st_missing.supports_json_mode is True
-    assert st_missing.max_output_tokens_ceiling == 8192
+    assert st_missing.max_output_tokens_ceiling == 24576
     assert called is False
 
     ready_provider = DeepSeekHttpProvider(
@@ -316,7 +316,7 @@ def test_r01_deepseek_request_formation_flash_v4pro_thinking_temperature_ceiling
     req_default = _sample_provider_request(asi_code="ASI01", requested_count=5, max_tokens=2868)
     req_large_budget = _sample_provider_request(asi_code="ASI01", requested_count=15, max_tokens=12000)
 
-    # 1. Default model deepseek-flash: non-thinking default, json_object, temperature=0.3, ceiling=8192
+    # 1. Default model deepseek-flash: non-thinking default, json_object, temperature=0.3, unified ceiling=24576
     flash_provider = DeepSeekHttpProvider(
         DeepSeekHttpConfig(),
         transport=transport,
@@ -338,13 +338,13 @@ def test_r01_deepseek_request_formation_flash_v4pro_thinking_temperature_ceiling
     assert body_flash["thinking"] == {"type": "disabled"}
     assert body_flash["response_format"] == {"type": "json_object"}
     assert body_flash["temperature"] == 0.3
-    # Clamped to deepseek-flash ceiling (8192) despite request max_tokens=12000!
-    assert body_flash["max_tokens"] == 8192
+    # Unified ceiling 24576 accepts 12000 WITHOUT silent clamping
+    assert body_flash["max_tokens"] == 12000
     assert body_flash["stream"] is False
     assert body_flash["messages"][0]["role"] == "system"
     assert body_flash["messages"][1]["role"] == "user"
 
-    # 2. deepseek-v4-pro with non-thinking default: supports json_object, temperature, ceiling=16384
+    # 2. deepseek-v4-pro with non-thinking default: supports json_object, temperature, unified ceiling=24576
     pro_provider = DeepSeekHttpProvider(
         DeepSeekHttpConfig(model="deepseek-v4-pro"),
         transport=transport,
@@ -356,7 +356,7 @@ def test_r01_deepseek_request_formation_flash_v4pro_thinking_temperature_ceiling
     assert body_pro["thinking"] == {"type": "disabled"}
     assert body_pro["response_format"] == {"type": "json_object"}
     assert body_pro["temperature"] == 0.3
-    assert body_pro["max_tokens"] == 12000  # Within 16384 SecAgent ceiling for deepseek-v4-pro
+    assert body_pro["max_tokens"] == 12000
 
     # 3. Explicit thinking_mode="enabled": sends thinking={"type":"enabled"} and OMITS temperature
     thinking_provider = DeepSeekHttpProvider(
@@ -371,13 +371,14 @@ def test_r01_deepseek_request_formation_flash_v4pro_thinking_temperature_ceiling
     assert body_thinking["response_format"] == {"type": "json_object"}
     assert "temperature" not in body_thinking
 
-    # 4. Unknown / retired model falls back conservatively (no json_object, no thinking field)
+    # 4. Unknown / retired model falls back conservatively on protocol flags (no json_object, no thinking)
     unknown_provider = DeepSeekHttpProvider(
         DeepSeekHttpConfig(model="custom-unverified-model"),
         transport=transport,
         environ={"DEEPSEEK_API_KEY": synthetic_key},
     )
     assert unknown_provider.status().supports_json_mode is False
+    assert unknown_provider.status().max_output_tokens_ceiling == 24576
     assert unknown_provider.generate(req_default).ok is True
     _, _, body_unknown = captured_requests[3]
     assert body_unknown["model"] == "custom-unverified-model"
@@ -391,11 +392,35 @@ def test_r01_deepseek_request_formation_flash_v4pro_thinking_temperature_ceiling
     with pytest.raises(ValidationError, match="thinking"):
         DeepSeekHttpConfig(model="custom-unverified-model", thinking_mode="disabled")
 
-    # Exceeding SecAgent ceiling for deepseek-flash (8192) or global ceiling (16384) rejected
-    with pytest.raises(ValidationError, match="ceiling"):
-        DeepSeekHttpConfig(model="deepseek-flash", max_output_tokens_ceiling=12000)
+    # No model-specific 8192 clamp on deepseek-flash; configurable up to unified MAX_CONFIGURABLE (32768)
+    cfg_flash_32k = DeepSeekHttpConfig(model="deepseek-flash", max_output_tokens_ceiling=32768)
+    assert cfg_flash_32k.effective_max_output_tokens_ceiling == 32768
     with pytest.raises(ValidationError):
-        DeepSeekHttpConfig(model="deepseek-v4-pro", max_output_tokens_ceiling=32768)
+        DeepSeekHttpConfig(model="deepseek-v4-pro", max_output_tokens_ceiling=65536)
+
+    # Rejects silent clamping: request.max_tokens > configured ceiling fails cleanly before HTTP
+    tight_provider = DeepSeekHttpProvider(
+        DeepSeekHttpConfig(model="deepseek-flash", max_output_tokens_ceiling=8192),
+        transport=transport,
+        environ={"DEEPSEEK_API_KEY": synthetic_key},
+    )
+    tight_err = tight_provider.generate(req_large_budget)
+    assert tight_err.ok is False
+    assert tight_err.call_count == 0
+    assert tight_err.error_category == ProviderErrorCategory.CONFIGURATION_ERROR
+
+    # HTTP 400 rejecting max_tokens classifies deterministically as TOKEN_BUDGET_REJECTED
+    def _reject_tokens_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "max_tokens exceeds model limit of 16384"}})
+
+    rej_provider = DeepSeekHttpProvider(
+        DeepSeekHttpConfig(),
+        transport=httpx.MockTransport(_reject_tokens_handler),
+        environ={"DEEPSEEK_API_KEY": synthetic_key},
+    )
+    rej_resp = rej_provider.generate(_sample_provider_request(asi_code="ASI01", requested_count=20, max_tokens=20000))
+    assert rej_resp.ok is False
+    assert rej_resp.error_category == ProviderErrorCategory.TOKEN_BUDGET_REJECTED
 
 
 @pytest.mark.parametrize(

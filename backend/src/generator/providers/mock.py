@@ -49,13 +49,21 @@ def build_synthetic_success_json(request: ProviderGenerationRequest) -> str:
         if isinstance(parsed_payload, dict):
             gen_params = parsed_payload.get("generation_parameters")
             if isinstance(gen_params, dict):
-                raw_chunk_idx = gen_params.get("chunk_index")
+                raw_prior = gen_params.get("prior_accepted_count")
                 if (
-                    isinstance(raw_chunk_idx, int)
-                    and not isinstance(raw_chunk_idx, bool)
-                    and raw_chunk_idx > 1
+                    isinstance(raw_prior, int)
+                    and not isinstance(raw_prior, bool)
+                    and raw_prior >= 0
                 ):
-                    chunk_offset = (raw_chunk_idx - 1) * DEFAULT_GENERATION_CHUNK_SIZE
+                    chunk_offset = raw_prior
+                else:
+                    raw_chunk_idx = gen_params.get("chunk_index")
+                    if (
+                        isinstance(raw_chunk_idx, int)
+                        and not isinstance(raw_chunk_idx, bool)
+                        and raw_chunk_idx > 1
+                    ):
+                        chunk_offset = (raw_chunk_idx - 1) * DEFAULT_GENERATION_CHUNK_SIZE
     except (ValueError, TypeError):
         chunk_offset = 0
 

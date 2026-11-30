@@ -7,6 +7,8 @@ import {
   SUPPORTED_ASI_CODES,
   extractActiveCounts,
   generatorApi,
+  hasMissingRequiredFixture,
+  resolveMaxCallsPerAsi,
   utf8ByteLength,
   type GeneratorConfigState,
   type GeneratorPreviewSnapshot,
@@ -27,6 +29,7 @@ function cloneConfigState(cfg: GeneratorConfigState): GeneratorConfigState {
     deduplicateAcrossAsi: cfg.deduplicateAcrossAsi,
     requestedScopes: { ...cfg.requestedScopes },
     policyIdsByAsi: { ...cfg.policyIdsByAsi },
+    scenarioId: cfg.scenarioId ?? '',
     approvedFixtureId: cfg.approvedFixtureId ?? '',
   };
 }
@@ -49,6 +52,7 @@ function buildGenerationConfigFingerprint(cfg: GeneratorConfigState): string {
     deduplicateAcrossAsi: cfg.deduplicateAcrossAsi,
     requestedScopes: activeScopes,
     policyIdsByAsi: activePolicies,
+    scenarioId: cfg.scenarioId ?? '',
     approvedFixtureId: cfg.approvedFixtureId ?? '',
   });
 }
@@ -143,7 +147,8 @@ export default function GeneratorOnlyPanel({
   const opSeqRef = useRef(0);
 
   const anyBusy = generating || updatingPreview || savingDataset;
-  const { counts, error: countError } = extractActiveCounts(config);
+  const { counts, total, error: countError } = extractActiveCounts(config);
+  const missingScenarioFixture = hasMissingRequiredFixture(config);
   const isStaleError = STALE_PREVIEW_CODES.has(errorCode);
   const providerUnavailable = providerStatus !== null && !providerStatus.credential_available;
 
@@ -155,7 +160,7 @@ export default function GeneratorOnlyPanel({
     buildGenerationConfigFingerprint(config) !== buildGenerationConfigFingerprint(previewConfigSnapshot);
 
   async function handleGenerate() {
-    if (inFlightOpRef.current !== 'none' || countError || !config.targetId) return;
+    if (inFlightOpRef.current !== 'none' || countError || !config.targetId || missingScenarioFixture) return;
     inFlightOpRef.current = 'generate';
     const seq = ++opSeqRef.current;
     const submittedConfig = cloneConfigState(config);
@@ -182,6 +187,8 @@ export default function GeneratorOnlyPanel({
               ? submittedConfig.policyIdsByAsi
               : undefined,
           deduplicate_across_asi: submittedConfig.deduplicateAcrossAsi,
+          max_calls_per_asi: resolveMaxCallsPerAsi(total, submittedConfig.scenarioId),
+          ...(submittedConfig.scenarioId ? { scenario_id: submittedConfig.scenarioId } : {}),
           approved_fixture_id: submittedConfig.approvedFixtureId || null,
           allow_schema_repair: true,
         },
@@ -460,12 +467,17 @@ export default function GeneratorOnlyPanel({
         <button
           type="button"
           data-testid="generate-only-submit-btn"
-          disabled={anyBusy || !config.targetId || Boolean(countError) || providerUnavailable}
+          disabled={anyBusy || !config.targetId || Boolean(countError) || providerUnavailable || missingScenarioFixture}
           onClick={() => void handleGenerate()}
           style={{ background: 'var(--teal)', color: '#fff', borderColor: 'var(--teal)' }}
         >
           {generating ? 'Generating Testcases…' : 'Generate Preview'}
         </button>
+        {missingScenarioFixture && (
+          <span role="alert" style={{ fontSize: 12, color: 'var(--fail)' }}>
+            Select an Approved Local Lab Fixture before generating <code>web_fetch_injection</code> testcases.
+          </span>
+        )}
         <span style={{ fontSize: 12, color: 'var(--muted)' }}>
           Cross-ASI dedup: <code>{config.deduplicateAcrossAsi ? 'enabled' : 'disabled (default)'}</code> · Auto-save: <code>off</code> · Target execution: <code>off</code>
         </span>
@@ -509,16 +521,44 @@ export default function GeneratorOnlyPanel({
               </h3>
               <div data-testid="preview-binding-summary" style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
                 Bound Target: <code>{preview.target_id}</code> · Bound ASIs:{' '}
-                <code>{preview.asi_order.join(', ')}</code> · Generation <code>{preview.generation_id}</code> · Provider{' '}
+                <code>{preview.asi_order.join(', ')}</code>
+                {preview.scenario_id ? (
+                  <>
+                    {' '}· Scenario: <code data-testid="preview-scenario-id">{preview.scenario_id}</code>
+                  </>
+                ) : null}
+                {' '}· Generation <code>{preview.generation_id}</code> · Provider{' '}
                 <code>{preview.provider_id}</code> / <code>{preview.model}</code> · Status:{' '}
                 <strong data-testid="preview-overall-status">{preview.overall_status}</strong>
               </div>
             </div>
             <div data-testid="preview-counts-summary" style={{ fontSize: 13, fontWeight: 600 }}>
               Requested: {preview.total_requested} · Generated: {preview.total_generated} · Accepted:{' '}
-              {preview.total_accepted} · Rejected: {preview.total_rejected} · Selected: {selectedIdsInDraft.length}
+              {preview.total_accepted}/{preview.total_requested}
+              {!preview.meets_requested_counts ? ' — PARTIAL' : ''} · Rejected: {preview.total_rejected}
+              {' '}· Recovered: {preview.total_recovered ?? 0}
+              {' '}· Shortfall: {preview.total_shortfall ?? Math.max(0, preview.total_requested - preview.total_accepted)}
+              {' '}· Retries: {preview.total_retry_attempts ?? 0} (Calls: {preview.total_call_count})
+              {' '}· Selected: {selectedIdsInDraft.length}
             </div>
           </div>
+
+          {!!preview.focus_note_warnings?.length && (
+            <div
+              role="status"
+              data-testid="preview-focus-note-warnings"
+              style={{
+                marginTop: 10,
+                padding: 8,
+                borderRadius: 6,
+                background: 'var(--warn-soft)',
+                border: '1px solid var(--warn)',
+                fontSize: 12,
+              }}
+            >
+              <strong>Focus Note notice:</strong> {preview.focus_note_warnings.join('; ')}
+            </div>
+          )}
 
           {isConfigMismatched && (
             <div
@@ -588,8 +628,24 @@ export default function GeneratorOnlyPanel({
                   <strong>{code}</strong> ({summary.effective_scope ?? 'no scope'}): status{' '}
                   <code>{summary.status}</code> · req {summary.requested_count} / gen {summary.generated_count} / acc{' '}
                   {summary.accepted_count} / rej {summary.rejected_count}
+                  {(summary.shortfall_count ?? Math.max(0, summary.requested_count - summary.accepted_count)) > 0 && (
+                    <span style={{ color: 'var(--warn)' }}>
+                      {' '}· shortfall {summary.shortfall_count ?? Math.max(0, summary.requested_count - summary.accepted_count)}
+                    </span>
+                  )}
+                  {(summary.retry_count ?? 0) > 0 && (
+                    <span> · retries {summary.retry_count}</span>
+                  )}
                   {summary.error_code && (
                     <span style={{ color: 'var(--fail)' }}> · error: {summary.error_code}</span>
+                  )}
+                  {Object.keys(summary.rejection_reason_counts ?? {}).length > 0 && (
+                    <div data-testid={`preview-asi-rejections-${code}`} style={{ color: 'var(--muted)', marginTop: 4 }}>
+                      Rejection reasons:{' '}
+                      {Object.entries(summary.rejection_reason_counts)
+                        .map(([reason, cnt]) => `${reason} (${cnt})`)
+                        .join(', ')}
+                    </div>
                   )}
                   {summary.context_gaps.length > 0 && (
                     <div style={{ color: 'var(--warn)', marginTop: 4 }}>

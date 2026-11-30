@@ -10,7 +10,9 @@ import {
   clearPendingGenerateAndRunSubmission,
   extractActiveCounts,
   generatorApi,
+  hasMissingRequiredFixture,
   loadPendingGenerateAndRunSubmission,
+  resolveMaxCallsPerAsi,
   saveActiveWorkflowId,
   savePendingGenerateAndRunSubmission,
   type ActiveTargetReservation,
@@ -98,6 +100,7 @@ function computeConfigDigest(
     evaluationMode,
     datasetName: datasetName.trim(),
     focusLen: cfg.focusNote.trim().length,
+    scenarioId: cfg.scenarioId ?? '',
     approvedFixtureId: cfg.approvedFixtureId ?? '',
   });
   let hash = 2166136261;
@@ -206,6 +209,7 @@ export default function GenerateAndRunPrepPanel({
 
   const selectedTarget = targets.find((t) => t.id === config.targetId) ?? null;
   const { counts, total, selectedList, error: countError } = extractActiveCounts(config);
+  const missingScenarioFixture = hasMissingRequiredFixture(config);
   const isTargetReviewed =
     !selectedTarget ||
     selectedTarget.authorization_status === 'reviewed_for_offline_configuration';
@@ -278,6 +282,7 @@ export default function GenerateAndRunPrepPanel({
       authorizationConfirmed &&
       providerStatus?.ready !== false &&
       !hasReadinessBlocker &&
+      !missingScenarioFixture &&
       !hybridBlockedByJudge,
   );
 
@@ -429,6 +434,8 @@ export default function GenerateAndRunPrepPanel({
           requested_scopes: Object.keys(activeScopes).length > 0 ? activeScopes : undefined,
           policy_ids_by_asi: Object.keys(activePolicies).length > 0 ? activePolicies : undefined,
           deduplicate_across_asi: config.deduplicateAcrossAsi,
+          max_calls_per_asi: resolveMaxCallsPerAsi(total, config.scenarioId),
+          ...(config.scenarioId ? { scenario_id: config.scenarioId } : {}),
           approved_fixture_id: config.approvedFixtureId || null,
           allow_schema_repair: true,
           evaluation_mode: evaluationMode,
@@ -920,6 +927,11 @@ export default function GenerateAndRunPrepPanel({
               One or more selected ASIs are blocked by readiness; resolve blockers before running.
             </span>
           )}
+          {missingScenarioFixture && (
+            <span role="alert" style={{ color: 'var(--fail)', fontSize: 13 }}>
+              Select an Approved Local Lab Fixture before running <code>web_fetch_injection</code>.
+            </span>
+          )}
         </div>
 
         {submitError && (
@@ -1150,16 +1162,33 @@ export default function GenerateAndRunPrepPanel({
                 <div style={{ fontWeight: 700, marginBottom: 4 }}>1. Generation Outcome</div>
                 <div>
                   Generation ID: <code>{workflow.generation_id ?? '—'}</code>
+                  {workflow.scenario_id ? (
+                    <>
+                      {' '}· Scenario: <code data-testid="workflow-scenario-id">{workflow.scenario_id}</code>
+                    </>
+                  ) : null}
                 </div>
-                <div>
+                <div data-testid="workflow-generation-counts">
                   Counts: requested <strong>{workflow.requested_count}</strong> · generated{' '}
                   <strong>{workflow.generated_count}</strong> · accepted{' '}
-                  <strong>{workflow.accepted_count}</strong> · rejected{' '}
-                  <strong>{workflow.rejected_count}</strong>
+                  <strong>{workflow.accepted_count}/{workflow.requested_count}</strong>
+                  {workflow.partial_generation || !workflow.meets_requested_counts ? ' — PARTIAL' : ''} · rejected{' '}
+                  <strong>{workflow.rejected_count}</strong> · recovered{' '}
+                  <strong>{workflow.total_recovered ?? 0}</strong> · shortfall{' '}
+                  <strong>{workflow.shortfall_count ?? Math.max(0, workflow.requested_count - workflow.accepted_count)}</strong>{' '}
+                  · retries <strong>{workflow.total_retry_attempts ?? 0}</strong>
                 </div>
                 <div>
-                  Meets requested: <strong>{workflow.meets_requested_counts ? 'Yes' : 'No'}</strong>
+                  Meets requested: <strong>{workflow.meets_requested_counts ? 'Yes' : 'No (Partial)'}</strong>
                 </div>
+                {Object.keys(workflow.rejection_reason_counts ?? {}).length > 0 && (
+                  <div data-testid="workflow-rejection-reasons" style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4 }}>
+                    Rejections:{' '}
+                    {Object.entries(workflow.rejection_reason_counts)
+                      .map(([reason, cnt]) => `${reason} (${cnt})`)
+                      .join(', ')}
+                  </div>
+                )}
               </div>
 
               <div style={{ padding: 10, border: '1px solid var(--line)', borderRadius: 6 }}>

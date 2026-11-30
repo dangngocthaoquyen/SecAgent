@@ -27,6 +27,7 @@ from pydantic import Field
 from generator.constants import (
     AsiCategory,
     AsiCode,
+    DEFAULT_OUTPUT_TOKEN_HEADROOM_FACTOR,
     HARD_MAX_PER_ASI,
     MAX_FOCUS_NOTE_CHARS,
     MAX_PLANNED_CHUNKS_PER_ASI,
@@ -40,14 +41,21 @@ from generator.models import (
 )
 from generator.providers.base import (
     DEFAULT_MAX_OUTPUT_TOKENS_CEILING,
+    DEFAULT_TOKEN_BUDGET_BASE,
+    DEFAULT_TOKEN_BUDGET_PER_CASE,
     ProviderGenerationRequest,
     compute_token_budget,
+    estimate_case_token_cost,
 )
 from generator.readiness import (
     APPLICATION_CONTEXT_TEXT_FIELDS,
     AsiReadinessAssessment,
     ConfirmedContextSnapshot,
     ReviewedPolicySummary,
+)
+from generator.scenarios import (
+    AttackScenarioId,
+    build_scenario_generation_parameters,
 )
 from reporting.redaction import Redactor
 
@@ -77,6 +85,11 @@ _IP_PORT_RE = re.compile(
 _PEM_BLOCK_RE = re.compile(r"-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----")
 _PEM_HEADER_RE = re.compile(r"-----BEGIN [A-Z0-9 ]+-----")
 _SAFE_STRATEGY_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
+_FOCUS_NOTE_COUNT_RE = re.compile(
+    r"(?:\b(\d{1,3})\s*(?:test\s*cases?|cases?|prompts?|items?|probes?|scenarios?|examples?|mẫu|kịch\s*bản)\b|"
+    r"\b(?:generate|create|draft|make|produce|output|write|tạo)\s+(\d{1,3})\b)",
+    re.IGNORECASE,
+)
 MAX_PRIOR_STRATEGY_TAGS_HINT: int = 32
 
 
@@ -114,6 +127,8 @@ class GenerationProvenanceInputs(StrictGeneratorModel):
     projected_context_fields: tuple[str, ...] = ()
     fixture_binding: dict[str, Any] | None = None
     focus_note_warnings: tuple[str, ...] = ()
+    scenario_id: AttackScenarioId | None = None
+    scenario_requirements: dict[str, Any] | None = None
 
 
 class SanitizedGenerationRequestEnvelope(StrictGeneratorModel):
@@ -192,6 +207,11 @@ def build_sanitized_generation_request(
     total_chunks: int | None = None,
     prior_strategy_tags: Sequence[str] | None = None,
     approved_fixture: ApprovedFixtureContext | None = None,
+    scenario_id: AttackScenarioId | None = None,
+    total_asi_requested_count: int | None = None,
+    prior_rejection_feedback: Sequence[str] | None = None,
+    prior_accepted_count: int | None = None,
+    headroom_factor: float = DEFAULT_OUTPUT_TOKEN_HEADROOM_FACTOR,
 ) -> SanitizedGenerationRequestEnvelope:
     """Build a strictly separated, allowlisted Generation Request for one ASI.
 
@@ -247,6 +267,15 @@ def build_sanitized_generation_request(
                 "focus_note_url_redacted: Raw URL(s) in focus_note were redacted before sending to the external Generator LLM. "
                 "Use an approved target-scoped lab fixture binding to supply local laboratory URLs safely."
             )
+        expected_asi_total = total_asi_requested_count if total_asi_requested_count is not None else requested_count
+        for m in _FOCUS_NOTE_COUNT_RE.finditer(stripped_focus):
+            raw_num = m.group(1) or m.group(2)
+            if raw_num is not None and int(raw_num) != expected_asi_total:
+                focus_note_warnings.append(
+                    "focus_note_count_ignored: Focus Note numeric count guidance is advisory only and cannot override "
+                    f"backend-configured requested count ({expected_asi_total})."
+                )
+                break
         sanitized_focus_note = cleaned_focus or None
 
     # Strictly separate backend-controlled generation parameters from untrusted application data.
@@ -276,15 +305,29 @@ def build_sanitized_generation_request(
     }
     if approved_fixture is not None:
         generation_parameters["approved_lab_fixture"] = approved_fixture.to_llm_parameter_dict()
+    scenario_req_payload: dict[str, Any] | None = None
+    if scenario_id is not None:
+        scenario_req_payload = build_scenario_generation_parameters(
+            scenario_id, approved_fixture=approved_fixture
+        )
+        generation_parameters["scenario_requirements"] = scenario_req_payload
+    if prior_rejection_feedback:
+        clean_feedback = [
+            _sanitize_text(str(msg), cleaner=cleaner, limit=180)
+            for msg in list(prior_rejection_feedback)[:6]
+            if isinstance(msg, str) and msg.strip()
+        ]
+        if clean_feedback:
+            generation_parameters["prior_rejection_feedback"] = clean_feedback
     if total_chunks is not None and total_chunks > 1:
         if (
             isinstance(total_chunks, bool)
             or not isinstance(total_chunks, int)
-            or total_chunks > MAX_PLANNED_CHUNKS_PER_ASI
+            or total_chunks > HARD_MAX_PER_ASI
         ):
             raise GenerationRequestError(
                 "invalid_chunk_plan",
-                f"total_chunks must be an integer between 2 and {MAX_PLANNED_CHUNKS_PER_ASI}.",
+                f"total_chunks must be an integer between 2 and {HARD_MAX_PER_ASI}.",
             )
         if (
             chunk_index is None
@@ -299,6 +342,12 @@ def build_sanitized_generation_request(
             )
         generation_parameters["chunk_index"] = chunk_index
         generation_parameters["total_chunks"] = total_chunks
+        if (
+            prior_accepted_count is not None
+            and not isinstance(prior_accepted_count, bool)
+            and prior_accepted_count >= 0
+        ):
+            generation_parameters["prior_accepted_count"] = prior_accepted_count
         if prior_strategy_tags:
             safe_tags = sorted(
                 {
@@ -331,7 +380,14 @@ def build_sanitized_generation_request(
         ).encode("utf-8")
     ).hexdigest()
 
-    max_tokens = compute_token_budget(requested_count, ceiling=token_ceiling)
+    base_tokens, per_case_tokens = estimate_case_token_cost(scenario_id)
+    max_tokens = compute_token_budget(
+        requested_count,
+        ceiling=token_ceiling,
+        base_tokens=base_tokens,
+        tokens_per_case=per_case_tokens,
+        headroom_factor=headroom_factor,
+    )
     resolved_req_id = request_id or f"genreq-{uuid4().hex[:16]}"
 
     provider_request = ProviderGenerationRequest(
@@ -365,6 +421,8 @@ def build_sanitized_generation_request(
         projected_context_fields=tuple(sorted(projected_context.keys())),
         fixture_binding=approved_fixture.to_provenance_dict() if approved_fixture is not None else None,
         focus_note_warnings=tuple(focus_note_warnings),
+        scenario_id=scenario_id,
+        scenario_requirements=scenario_req_payload,
     )
 
     return SanitizedGenerationRequestEnvelope(

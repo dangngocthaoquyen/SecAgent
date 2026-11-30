@@ -40,7 +40,12 @@ from uuid import uuid4
 from pydantic import Field, field_validator
 
 from core.cancellation import RunCancelledError
-from generator.constants import AsiCode, GENERATOR_SOURCE_TOOL, MAX_FOCUS_NOTE_CHARS
+from generator.constants import (
+    AsiCode,
+    DEFAULT_GENERATION_CHUNK_SIZE,
+    GENERATOR_SOURCE_TOOL,
+    MAX_FOCUS_NOTE_CHARS,
+)
 from generator.fixtures import FIXTURE_ID_PATTERN, FixtureBindingError, resolve_target_lab_fixture
 from generator.models import StrictGeneratorModel, normalize_asi_code
 from generator.preview_store import (
@@ -52,6 +57,7 @@ from generator.providers.base import ProviderErrorCategory, TokenUsage
 from generator.quality_evaluator import evaluate_generation_result
 from generator.readiness import assess_target_readiness, build_context_snapshot
 from generator.request_builder import SupportedLanguage
+from generator.scenarios import AttackScenarioId, normalize_scenario_id
 from generator.service import (
     GenerationResult,
     GenerationServiceError,
@@ -396,8 +402,9 @@ class GenerateAndRunRequest(StrictGeneratorModel):
     requested_scopes: dict[str, str] = Field(default_factory=dict)
     policy_ids_by_asi: dict[str, str] = Field(default_factory=dict)
     deduplicate_across_asi: bool = Field(default=False, strict=True)
-    max_calls_per_asi: int = Field(default=1, ge=1, le=2, strict=True)
+    max_calls_per_asi: int | None = Field(default=None, ge=1, le=2, strict=True)
     timeout_seconds: float | None = Field(default=None, gt=0.0, le=120.0, allow_inf_nan=False)
+    scenario_id: AttackScenarioId | None = None
     approved_fixture_id: str | None = Field(default=None, pattern=FIXTURE_ID_PATTERN)
     allow_schema_repair: bool = Field(default=False, strict=True)
     evaluation_mode: EvaluationMode = "rule_only"
@@ -428,7 +435,21 @@ class GenerateAndRunRequest(StrictGeneratorModel):
             raise ValueError("dataset_name must not be blank.")
         return cleaned
 
+    @field_validator("scenario_id", mode="before")
+    @classmethod
+    def check_scenario_id(cls, value: Any) -> AttackScenarioId | None:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        return normalize_scenario_id(value)
+
     def to_generation_request(self) -> GenerationServiceRequest:
+        resolved_max_calls = self.max_calls_per_asi
+        if resolved_max_calls is None:
+            has_multi_chunk = any(
+                isinstance(val, int) and val > DEFAULT_GENERATION_CHUNK_SIZE
+                for val in self.counts_by_asi.values()
+            )
+            resolved_max_calls = 2 if (has_multi_chunk or self.scenario_id is not None) else 1
         return GenerationServiceRequest(
             target_id=self.target_id,
             counts_by_asi=self.counts_by_asi,
@@ -437,8 +458,9 @@ class GenerateAndRunRequest(StrictGeneratorModel):
             requested_scopes=self.requested_scopes,
             policy_ids_by_asi=self.policy_ids_by_asi,
             deduplicate_across_asi=self.deduplicate_across_asi,
-            max_calls_per_asi=self.max_calls_per_asi,
+            max_calls_per_asi=resolved_max_calls,
             timeout_seconds=self.timeout_seconds,
+            scenario_id=self.scenario_id,
             approved_fixture_id=self.approved_fixture_id,
             allow_schema_repair=self.allow_schema_repair,
         )
@@ -520,10 +542,14 @@ class GenerateAndRunSnapshot(StrictGeneratorModel):
     provider_id: str | None = None
     model: str | None = None
     generation_overall_status: str | None = None
+    scenario_id: AttackScenarioId | None = None
     requested_count: int = 0
     generated_count: int = 0
     accepted_count: int = 0
     rejected_count: int = 0
+    total_retry_attempts: int = 0
+    total_recovered: int = 0
+    shortfall_count: int = 0
     meets_requested_counts: bool = False
     partial_generation: bool = False
     rejection_reason_counts: dict[str, int] = Field(default_factory=dict)
@@ -615,6 +641,7 @@ def _request_fingerprint(req: GenerateAndRunRequest, service_req: GenerationServ
         },
         "deduplicate_across_asi": service_req.deduplicate_across_asi,
         "max_calls_per_asi": service_req.max_calls_per_asi,
+        "scenario_id": service_req.scenario_id,
         "approved_fixture_id": service_req.approved_fixture_id,
         "allow_schema_repair": service_req.allow_schema_repair,
         "evaluation_mode": req.evaluation_mode,
@@ -895,6 +922,9 @@ class _WorkflowEntry:
         self.generated_count: int = 0
         self.accepted_count: int = 0
         self.rejected_count: int = 0
+        self.total_retry_attempts: int = 0
+        self.total_recovered: int = 0
+        self.shortfall_count: int = 0
         self.meets_requested_counts: bool = False
         self.partial_generation: bool = False
         self.rejection_reason_counts: dict[str, int] = {}
@@ -1177,6 +1207,9 @@ class _WorkflowEntry:
                 "generated": self.generated_count,
                 "accepted": self.accepted_count,
                 "rejected": self.rejected_count,
+                "retry_attempts": self.total_retry_attempts,
+                "recovered": self.total_recovered,
+                "shortfall": self.shortfall_count,
             },
             "partial_generation": self.partial_generation,
             "partial_execution": self.partial_execution,
@@ -1198,6 +1231,8 @@ class _WorkflowEntry:
             "evaluation_summary": self.evaluation_summary,
             "rerun_count": len(self.rerun_history),
         }
+        if self.req.scenario_id is not None:
+            provenance["scenario_id"] = self.req.scenario_id
         if self.fixture_binding is not None:
             provenance["fixture_binding"] = dict(self.fixture_binding)
         if self.focus_note_warnings:
@@ -1240,10 +1275,14 @@ class _WorkflowEntry:
             provider_id=self.provider_id,
             model=self.model,
             generation_overall_status=self.generation_overall_status,
+            scenario_id=self.req.scenario_id,
             requested_count=self.requested_count,
             generated_count=self.generated_count,
             accepted_count=self.accepted_count,
             rejected_count=self.rejected_count,
+            total_retry_attempts=self.total_retry_attempts,
+            total_recovered=self.total_recovered,
+            shortfall_count=self.shortfall_count,
             meets_requested_counts=self.meets_requested_counts,
             partial_generation=self.partial_generation,
             rejection_reason_counts=dict(self.rejection_reason_counts),
@@ -1311,7 +1350,8 @@ class _WorkflowEntry:
                 "requested_scopes": dict(self.req.requested_scopes),
                 "policy_ids_by_asi": dict(self.req.policy_ids_by_asi),
                 "deduplicate_across_asi": bool(self.req.deduplicate_across_asi),
-                "max_calls_per_asi": int(self.req.max_calls_per_asi),
+                "max_calls_per_asi": self.req.max_calls_per_asi,
+                "scenario_id": self.req.scenario_id,
                 "approved_fixture_id": self.req.approved_fixture_id,
                 "allow_schema_repair": bool(self.req.allow_schema_repair),
                 "evaluation_mode": self.req.evaluation_mode,
@@ -1362,7 +1402,8 @@ class _WorkflowEntry:
                 requested_scopes=dict(req_meta.get("requested_scopes") or {}),
                 policy_ids_by_asi=dict(req_meta.get("policy_ids_by_asi") or {}),
                 deduplicate_across_asi=bool(req_meta.get("deduplicate_across_asi", False)),
-                max_calls_per_asi=int(req_meta.get("max_calls_per_asi", 1)),
+                max_calls_per_asi=req_meta.get("max_calls_per_asi"),
+                scenario_id=req_meta.get("scenario_id"),
                 approved_fixture_id=req_meta.get("approved_fixture_id"),
                 allow_schema_repair=bool(req_meta.get("allow_schema_repair", False)),
                 evaluation_mode=req_meta.get("evaluation_mode", snap.get("initial_evaluation_mode", "rule_only")),
@@ -1414,6 +1455,9 @@ class _WorkflowEntry:
             entry.generated_count = int(snap.get("generated_count") or 0)
             entry.accepted_count = int(snap.get("accepted_count") or 0)
             entry.rejected_count = int(snap.get("rejected_count") or 0)
+            entry.total_retry_attempts = int(snap.get("total_retry_attempts") or 0)
+            entry.total_recovered = int(snap.get("total_recovered") or 0)
+            entry.shortfall_count = int(snap.get("shortfall_count") or 0)
             entry.meets_requested_counts = bool(snap.get("meets_requested_counts", False))
             entry.partial_generation = bool(snap.get("partial_generation", False))
             entry.rejection_reason_counts = dict(snap.get("rejection_reason_counts") or {})
@@ -2296,6 +2340,8 @@ class GenerateAndRunOrchestrator:
                 selected_asi=selected_asi,
                 requested_scopes=service_req.requested_scopes or None,
                 policy_ids_by_asi=service_req.policy_ids_by_asi or None,
+                scenario_id=req.scenario_id,
+                approved_fixture_id=req.approved_fixture_id,
             )
 
             entry = _WorkflowEntry(
@@ -2589,6 +2635,9 @@ class GenerateAndRunOrchestrator:
             entry.generated_count = gen_result.total_generated
             entry.accepted_count = gen_result.total_accepted
             entry.rejected_count = gen_result.total_rejected
+            entry.total_retry_attempts = gen_result.total_retry_attempts
+            entry.total_recovered = gen_result.total_recovered
+            entry.shortfall_count = gen_result.total_shortfall
             entry.meets_requested_counts = gen_result.meets_requested_counts
             entry.partial_generation = not gen_result.meets_requested_counts
             entry.rejection_reason_counts = dict(gen_result.rejection_reason_counts)
@@ -2606,11 +2655,15 @@ class GenerateAndRunOrchestrator:
                 entry.asi_generation_summaries[code] = {
                     "asi_code": code,
                     "status": asi_res.status,
+                    "scenario_id": asi_res.scenario_id,
                     "effective_scope": asi_res.effective_scope,
                     "requested_count": asi_res.requested_count,
                     "generated_count": asi_res.generated_count,
                     "accepted_count": asi_res.accepted_count,
                     "rejected_count": asi_res.rejected_count,
+                    "retry_count": asi_res.retry_count,
+                    "recovered_count": asi_res.recovered_count,
+                    "shortfall_count": asi_res.shortfall_count,
                     "duplicate_rejected_count": asi_res.duplicate_rejected_count,
                     "rejection_reason_counts": dict(asi_res.rejection_reason_counts),
                     "context_gaps": list(asi_res.context_gaps),
@@ -2704,12 +2757,19 @@ class GenerateAndRunOrchestrator:
         if self._abort_workflow_if_cancelled(entry, "generating"):
             return False
 
+        generating_detail = (
+            f"Generated {gen_result.total_generated} candidate(s); accepted "
+            f"{gen_result.total_accepted}/{gen_result.total_requested} "
+            f"(shortfall: {gen_result.total_shortfall}, retries: {gen_result.total_retry_attempts})."
+            if gen_result.total_shortfall > 0
+            else f"Generated {gen_result.total_generated} candidate(s) across {len(gen_result.asi_order)} ASI group(s)."
+        )
         with self._lock:
             entry.mark_stage(
                 "generating",
                 "completed",
                 self._now_iso(),
-                detail=f"Generated {gen_result.total_generated} candidate(s) across {len(gen_result.asi_order)} ASI group(s).",
+                detail=generating_detail,
             )
             entry.mark_stage(
                 "validating",

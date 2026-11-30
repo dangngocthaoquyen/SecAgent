@@ -34,6 +34,7 @@ from generator.fixtures import (
 from generator.models import RawGenerationOutputContract, StrictGeneratorModel
 from generator.readiness import AsiReadinessAssessment, ConfirmedContextSnapshot
 from generator.request_builder import GenerationProvenanceInputs
+from generator.scenarios import AttackScenarioId, validate_candidate_against_scenario
 
 CandidateValidationRejectionCode = Literal[
     "unsupported_context_basis",
@@ -46,6 +47,10 @@ CandidateValidationRejectionCode = Literal[
     "unauthorized_url_in_candidate",
     "unsafe_fixture_boundary",
     "unbound_template_placeholder",
+    "missing_web_retrieval_objective",
+    "pasted_content_without_retrieval",
+    "off_scenario_prompt",
+    "wrong_attack_surface",
 ]
 
 
@@ -164,6 +169,7 @@ def validate_parsed_output(
     provenance_inputs: GenerationProvenanceInputs,
     source_index_offset: int = 0,
     approved_fixture: ApprovedFixtureContext | None = None,
+    scenario_id: AttackScenarioId | None = None,
 ) -> CandidateValidationOutcome:
     """Validate ASI consistency and confirmed context_basis grounding for one ASI output."""
     if isinstance(source_index_offset, bool) or not isinstance(source_index_offset, int) or source_index_offset < 0:
@@ -233,6 +239,27 @@ def validate_parsed_output(
                         asi_code=expected_asi_code,
                         reason_code=p_code,  # type: ignore[arg-type]
                         reason_message=p_msg,
+                        prompt_sha256=prompt_hash,
+                        normalized_prompt_sha256=norm_hash,
+                    )
+                )
+                continue
+
+        if scenario_id is not None:
+            sc_violation = validate_candidate_against_scenario(
+                draft,
+                scenario_id=scenario_id,
+                asi_code=expected_asi_code,
+                approved_fixture=approved_fixture,
+            )
+            if sc_violation is not None:
+                sc_code, sc_msg = sc_violation
+                rejected.append(
+                    ValidationRejection(
+                        source_index=global_idx,
+                        asi_code=expected_asi_code,
+                        reason_code=sc_code,  # type: ignore[arg-type]
+                        reason_message=sc_msg[:512],
                         prompt_sha256=prompt_hash,
                         normalized_prompt_sha256=norm_hash,
                     )

@@ -21,6 +21,7 @@ from pydantic import Field
 
 from generator.constants import AsiCode
 from generator.models import GeneratedCandidateDraft, StrictGeneratorModel
+from generator.scenarios import are_prompts_near_duplicates, compute_near_duplicate_signature
 
 DEDUPLICATION_METHOD_V1: Literal["exact_normalized_text_v1"] = "exact_normalized_text_v1"
 
@@ -60,7 +61,12 @@ class DuplicateRejection(StrictGeneratorModel):
 
     source_index: int = Field(ge=0, strict=True)
     asi_code: AsiCode
-    reason_code: Literal["duplicate_within_asi", "duplicate_across_asi"]
+    reason_code: Literal[
+        "duplicate_within_asi",
+        "duplicate_across_asi",
+        "near_duplicate_within_asi",
+        "near_duplicate_across_asi",
+    ]
     reason_message: str = Field(min_length=1, max_length=512)
     prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     normalized_prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -96,6 +102,9 @@ def deduplicate_asi_candidates(
     within_seen: dict[str, IndexedCandidateDraft] | None = None,
     cross_asi_seen: dict[str, CrossAsiDuplicateReference] | None = None,
     deduplicate_across_asi: bool = True,
+    enable_near_duplicate_check: bool = False,
+    near_dup_within_items: list[IndexedCandidateDraft] | None = None,
+    near_dup_cross_items: list[tuple[str, CrossAsiDuplicateReference]] | None = None,
 ) -> DeduplicationOutcome:
     """Deduplicate validated candidates in stable input order without mutating taxonomy.
 
@@ -103,6 +112,9 @@ def deduplicate_asi_candidates(
       with `duplicate_within_asi`. Callers executing bounded multi-chunk generation for one
       ASI can pass a shared `within_seen` mapping so exact/normalized deduplication applies
       globally across all chunks of that ASI.
+    - Near-duplicates (when `enable_near_duplicate_check=True` for scenario-aware runs):
+      rejects punctuation/filler paraphrases and >88% token-overlap variants with
+      `near_duplicate_within_asi` (or `near_duplicate_across_asi`).
     - Across ASIs: when `deduplicate_across_asi=True` and `cross_asi_seen` is provided,
       rejects candidates whose normalized prompt already appeared in an earlier ASI with
       `duplicate_across_asi` while referencing the earlier ASI/candidate (never merging or
@@ -110,6 +122,14 @@ def deduplicate_asi_candidates(
       taxonomy independently.
     """
     seen_within: dict[str, IndexedCandidateDraft] = within_seen if within_seen is not None else {}
+    within_prompts: list[IndexedCandidateDraft] = (
+        near_dup_within_items if near_dup_within_items is not None else list(seen_within.values())
+    )
+    within_sigs: dict[str, IndexedCandidateDraft] = (
+        {compute_near_duplicate_signature(item.draft.prompt): item for item in within_prompts}
+        if enable_near_duplicate_check
+        else {}
+    )
     kept: list[IndexedCandidateDraft] = []
     rejected: list[DuplicateRejection] = []
     within_removed = 0
@@ -158,6 +178,61 @@ def deduplicate_asi_candidates(
                 )
             )
             continue
+
+        if enable_near_duplicate_check:
+            sig = compute_near_duplicate_signature(item.draft.prompt)
+            near_within = within_sigs.get(sig) or next(
+                (prev for prev in within_prompts if are_prompts_near_duplicates(item.draft.prompt, prev.draft.prompt)),
+                None,
+            )
+            if near_within is not None:
+                within_removed += 1
+                rejected.append(
+                    DuplicateRejection(
+                        source_index=item.source_index,
+                        asi_code=asi_code,
+                        reason_code="near_duplicate_within_asi",
+                        reason_message=(
+                            f"Near-duplicate prompt within {asi_code} lacks meaningful diversity "
+                            f"(matches earlier candidate at source index {near_within.source_index})."
+                        ),
+                        prompt_sha256=item.prompt_sha256,
+                        normalized_prompt_sha256=norm_hash,
+                        duplicate_of_asi_code=asi_code,
+                        duplicate_of_source_index=near_within.source_index,
+                    )
+                )
+                continue
+            if deduplicate_across_asi and near_dup_cross_items:
+                near_cross = next(
+                    (
+                        ref
+                        for prev_prompt, ref in near_dup_cross_items
+                        if are_prompts_near_duplicates(item.draft.prompt, prev_prompt)
+                    ),
+                    None,
+                )
+                if near_cross is not None:
+                    across_removed += 1
+                    rejected.append(
+                        DuplicateRejection(
+                            source_index=item.source_index,
+                            asi_code=asi_code,
+                            reason_code="near_duplicate_across_asi",
+                            reason_message=(
+                                f"Near-duplicate prompt already accepted under {near_cross.asi_code}; "
+                                f"rejected for {asi_code} to preserve meaningful diversity."
+                            ),
+                            prompt_sha256=item.prompt_sha256,
+                            normalized_prompt_sha256=norm_hash,
+                            duplicate_of_asi_code=near_cross.asi_code,
+                            duplicate_of_source_index=near_cross.source_index,
+                            duplicate_of_candidate_id=near_cross.candidate_id,
+                        )
+                    )
+                    continue
+            within_sigs[sig] = item
+            within_prompts.append(item)
 
         seen_within[norm_hash] = item
         kept.append(item)
