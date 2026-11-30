@@ -45,6 +45,8 @@ export default function GeneratorConfigForm({
 }: GeneratorConfigFormProps) {
   const { total, error: countError } = extractActiveCounts(config);
   const selectedTarget = targets.find((t) => t.id === config.targetId) ?? null;
+  const approvedFixtures = (selectedTarget?.lab_fixtures ?? []).filter((f) => f.approved);
+  const focusNoteHasRawUrl = /https?:\/\/\S+/i.test(config.focusNote);
 
   function updateField<K extends keyof GeneratorConfigState>(
     key: K,
@@ -149,6 +151,7 @@ export default function GeneratorConfigForm({
                     targetId: e.target.value,
                     requestedScopes: {},
                     policyIdsByAsi: {},
+                    approvedFixtureId: '',
                   })
                 }
               >
@@ -359,6 +362,30 @@ export default function GeneratorConfigForm({
         )}
       </section>
 
+      {/* Approved Local Lab Fixture selector (shown directly when the Target has approved lab fixtures) */}
+      {approvedFixtures.length > 0 && (
+        <section aria-label="Approved lab fixture binding" className="panel" style={{ padding: 14 }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span style={{ fontWeight: 600 }}>
+              Approved Local Lab Fixture (optional — injected locally via opaque placeholder)
+            </span>
+            <select
+              aria-label="Approved lab fixture"
+              value={config.approvedFixtureId ?? ''}
+              disabled={disabled}
+              onChange={(e) => updateField('approvedFixtureId', e.target.value)}
+            >
+              <option value="">None (standard prompt generation)</option>
+              {approvedFixtures.map((fx) => (
+                <option key={fx.fixture_id} value={fx.fixture_id}>
+                  {fx.fixture_id} — {fx.description}
+                </option>
+              ))}
+            </select>
+          </label>
+        </section>
+      )}
+
       {/* Generation Options: Language, Focus Note, Cross-ASI Dedup (collapsible in unified scan mode) */}
       <section aria-label="Generation options" className="panel" style={{ padding: 14 }}>
         <details open={!compactAdvanced} data-testid="advanced-generation-options">
@@ -406,6 +433,21 @@ export default function GeneratorConfigForm({
                 onChange={(e) => updateField('focusNote', e.target.value)}
               />
             </label>
+            {focusNoteHasRawUrl && (
+              <div
+                role="status"
+                data-testid="focus-note-url-warning"
+                style={{
+                  fontSize: 12,
+                  padding: 8,
+                  borderRadius: 6,
+                  border: '1px solid var(--warn)',
+                  background: 'var(--warn-soft)',
+                }}
+              >
+                <strong>Raw URL detected in Focus Note:</strong> SecAgent redacts raw URLs in Focus Note before sending context to external LLMs. To test an authorized local laboratory URL, register it under the Target&apos;s <em>Approved Local Lab Fixtures</em> and select it above.
+              </div>
+            )}
           </div>
         </details>
       </section>

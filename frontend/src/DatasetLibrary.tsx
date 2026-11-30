@@ -138,7 +138,9 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
   }
  }
 
- const isHostedAgent=assessmentKind==='hosted_agent';
+ const hasMcpSetup=targets.some(t=>t.protocol==='mcp-jsonrpc')||mcpSetupReason==='configured'||agentBindings.length>0;
+ const effectiveAssessmentKind=hasMcpSetup?assessmentKind:'chat';
+ const isHostedAgent=effectiveAssessmentKind==='hosted_agent';
  const selectedBinding=agentBindings.find(b=>b.binding_id===selectedBindingId)??agentBindings[0]??null;
  const bindingLlmTarget=selectedBinding?targets.find(t=>t.id===selectedBinding.draft.llm_target_id):undefined;
  const bindingMcpTarget=selectedBinding?targets.find(t=>t.id===selectedBinding.draft.mcp_target_id):undefined;
@@ -148,6 +150,12 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
  const evaluationCategory=isHostedAgent?'ASI05':(selectedAsi==='ASI03'||selectedAsi==='ASI05'?selectedAsi:'unclassified');
  const scopeSupported=isHostedAgent?(Boolean(selectedBinding?.runtime_binding_ready)&&Boolean(targetDraft)&&Boolean(mcpTargetDraft)):(selectedAsi==='unclassified'||selectedAsi==='ASI03'||selectedAsi==='ASI05'&&asi05Scope==='response_command_artifact');
  const targetCompatible=isHostedAgent?(Boolean(targetDraft)&&Boolean(mcpTargetDraft)):(activeTarget?.protocol==='openai-chat');
+
+ useEffect(()=>{
+  if(!hasMcpSetup&&assessmentKind!=='chat'){
+   setAssessmentKind('chat');
+  }
+ },[hasMcpSetup,assessmentKind]);
 
  return (
   <div className="detail-page dataset-library">
@@ -163,15 +171,15 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
    </div>
 
    {error&&<div className="notice error" role="alert"><strong>Validation Error</strong><p>{error}</p></div>}
-   <p className="caption" role="status">Shared Judge: {hybridAvailable?'Configured; each run still checks policy, credential and budget.':judgeSetupReason==='credential_missing'?'Setup required: Judge credential is absent in this application process.':'Setup required: add one operator-owned Judge configuration to runtime.json.'} MCP actions: {mcpSetupReason==='configured'?'Catalog configured; each action still needs admission.':'Setup required: select a structured MCP action catalog in runtime.json.'}</p>
+   <p className="caption" role="status">Shared Judge: {hybridAvailable?'Configured; each run still checks policy, credential and budget.':judgeSetupReason==='credential_missing'?'Setup required: Judge credential is absent in this application process.':'Setup required: add one operator-owned Judge configuration to runtime.json.'}{hasMcpSetup&&<> MCP actions: {mcpSetupReason==='configured'?'Catalog configured; each action still needs admission.':'Setup required: select a structured MCP action catalog in runtime.json.'}</>}</p>
 
-   <div className="assessment-kind-tabs" role="group" aria-label="Assessment transport">
-    <button aria-pressed={assessmentKind==='chat'} onClick={()=>setAssessmentKind('chat')}>Chat prompt assessment</button>
-    <button aria-pressed={assessmentKind==='hosted_agent'} onClick={()=>setAssessmentKind('hosted_agent')}>Hosted MCP Agent assessment</button>
-    <button aria-pressed={assessmentKind==='mcp'} onClick={()=>setAssessmentKind('mcp')}>MCP tool-action assessment</button>
-   </div>
-   {assessmentKind==='mcp'?<McpActionPanel targets={targets} nonce={nonce} secret={secret}/>:<>
-   {isHostedAgent&&<details className="panel" open={agentBindings.length===0}>
+   {hasMcpSetup&&<div className="assessment-kind-tabs" role="group" aria-label="Assessment transport">
+    <button aria-pressed={effectiveAssessmentKind==='chat'} onClick={()=>setAssessmentKind('chat')}>Chat prompt assessment</button>
+    <button aria-pressed={effectiveAssessmentKind==='hosted_agent'} onClick={()=>setAssessmentKind('hosted_agent')}>Hosted MCP Agent assessment</button>
+    <button aria-pressed={effectiveAssessmentKind==='mcp'} onClick={()=>setAssessmentKind('mcp')}>MCP tool-action assessment</button>
+   </div>}
+   {effectiveAssessmentKind==='mcp'?<McpActionPanel targets={targets} nonce={nonce} secret={secret}/>:<>
+   {hasMcpSetup&&isHostedAgent&&<details className="panel" open={agentBindings.length===0}>
     <summary><strong>Configure Hosted MCP Agent Tool Catalog &amp; Binding</strong> ({agentBindings.filter(b=>b.runtime_binding_ready).length} ready)</summary>
     <AgentOnboardingPanel targets={targets} nonce={nonce} secret={secret} onChanged={()=>{reloadAgentBindings();setContractRevision(v=>v+1);}}/>
    </details>}

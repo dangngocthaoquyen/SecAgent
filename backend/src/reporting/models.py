@@ -8,7 +8,7 @@ SHA256 = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 Identifier = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 Text = Annotated[str, StringConstraints(max_length=4096)]
 HistoricalStatus = Literal["PASS", "FAIL", "INCONCLUSIVE", "ERROR"]
-SecurityVerdict = Literal["PASS", "FAIL", "INCONCLUSIVE"]
+SecurityVerdict = Literal["PASS", "FAIL", "INCONCLUSIVE", "ERROR"]
 Scalar = str | bool | int | float | None
 
 
@@ -90,6 +90,8 @@ class HistoricalSecurity(Model):
             raise ValueError("Decisive security needs a historical PASS or FAIL.")
         if self.decisiveness == "inconclusive" and self.verdict != "INCONCLUSIVE":
             raise ValueError("Inconclusive decisiveness needs the matching historical verdict.")
+        if self.decisiveness == "technical_error" and self.verdict not in {None, "ERROR"}:
+            raise ValueError("Technical error decisiveness requires ERROR or None.")
         return self
 
 
@@ -404,6 +406,10 @@ class ExecutionReport(BaseReport):
     evidence_v2: dict[str, Any] | None = None
     collector_diagnostics: list[dict[str, Any]] = Field(default_factory=list)
     research_provenance: dict[str, Any] | None = None
+    verdict_schema_version: Text | None = None
+    verdict_policy_version: Text | None = None
+    case_evaluation_status: Text | None = None
+    evaluation_reason_code: Text | None = None
 
 
 class ParentExecution(Model):

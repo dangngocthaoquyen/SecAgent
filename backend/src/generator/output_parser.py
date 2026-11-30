@@ -13,6 +13,7 @@ Treats `ProviderGenerationResponse.raw_text` as untrusted input:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
 import re
 from typing import Any, Literal
@@ -56,13 +57,35 @@ OutputParseErrorCode = Literal[
 ]
 
 
+_SAFE_VALUE_ERROR_SUBCODES: tuple[tuple[str, str], ...] = (
+    ("context_gaps entries must not be blank", "blank_entry"),
+    ("context_gaps entry exceeds 512 characters", "entry_too_long"),
+    ("Empty candidates result must include at least one context_gaps explanation", "empty_candidates_missing_context_gaps"),
+    ("Candidate prompt must not be blank", "blank_prompt"),
+    ("Candidate prompt exceeds", "prompt_too_long"),
+    ("Candidate descriptive field must not be blank", "blank_description_or_scope_note"),
+    ("strategy_tag must be a lowercase", "invalid_strategy_tag"),
+    ("Unsupported context_basis field", "unsupported_context_basis_field"),
+    ("context_basis must contain at least one", "empty_context_basis"),
+)
+
+
 class OutputParseError(ValueError):
     """Secret-free, structured parse/validation error for untrusted LLM output."""
 
-    def __init__(self, code: OutputParseErrorCode, message: str) -> None:
+    def __init__(
+        self,
+        code: OutputParseErrorCode,
+        message: str,
+        *,
+        diagnostic_details: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.code: OutputParseErrorCode = code
         self.message: str = message
+        self.diagnostic_details: dict[str, Any] | None = (
+            dict(diagnostic_details) if isinstance(diagnostic_details, dict) else None
+        )
 
 
 class ParsedGenerationOutput(StrictGeneratorModel):
@@ -157,8 +180,49 @@ def _sanitize_error_type(raw_type: Any) -> str:
     return "validation_error"
 
 
+def _classify_safe_value_error_subcode(raw_msg: Any) -> str | None:
+    """Map known internal validator messages to fixed, secret-free subcodes."""
+    if not isinstance(raw_msg, str):
+        return None
+    for needle, subcode in _SAFE_VALUE_ERROR_SUBCODES:
+        if needle in raw_msg:
+            return subcode
+    return None
+
+
+def _collect_safe_structural_diagnostics(
+    parsed: Mapping[str, Any] | Any,
+    exc: ValidationError,
+) -> dict[str, Any]:
+    """Build secret-free structural counters for schema_validation_failed diagnostics.
+
+    Never echoes raw LLM text, prompts, or gap strings.
+    """
+    subcodes: list[str] = []
+    for err in exc.errors()[:5]:
+        sc = _classify_safe_value_error_subcode(err.get("msg"))
+        if sc and sc not in subcodes:
+            subcodes.append(sc)
+    details: dict[str, Any] = {
+        "validation_error_count": len(exc.errors()),
+        "validation_subcodes": subcodes,
+    }
+    if isinstance(parsed, dict):
+        raw_cands = parsed.get("candidates")
+        if isinstance(raw_cands, list):
+            details["parsed_candidate_count"] = len(raw_cands)
+        raw_gaps = parsed.get("context_gaps")
+        if isinstance(raw_gaps, list):
+            str_gaps = [g for g in raw_gaps if isinstance(g, str)]
+            details["context_gaps_count"] = len(raw_gaps)
+            details["context_gaps_max_len"] = max((len(g.strip()) for g in str_gaps), default=0)
+            details["context_gaps_has_blank"] = any(not g.strip() for g in str_gaps)
+            details["context_gaps_over_512_count"] = sum(1 for g in str_gaps if len(g.strip()) > 512)
+    return details
+
+
 def _summarize_validation_error(exc: ValidationError) -> str:
-    """Build a bounded, secret-free summary using only trusted schema field names."""
+    """Build a bounded, secret-free summary using only trusted schema field names and safe subcodes."""
     parts: list[str] = []
     errors = exc.errors()
     for err in errors[:5]:
@@ -166,7 +230,9 @@ def _summarize_validation_error(exc: ValidationError) -> str:
         safe_segments = [_sanitize_loc_segment(segment) for segment in raw_loc]
         loc = ".".join(safe_segments) if safe_segments else "<root>"
         err_type = _sanitize_error_type(err.get("type"))
-        parts.append(f"{loc} ({err_type})")
+        subcode = _classify_safe_value_error_subcode(err.get("msg")) if err_type == "value_error" else None
+        type_label = f"{err_type}:{subcode}" if subcode else err_type
+        parts.append(f"{loc} ({type_label})")
     suffix = " ..." if len(errors) > 5 else ""
     summary = (
         "LLM output failed RawGenerationOutputContract validation: "
@@ -318,6 +384,7 @@ def parse_llm_generation_output(
         raise OutputParseError(
             "schema_validation_failed",
             _summarize_validation_error(exc),
+            diagnostic_details=_collect_safe_structural_diagnostics(parsed, exc),
         ) from None
 
     return ParsedGenerationOutput(contract=contract, raw_bytes=raw_bytes)

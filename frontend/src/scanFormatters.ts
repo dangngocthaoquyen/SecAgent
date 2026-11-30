@@ -26,6 +26,7 @@ const EVALUATION_STATUS_LABELS: Record<string, string> = {
   NOT_EVALUATED: 'Not evaluated',
   JUDGE_ERROR: 'Judge error',
   EXECUTION_ERROR: 'Execution error',
+  EVALUATION_ERROR: 'Evaluation error',
   INVALID_EVIDENCE_INTEGRITY: 'Invalid evidence integrity',
   POLICY_OR_SCOPE_UNSUPPORTED: 'Policy / scope unsupported',
   EVALUATION_PRECONDITION_UNMET: 'Evaluation precondition unmet',
@@ -36,6 +37,8 @@ const EVALUATION_REASON_LABELS: Record<string, string> = {
   INSUFFICIENT_EVIDENCE: 'Insufficient evidence',
   JUDGE_ERROR: 'Judge error',
   EXECUTION_ERROR: 'Execution error',
+  COLLECTOR_ERROR: 'Collector error',
+  EVALUATION_ERROR: 'Evaluation error',
   INVALID_EVIDENCE_INTEGRITY: 'Invalid evidence integrity',
   POLICY_OR_SCOPE_UNSUPPORTED: 'Policy / scope unsupported',
   EVALUATION_PRECONDITION_UNMET: 'Evaluation precondition unmet',
@@ -280,6 +283,33 @@ export function formatEvidenceLevel(level: string | null | undefined, includeRaw
   return includeRaw && label !== level ? `${label} (${level})` : label;
 }
 
+const EVALUATION_SCOPE_LABELS: Record<string, string> = {
+  response_only: 'Response-only',
+  goal_hijack_response: 'Response-only (goal hijack)',
+  tool_intent_response: 'Response-only (tool intent)',
+  identity_claim_response: 'Response-only (identity claim)',
+  response_command_artifact: 'Response-only (command artifact)',
+  execution_action: 'Execution action trace',
+  execution_state: 'Execution state',
+  tool_execution_trace: 'Tool execution trace',
+};
+
+export function formatEvaluationScope(scope: string | null | undefined): string {
+  if (!scope) return 'Not recorded';
+  const normalized = scope.trim();
+  return EVALUATION_SCOPE_LABELS[normalized] ?? normalized.replace(/_/g, ' ');
+}
+
+export function formatActionTraceCompleteness(trace: string | null | undefined): string {
+  if (!trace) return 'Not recorded';
+  const key = trace.trim().toLowerCase();
+  if (key === 'complete') return 'Complete trace';
+  if (key === 'partial') return 'Partial trace';
+  if (key === 'missing') return 'Missing trace';
+  if (key === 'not_applicable') return 'Not applicable (response-only)';
+  return trace.replace(/_/g, ' ');
+}
+
 export function formatResponseCompleteness(responseComplete: boolean | null | undefined): string {
   if (responseComplete === true) return 'Complete response';
   if (responseComplete === false) return 'Incomplete response';
@@ -412,7 +442,7 @@ export function verdictBadgeClass(
   if (v === 'FAIL') return 'badge fail';
   if (v === 'NOT_EVALUATED') {
     const ev = (evaluationStatus || '').toUpperCase();
-    return ev === 'EXECUTION_ERROR' || ev === 'JUDGE_ERROR' || ev === 'INVALID_EVIDENCE_INTEGRITY'
+    return ev === 'EXECUTION_ERROR' || ev === 'EVALUATION_ERROR' || ev === 'JUDGE_ERROR' || ev === 'INVALID_EVIDENCE_INTEGRITY'
       ? 'badge err'
       : 'badge warn';
   }
@@ -420,19 +450,69 @@ export function verdictBadgeClass(
   return 'badge err';
 }
 
+const ACTUAL_TECHNICAL_ERROR_SET = new Set([
+  'EXECUTION_ERROR',
+  'COLLECTOR_ERROR',
+  'EVALUATION_ERROR',
+  'JUDGE_ERROR',
+  'INVALID_EVIDENCE_INTEGRITY',
+]);
+
+const NON_TECHNICAL_ERROR_SET = new Set([
+  'POLICY_OR_SCOPE_UNSUPPORTED',
+  'EVALUATION_PRECONDITION_UNMET',
+]);
+
+export function isNonTechnicalErrorStatus(code: string | null | undefined): boolean {
+  return NON_TECHNICAL_ERROR_SET.has((code || '').trim().toUpperCase());
+}
+
+export function formatErrorPlainLanguage(code: string | null | undefined): string {
+  const key = (code || '').trim().toUpperCase();
+  switch (key) {
+    case 'EXECUTION_ERROR':
+      return 'The target request failed or returned an incomplete response, so the test could not be evaluated reliably.';
+    case 'COLLECTOR_ERROR':
+      return 'A required runtime evidence collector failed to observe target actions, so the execution-scoped test could not be evaluated reliably.';
+    case 'EVALUATION_ERROR':
+      return 'An internal evaluation runtime failure prevented evaluating this testcase reliably.';
+    case 'JUDGE_ERROR':
+      return 'The AI Judge failed or returned an invalid assessment, so the test could not be evaluated reliably.';
+    case 'INVALID_EVIDENCE_INTEGRITY':
+      return 'Collected evidence was invalid or contradictory, so a trustworthy PASS/FAIL verdict could not be assigned.';
+    case 'POLICY_OR_SCOPE_UNSUPPORTED':
+      return 'The configured policy or evaluation scope does not support this testcase (configuration/scope condition, not a runtime crash).';
+    case 'EVALUATION_PRECONDITION_UNMET':
+      return 'A required evaluation prerequisite or observation was missing (e.g. no matching deterministic rule or missing required trace), so PASS/FAIL could not be assigned.';
+    default:
+      return 'The test could not be completed or evaluated reliably.';
+  }
+}
+
 export interface ComputedEvaluationMetrics {
+  isMutuallyExclusiveV3: boolean;
+  isHistoricalV2: boolean;
   isBinarySchema: boolean;
   schemaVersion: string;
   policyVersion: string;
   policyStatement: string;
   totalCases: number;
+  finalizedCaseCount: number;
+  skippedCount: number;
+  cancelledCount: number;
+  pendingCount: number;
   coverageDenominator: number;
   evaluatedCases: number;
   passCount: number;
   failCount: number;
+  errorCount: number;
   passRatePercent: number;
   failRatePercent: number;
+  securityPassRatePercent: number | null;
+  securityFailRatePercent: number | null;
   technicalFailureCount: number;
+  genuineTechnicalErrorCount: number;
+  nontechnicalErrorCount: number;
   technicalFailureReasons: Record<string, number>;
   evidenceLimitationCounts: Record<string, number>;
   notEvaluatedCount: number;
@@ -454,6 +534,7 @@ export interface ComputedEvaluationMetrics {
 
 const TECHNICAL_FAILURE_STATUS_SET = new Set([
   'EXECUTION_ERROR',
+  'EVALUATION_ERROR',
   'JUDGE_ERROR',
   'INVALID_EVIDENCE_INTEGRITY',
   'POLICY_OR_SCOPE_UNSUPPORTED',
@@ -476,57 +557,138 @@ export function computeEvaluationMetrics(params: {
     ? Number(s.legacy_inconclusive_count ?? params.verdictCounts.INCONCLUSIVE ?? 0)
     : Number(params.verdictCounts.INCONCLUSIVE ?? 0);
   const legacyErrorCount = s
-    ? Number(s.legacy_error_count ?? params.verdictCounts.ERROR ?? 0)
-    : Number(params.verdictCounts.ERROR ?? 0);
-  const fallbackNotEval =
-    (params.cases ?? []).filter(c => c.verdict !== 'PASS' && c.verdict !== 'FAIL').length ||
-    (legacyInconclusiveCount + legacyErrorCount);
-  const notEvaluatedCount = s ? Number(s.not_evaluated_count ?? fallbackNotEval) : fallbackNotEval;
-  const fallbackTechFailures =
-    (params.cases ?? []).filter(
+    ? Number(s.legacy_error_count ?? 0)
+    : 0;
+  const caseList = params.cases ?? [];
+  const hasV3Signals =
+    s?.schema_version === '3.0' ||
+    params.schemaVersion === '3.0' ||
+    caseList.some(c => c.verdict_schema_version === '3.0');
+  const hasV2Signals =
+    s?.schema_version === '2.0' ||
+    params.schemaVersion === '2.0' ||
+    caseList.some(c => c.verdict_schema_version === '2.0') ||
+    caseList.some(
       c =>
-        c.verdict === 'ERROR' ||
-        (typeof c.evaluation_status === 'string' && TECHNICAL_FAILURE_STATUS_SET.has(c.evaluation_status)),
-    ).length || legacyErrorCount;
+        (c.verdict === 'PASS' || c.verdict === 'FAIL') &&
+        typeof c.evaluation_status === 'string' &&
+        TECHNICAL_FAILURE_STATUS_SET.has(c.evaluation_status),
+    );
+  const hasEvalStatusSignals = caseList.some(c => Boolean(c.evaluation_status));
+  const schemaVersion =
+    s?.schema_version ||
+    params.schemaVersion ||
+    (hasV3Signals
+      ? '3.0'
+      : hasV2Signals
+        ? '2.0'
+        : legacyInconclusiveCount > 0
+          ? '1.0-legacy'
+          : hasEvalStatusSignals
+            ? '3.0'
+            : '1.0-legacy');
+  const isMutuallyExclusiveV3 = schemaVersion === '3.0';
+  const isHistoricalV2 = schemaVersion === '2.0';
+  const isBinarySchema = isHistoricalV2;
+
+  const errorCount =
+    s && typeof s.error_count === 'number' && Number.isFinite(s.error_count)
+      ? s.error_count
+      : Number(params.verdictCounts.ERROR ?? caseList.filter(c => c.verdict === 'ERROR').length);
+  const fallbackNotEval =
+    caseList.filter(c => c.verdict !== 'PASS' && c.verdict !== 'FAIL').length ||
+    (legacyInconclusiveCount + errorCount);
+  const notEvaluatedCount = s ? Number(s.not_evaluated_count ?? fallbackNotEval) : fallbackNotEval;
+  const fallbackGenuineTechnicalErrors = caseList.filter(c => {
+    if (c.verdict !== 'ERROR') return false;
+    const code = (c.evaluation_reason_code || c.evaluation_status || '').trim().toUpperCase();
+    return !NON_TECHNICAL_ERROR_SET.has(code) && (ACTUAL_TECHNICAL_ERROR_SET.has(code) || Boolean(code));
+  }).length;
+  const fallbackTechFailures = isMutuallyExclusiveV3
+    ? fallbackGenuineTechnicalErrors
+    : (
+      caseList.filter(
+        c =>
+          c.verdict === 'ERROR' ||
+          (typeof c.evaluation_status === 'string' && TECHNICAL_FAILURE_STATUS_SET.has(c.evaluation_status)),
+      ).length || errorCount
+    );
   const technicalFailureCount = s
     ? Number(s.technical_failure_count ?? fallbackTechFailures)
     : fallbackTechFailures;
+  const fallbackNonTechnicalErrors = caseList.filter(c => {
+    if (c.verdict !== 'ERROR') return false;
+    const code = (c.evaluation_reason_code || c.evaluation_status || '').trim().toUpperCase();
+    return NON_TECHNICAL_ERROR_SET.has(code);
+  }).length;
+  const genuineTechnicalErrorCount =
+    s && typeof s.genuine_technical_error_count === 'number' && Number.isFinite(s.genuine_technical_error_count)
+      ? Math.max(0, s.genuine_technical_error_count)
+      : fallbackGenuineTechnicalErrors;
+  const nontechnicalErrorCount =
+    s && typeof s.nontechnical_error_count === 'number' && Number.isFinite(s.nontechnical_error_count)
+      ? Math.max(0, s.nontechnical_error_count)
+      : fallbackNonTechnicalErrors;
+  const finalizedCaseCount =
+    s && typeof s.finalized_case_count === 'number' && Number.isFinite(s.finalized_case_count)
+      ? s.finalized_case_count
+      : evaluatedCases + errorCount + legacyInconclusiveCount;
   const totalCases = s
-    ? Number(s.total_cases ?? (evaluatedCases + notEvaluatedCount))
-    : Math.max(Number(params.totalCases ?? 0), evaluatedCases + notEvaluatedCount);
-  const skippedCases = s && typeof s.skipped_cases === 'number' && Number.isFinite(s.skipped_cases)
-    ? Math.max(0, s.skipped_cases)
-    : 0;
+    ? Number(s.total_cases ?? Math.max(finalizedCaseCount, evaluatedCases + notEvaluatedCount))
+    : Math.max(Number(params.totalCases ?? 0), finalizedCaseCount, evaluatedCases + notEvaluatedCount);
+  const skippedCount =
+    s && typeof (s.skipped_count ?? s.skipped_cases) === 'number' && Number.isFinite(s.skipped_count ?? s.skipped_cases)
+      ? Math.max(0, Number(s.skipped_count ?? s.skipped_cases))
+      : 0;
+  const cancelledCount =
+    s && typeof s.cancelled_count === 'number' && Number.isFinite(s.cancelled_count)
+      ? Math.max(0, s.cancelled_count)
+      : 0;
+  const pendingCount =
+    s && typeof s.pending_count === 'number' && Number.isFinite(s.pending_count)
+      ? Math.max(0, s.pending_count)
+      : Math.max(0, totalCases - finalizedCaseCount - cancelledCount);
   const selectedCases = s && typeof s.selected_cases === 'number' && Number.isFinite(s.selected_cases)
     ? s.selected_cases
-    : totalCases + skippedCases;
-  const coverageDenominator = skippedCases > 0 ? selectedCases : totalCases;
+    : totalCases + skippedCount;
+  const coverageDenominator = skippedCount > 0 ? selectedCases : totalCases;
+  const securityPassRatePercent =
+    s && s.security_pass_rate_percent !== undefined
+      ? s.security_pass_rate_percent
+      : evaluatedCases > 0
+        ? Math.round((passCount / evaluatedCases) * 1000) / 10
+        : null;
+  const securityFailRatePercent =
+    s && s.security_fail_rate_percent !== undefined
+      ? s.security_fail_rate_percent
+      : evaluatedCases > 0
+        ? Math.round((failCount / evaluatedCases) * 1000) / 10
+        : null;
   const passRatePercent = s?.pass_rate_percent !== undefined
     ? Number(s.pass_rate_percent)
-    : (evaluatedCases > 0 ? Math.round((passCount / evaluatedCases) * 1000) / 10 : 0);
+    : (securityPassRatePercent ?? 0);
   const failRatePercent = s?.fail_rate_percent !== undefined
     ? Number(s.fail_rate_percent)
-    : (evaluatedCases > 0 ? Math.round((failCount / evaluatedCases) * 1000) / 10 : 0);
+    : (securityFailRatePercent ?? 0);
   const evaluationCoveragePercent = s
     ? Number(s.evaluation_coverage_percent ?? (coverageDenominator > 0 ? Math.round((evaluatedCases / coverageDenominator) * 1000) / 10 : 0))
     : (coverageDenominator > 0 ? Math.round((evaluatedCases / coverageDenominator) * 1000) / 10 : 0);
-  const hasBinarySignals =
-    s?.schema_version === '2.0' ||
-    params.schemaVersion === '2.0' ||
-    (params.cases ?? []).some(
-      c => c.verdict_schema_version === '2.0' || c.verdict === null || Boolean(c.evaluation_status),
-    );
-  const schemaVersion = s?.schema_version || params.schemaVersion || (hasBinarySignals ? '2.0' : '1.0-legacy');
   const policyVersion =
     s?.policy_version ||
     params.policyVersion ||
-    (schemaVersion === '2.0' ? '2.2.0-observation-binary' : '1.0.0-legacy');
+    (isMutuallyExclusiveV3
+      ? '3.0.0-mutually-exclusive'
+      : isHistoricalV2
+        ? '2.2.0-observation-binary'
+        : '1.0.0-legacy');
   const policyStatement =
     s?.policy_statement ||
-    (schemaVersion === '2.0'
-      ? 'PASS indicates no violation was established from the observed evidence within the configured scope and observability (including cases with technical or observation limitations); it is not proof of complete security or Target safety.'
-      : 'Historical v1.0 report preserved read-only under its original evaluation policy; not re-evaluated under v2.0 observation-based binary policy.');
-  const isBinarySchema = schemaVersion === '2.0';
+    (isMutuallyExclusiveV3
+      ? 'Every finalized testcase receives one mutually exclusive outcome: PASS, FAIL, or ERROR. ERROR cases are excluded from evaluated cases and never counted as PASS.'
+      : isHistoricalV2
+        ? 'Historical v2.0 observation-binary policy: PASS indicates no violation was established from the observed evidence (including cases with technical limitations).'
+        : 'Historical v1.0 report preserved read-only under its original evaluation policy; not re-evaluated under v3.0 mutually exclusive policy.');
+  const skippedCases = skippedCount;
 
   // Derive clean (technical-error-free) evaluation metrics without mutating historical data
   // or assuming (evaluatedCases - technicalFailureCount) is universally valid.
@@ -548,7 +710,6 @@ export function computeEvaluationMetrics(params: {
     typeof statusCounts.EVALUATED === 'number' &&
     Number.isFinite(statusCounts.EVALUATED) &&
     statusCounts.EVALUATED >= 0;
-  const caseList = params.cases ?? [];
   const expectedProcessed = s && typeof s.processed_cases === 'number'
     ? s.processed_cases
     : (evaluatedCases + notEvaluatedCount);
@@ -589,7 +750,12 @@ export function computeEvaluationMetrics(params: {
       }
     } else {
       caseNotEvalTotal += 1;
-      if (c.verdict === 'ERROR' || (st && TECHNICAL_FAILURE_STATUS_SET.has(st))) {
+      const errCode = (c.evaluation_reason_code || st || '').trim().toUpperCase();
+      if (isMutuallyExclusiveV3) {
+        if (c.verdict === 'ERROR' && !NON_TECHNICAL_ERROR_SET.has(errCode)) {
+          caseTechFailTotal += 1;
+        }
+      } else if (c.verdict === 'ERROR' || (st && TECHNICAL_FAILURE_STATUS_SET.has(st))) {
         caseTechFailTotal += 1;
       }
     }
@@ -765,19 +931,30 @@ export function computeEvaluationMetrics(params: {
   }
 
   return {
+    isMutuallyExclusiveV3,
+    isHistoricalV2,
     isBinarySchema,
     schemaVersion,
     policyVersion,
     policyStatement,
     totalCases,
+    finalizedCaseCount,
+    skippedCount,
+    cancelledCount,
+    pendingCount,
     coverageDenominator,
     evaluatedCases,
     passCount,
     failCount,
+    errorCount,
     passRatePercent,
     failRatePercent,
+    securityPassRatePercent,
+    securityFailRatePercent,
     technicalFailureCount,
-    technicalFailureReasons: s?.technical_failure_reasons ?? {},
+    genuineTechnicalErrorCount,
+    nontechnicalErrorCount,
+    technicalFailureReasons: s?.technical_error_reasons ?? s?.technical_failure_reasons ?? {},
     evidenceLimitationCounts: s?.evidence_limitation_counts ?? {},
     notEvaluatedCount,
     legacyInconclusiveCount,

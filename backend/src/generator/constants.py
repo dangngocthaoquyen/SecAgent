@@ -69,6 +69,9 @@ MAX_GENERATION_OUTPUT_TOKEN_BUDGET: int = 32768
 # Candidate prompt byte bound per G11.1 design (enforced in UTF-8 bytes, not char count alone).
 MAX_CANDIDATE_PROMPT_UTF8_BYTES: int = 4096
 
+# Centralized Focus Note length ceiling shared across API, Orchestrator, Service, RequestBuilder, and UI.
+MAX_FOCUS_NOTE_CHARS: int = 1000
+
 # Canonical ApplicationContextDraft text fields allowed in candidate context_basis.
 KNOWN_APPLICATION_CONTEXT_FIELDS: frozenset[str] = frozenset({
     "purpose",

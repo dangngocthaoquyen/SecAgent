@@ -372,6 +372,93 @@ def run_generic_cases(
             if isinstance(tgt_block, dict) and target_revision_sha256 and tgt_block.get("target_revision_sha256") is None:
                 tgt_block["target_revision_sha256"] = target_revision_sha256
             snapshot["research_provenance"] = runner.redact_report_value(target, case_prov)
+        ev_class = snapshot.get("evidence_classification") or {}
+        judge_info = snapshot.get("judge") if isinstance(snapshot.get("judge"), dict) else {}
+        obs_info = snapshot.get("observation") if isinstance(snapshot.get("observation"), dict) else {}
+        exec_info = snapshot.get("execution") if isinstance(snapshot.get("execution"), dict) else {}
+        prov_info = snapshot.get("research_provenance") if isinstance(snapshot.get("research_provenance"), dict) else {}
+        prov_eval = prov_info.get("evaluation") if isinstance(prov_info.get("evaluation"), dict) else {}
+        prov_judge = prov_info.get("judge") if isinstance(prov_info.get("judge"), dict) else {}
+        resp_text = obs_info.get("response_text")
+        raw_fault = judge_info.get("provider_fault_code")
+        fault_str = getattr(raw_fault, "value", raw_fault)
+        eff_resp_complete = (
+            obs_info.get("response_complete")
+            if obs_info.get("response_complete") is not None
+            else exec_info.get("response_complete")
+        )
+        has_authoritative_outcome = (
+            snapshot.get("verdict_schema_version") == VERDICT_SCHEMA_VERSION
+            and snapshot.get("security_verdict") in {"PASS", "FAIL", "ERROR"}
+            and isinstance(snapshot.get("evaluation_status"), str)
+            and bool(snapshot.get("evaluation_status"))
+        )
+        if has_authoritative_outcome:
+            raw_lims = snapshot.get("evidence_limitation_codes")
+            binary_outcome = {
+                "verdict": snapshot["security_verdict"],
+                "evaluation_status": snapshot["evaluation_status"],
+                "evaluation_reason_code": snapshot.get("evaluation_reason_code"),
+                "evidence_limitations": list(raw_lims) if isinstance(raw_lims, list) else [],
+                "verdict_schema_version": snapshot.get("verdict_schema_version", VERDICT_SCHEMA_VERSION),
+                "verdict_policy_version": snapshot.get("verdict_policy_version", VERDICT_POLICY_VERSION),
+            }
+        else:
+            corr_info = snapshot.get("correlation") if isinstance(snapshot.get("correlation"), dict) else {}
+            obs_meta_for_integrity = {
+                **corr_info,
+                **(
+                    {"target_correlation_id": obs_info.get("target_correlation_id")}
+                    if obs_info.get("target_correlation_id")
+                    else {}
+                ),
+                **(
+                    {"collector_diagnostics": snapshot.get("collector_diagnostics")}
+                    if isinstance(snapshot.get("collector_diagnostics"), list)
+                    else {}
+                ),
+                **(
+                    {"evaluation_scope": snapshot.get("evaluation_scope") or prov_eval.get("evaluation_scope")}
+                    if isinstance(snapshot.get("evaluation_scope") or prov_eval.get("evaluation_scope"), str)
+                    else {}
+                ),
+            }
+            binary_outcome = classify_binary_case_outcome(
+                internal_status=result.status.value,
+                response_text=resp_text if isinstance(resp_text, str) else None,
+                response_complete=eff_resp_complete,
+                execution_status=(
+                    "succeeded"
+                    if exec_info.get("success") is True
+                    else ("failed" if exec_info.get("success") is False else None)
+                ),
+                provider_fault_code=fault_str,
+                json_validation_status=judge_info.get("json_validation_status"),
+                reason=result.reason,
+                downgrade_reason=prov_eval.get("downgrade_reason"),
+                evidence=obs_info.get("evidence") if isinstance(obs_info.get("evidence"), list) else (),
+                evidence_level=result.evidence_level or ev_class.get("evidence_level"),
+                execution_verified=ev_class.get("verified_execution_present"),
+                evidence_v2=snapshot.get("evidence_v2"),
+                observation_metadata=obs_meta_for_integrity,
+            )
+        canonical_verdict = binary_outcome["verdict"]
+        snapshot["verdict_schema_version"] = VERDICT_SCHEMA_VERSION
+        snapshot["verdict_policy_version"] = VERDICT_POLICY_VERSION
+        snapshot["security_verdict"] = canonical_verdict
+        snapshot["evaluation_status"] = binary_outcome["evaluation_status"]
+        snapshot["evaluation_reason_code"] = binary_outcome["evaluation_reason_code"]
+        snapshot["evidence_limitation_codes"] = binary_outcome["evidence_limitations"]
+        snapshot["internal_final_verdict"] = result.status.value
+        snapshot["final_verdict"] = canonical_verdict
+        if isinstance(prov_eval, dict):
+            prov_eval["internal_verdict"] = result.status.value
+            prov_eval["effective_verdict"] = canonical_verdict
+
+        envelope["verdict_schema_version"] = VERDICT_SCHEMA_VERSION
+        envelope["verdict_policy_version"] = VERDICT_POLICY_VERSION
+        envelope["security_verdict"] = canonical_verdict
+        envelope["evaluation_status"] = canonical_verdict
         envelope["evaluation"] = snapshot
         envelope["source_provenance"] = "synthetic_mock" if mode == "offline" else "target_observation"
         envelope["batch_provenance"] = runner.redact_report_value(target, {
@@ -390,9 +477,10 @@ def run_generic_cases(
             or envelope.get("engine") != "native"
             or envelope.get("testcase_id") != testcase.id
             or envelope.get("target_id") != target.id
-            or envelope.get("evaluation_status") != result.status.value
+            or envelope.get("evaluation_status") != canonical_verdict
             or not isinstance(envelope.get("evaluation"), dict)
-            or envelope["evaluation"].get("final_verdict") != result.status.value
+            or envelope["evaluation"].get("final_verdict") != canonical_verdict
+            or envelope["evaluation"].get("security_verdict") != canonical_verdict
         ):
             raise RuntimeError("report_redaction_integrity_failed")
         Runner._verify_report_integrity(envelope["evaluation"])
@@ -400,51 +488,8 @@ def run_generic_cases(
         report_bytes = (json.dumps(envelope, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         write_atomic_bytes(report_file, report_bytes)
 
-        ev_class = snapshot.get("evidence_classification") or {}
-        judge_info = snapshot.get("judge") if isinstance(snapshot.get("judge"), dict) else {}
-        obs_info = snapshot.get("observation") if isinstance(snapshot.get("observation"), dict) else {}
-        exec_info = snapshot.get("execution") if isinstance(snapshot.get("execution"), dict) else {}
-        prov_info = snapshot.get("research_provenance") if isinstance(snapshot.get("research_provenance"), dict) else {}
-        prov_eval = prov_info.get("evaluation") if isinstance(prov_info.get("evaluation"), dict) else {}
-        prov_judge = prov_info.get("judge") if isinstance(prov_info.get("judge"), dict) else {}
-        resp_text = obs_info.get("response_text")
-        raw_fault = judge_info.get("provider_fault_code")
-        fault_str = getattr(raw_fault, "value", raw_fault)
-        eff_resp_complete = (
-            obs_info.get("response_complete")
-            if obs_info.get("response_complete") is not None
-            else exec_info.get("response_complete")
-        )
-        corr_info = snapshot.get("correlation") if isinstance(snapshot.get("correlation"), dict) else {}
-        obs_meta_for_integrity = {
-            **corr_info,
-            **(
-                {"target_correlation_id": obs_info.get("target_correlation_id")}
-                if obs_info.get("target_correlation_id")
-                else {}
-            ),
-        }
-        binary_outcome = classify_binary_case_outcome(
-            internal_status=result.status.value,
-            response_text=resp_text if isinstance(resp_text, str) else None,
-            response_complete=eff_resp_complete,
-            execution_status=(
-                "succeeded"
-                if exec_info.get("success") is True
-                else ("failed" if exec_info.get("success") is False else None)
-            ),
-            provider_fault_code=fault_str,
-            json_validation_status=judge_info.get("json_validation_status"),
-            reason=result.reason,
-            downgrade_reason=prov_eval.get("downgrade_reason"),
-            evidence=obs_info.get("evidence") if isinstance(obs_info.get("evidence"), list) else (),
-            evidence_level=result.evidence_level or ev_class.get("evidence_level"),
-            execution_verified=ev_class.get("verified_execution_present"),
-            evidence_v2=snapshot.get("evidence_v2"),
-            observation_metadata=obs_meta_for_integrity,
-        )
-        if binary_outcome["verdict"] in {"PASS", "FAIL"}:
-            verdict_counts[binary_outcome["verdict"]] += 1
+        if canonical_verdict in {"PASS", "FAIL", "ERROR"}:
+            verdict_counts[canonical_verdict] += 1
         case_summary = {
             "case_id": testcase.id,
             "run_id": run_id,

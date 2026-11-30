@@ -164,7 +164,7 @@ def create_app(dataset: ReportDataset, *, history_index_path: Path | None = None
     @app.get("/api/reports/executions")
     def execution_list():
         args = request.args
-        if args.get("asi_category") not in {None, "ASI01", "ASI02", "ASI03", "ASI05", "unknown"} or args.get("verdict") not in {None, "PASS", "FAIL", "INCONCLUSIVE", "unknown"}:
+        if args.get("asi_category") not in {None, "ASI01", "ASI02", "ASI03", "ASI05", "unknown"} or args.get("verdict") not in {None, "PASS", "FAIL", "ERROR", "INCONCLUSIVE", "unknown"}:
             return fail("invalid_filter", "Invalid ASI category or security verdict.", 400)
         for key in ("target_id", "testcase_id"):
             if key in args and not re.fullmatch(r"[A-Za-z0-9_.:\[\]-]{1,256}", args[key]):

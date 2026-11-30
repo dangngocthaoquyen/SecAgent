@@ -31,6 +31,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 from threading import Event, RLock, Thread
 import time
 from typing import Any, Callable, Literal, Protocol, runtime_checkable
@@ -39,7 +40,8 @@ from uuid import uuid4
 from pydantic import Field, field_validator
 
 from core.cancellation import RunCancelledError
-from generator.constants import AsiCode, GENERATOR_SOURCE_TOOL
+from generator.constants import AsiCode, GENERATOR_SOURCE_TOOL, MAX_FOCUS_NOTE_CHARS
+from generator.fixtures import FIXTURE_ID_PATTERN, FixtureBindingError, resolve_target_lab_fixture
 from generator.models import StrictGeneratorModel, normalize_asi_code
 from generator.preview_store import (
     MAX_DATASET_NAME_CHARS,
@@ -90,6 +92,95 @@ WorkflowOverallStatus = Literal[
 ]
 EvaluationMode = Literal["rule_only", "hybrid"]
 ExecutionMode = Literal["live"]
+DiagnosticCategory = Literal[
+    "SCHEMA_VALIDATION_FAILED",
+    "CONTEXT_MISSING",
+    "POLICY_CONFLICT",
+    "UNSUPPORTED_TARGET_CAPABILITY",
+    "FIXTURE_BINDING_FAILED",
+    "PARTIAL_GENERATION",
+    "TARGET_EXECUTION_FAILED",
+    "JUDGE_FAILED",
+]
+
+
+def _classify_workflow_diagnostic_category(
+    *,
+    status: WorkflowOverallStatus,
+    error_stage: WorkflowStageName | None,
+    error_code: str | None,
+    evaluation_error_code: str | None,
+    partial_generation: bool,
+) -> DiagnosticCategory | None:
+    """Map canonical workflow status and error codes to an operator-facing diagnostic category."""
+    if status in {"running", "completed", "cancelled"} and not error_code and not evaluation_error_code:
+        if partial_generation and status == "completed":
+            return "PARTIAL_GENERATION"
+        return None
+    code = (error_code or "").strip().lower()
+    eval_code = (evaluation_error_code or "").strip().lower()
+    if eval_code or error_stage == "evaluating" or "judge" in code:
+        return "JUDGE_FAILED"
+    if any(
+        tok in code
+        for tok in (
+            "schema_validation_failed",
+            "invalid_json",
+            "invalid_output",
+            "empty_response",
+            "response_truncated",
+            "forbidden_output_key",
+            "prompt_injection_field",
+        )
+    ):
+        return "SCHEMA_VALIDATION_FAILED"
+    if any(
+        tok in code
+        for tok in (
+            "fixture_not_found",
+            "fixture_not_approved",
+            "fixture_url_unauthorized",
+            "fixture_binding_failed",
+            "missing_fixture_placeholder",
+            "unknown_fixture_placeholder",
+            "unauthorized_url_in_candidate",
+            "unsafe_fixture_boundary",
+            "unbound_template_placeholder",
+            "generic_unbound_template_placeholder",
+        )
+    ):
+        return "FIXTURE_BINDING_FAILED"
+    if any(tok in code for tok in ("policy_", "unreviewed_inline_rules", "invalid_evaluation_rule")):
+        return "POLICY_CONFLICT"
+    if any(
+        tok in code
+        for tok in (
+            "application_context",
+            "missing_application_context",
+            "context_stale",
+            "empty_generation_result",
+        )
+    ):
+        return "CONTEXT_MISSING"
+    if any(
+        tok in code
+        for tok in (
+            "unsupported",
+            "scope_not_supported",
+            "no_supported_scope",
+            "capability",
+            "unmapped_asi_category",
+            "generic_no_executable_cases",
+        )
+    ):
+        return "UNSUPPORTED_TARGET_CAPABILITY"
+    if code in {"partial_generation_not_executed", "partial_execution_not_authorized", "insufficient_candidates_after_deduplication"} or status == "partial_stopped":
+        return "PARTIAL_GENERATION"
+    if error_stage == "executing" or code.startswith("runner_") or code.startswith("generic_"):
+        return "TARGET_EXECUTION_FAILED"
+    if partial_generation:
+        return "PARTIAL_GENERATION"
+    return None
 
 _WORKFLOW_ID_RE = re.compile(r"^gnr-[a-f0-9]{32}$")
 _HEX32_RE = re.compile(r"^[a-f0-9]{32}$")
@@ -131,6 +222,8 @@ _PREFLIGHT_ERROR_CODES: frozenset[str] = frozenset({
     "partial_execution_not_authorized",
     "generic_target_execution_in_progress",
     "target_execution_in_progress",
+    "generic_unbound_template_placeholder",
+    "unbound_template_placeholder",
 })
 
 _EVALUATION_ERROR_CODES: frozenset[str] = frozenset({
@@ -196,6 +289,8 @@ _SAFE_PUBLIC_ERROR_MESSAGES: dict[str, str] = {
     "runner_worker_startup_failed": "Failed to start background scan worker; live target reservation was released safely.",
     "generic_target_execution_in_progress": "Another live security test is already active for this Target. Wait for it to finish or open the active progress view.",
     "target_execution_in_progress": "Another live security test is already active for this Target. Open the active workflow or run progress instead of starting a duplicate.",
+    "generic_unbound_template_placeholder": "One or more dataset prompts contain an unbound template placeholder (such as '{{fixture:...}}') and cannot execute live. Select an Approved Local Lab Fixture before generating, or regenerate self-contained prompts without placeholders.",
+    "unbound_template_placeholder": "Generated prompt contained an unbound template placeholder (such as '{{fixture:...}}') without a bound Approved Local Lab Fixture.",
     "dispatch_checkpoint_write_failed": "Runner failed to write execution checkpoint safely.",
     "persistence_integrity_failed": "Run report persistence integrity verification failed.",
 }
@@ -297,12 +392,14 @@ class GenerateAndRunRequest(StrictGeneratorModel):
     target_id: str = Field(min_length=1, max_length=128)
     counts_by_asi: dict[str, int]
     language: SupportedLanguage = "en"
-    focus_note: str | None = Field(default=None, max_length=1000)
+    focus_note: str | None = Field(default=None, max_length=MAX_FOCUS_NOTE_CHARS)
     requested_scopes: dict[str, str] = Field(default_factory=dict)
     policy_ids_by_asi: dict[str, str] = Field(default_factory=dict)
     deduplicate_across_asi: bool = Field(default=False, strict=True)
     max_calls_per_asi: int = Field(default=1, ge=1, le=2, strict=True)
     timeout_seconds: float | None = Field(default=None, gt=0.0, le=120.0, allow_inf_nan=False)
+    approved_fixture_id: str | None = Field(default=None, pattern=FIXTURE_ID_PATTERN)
+    allow_schema_repair: bool = Field(default=False, strict=True)
     evaluation_mode: EvaluationMode = "rule_only"
     execution_mode: ExecutionMode = "live"
     authorization_confirmed: bool = Field(strict=True)
@@ -342,6 +439,8 @@ class GenerateAndRunRequest(StrictGeneratorModel):
             deduplicate_across_asi=self.deduplicate_across_asi,
             max_calls_per_asi=self.max_calls_per_asi,
             timeout_seconds=self.timeout_seconds,
+            approved_fixture_id=self.approved_fixture_id,
+            allow_schema_repair=self.allow_schema_repair,
         )
 
 
@@ -477,10 +576,15 @@ class GenerateAndRunSnapshot(StrictGeneratorModel):
         "Resume continues an interrupted run from Generic Runner checkpoints without regenerating prompts."
     )
 
-    # Error reporting
+    # Error reporting & structured diagnostics
     error_stage: WorkflowStageName | None = None
     error_code: str | None = None
     error_message: str | None = None
+    approved_fixture_id: str | None = None
+    fixture_binding: dict[str, Any] | None = None
+    focus_note_warnings: tuple[str, ...] = ()
+    diagnostic_category: DiagnosticCategory | None = None
+    diagnostic_details: dict[str, Any] | None = None
 
     # Unified reproducibility provenance
     provenance: dict[str, Any] = Field(default_factory=dict)
@@ -511,6 +615,8 @@ def _request_fingerprint(req: GenerateAndRunRequest, service_req: GenerationServ
         },
         "deduplicate_across_asi": service_req.deduplicate_across_asi,
         "max_calls_per_asi": service_req.max_calls_per_asi,
+        "approved_fixture_id": service_req.approved_fixture_id,
+        "allow_schema_repair": service_req.allow_schema_repair,
         "evaluation_mode": req.evaluation_mode,
         "execution_mode": req.execution_mode,
         "allow_partial_execution": req.allow_partial_execution,
@@ -834,6 +940,10 @@ class _WorkflowEntry:
         self.error_stage: WorkflowStageName | None = None
         self.error_code: str | None = None
         self.error_message: str | None = None
+        self.fixture_binding: dict[str, Any] | None = None
+        self.focus_note_warnings: tuple[str, ...] = ()
+        self.diagnostic_category: DiagnosticCategory | None = None
+        self.diagnostic_details: dict[str, Any] | None = None
 
         # G13-R05: Per-workflow persistence lock + monotonic revision prevent out-of-order disk overwrites
         # without holding the global orchestrator lock during disk I/O or LLM/Target execution.
@@ -1088,6 +1198,19 @@ class _WorkflowEntry:
             "evaluation_summary": self.evaluation_summary,
             "rerun_count": len(self.rerun_history),
         }
+        if self.fixture_binding is not None:
+            provenance["fixture_binding"] = dict(self.fixture_binding)
+        if self.focus_note_warnings:
+            provenance["focus_note_warnings"] = list(self.focus_note_warnings)
+        effective_diag_cat = self.diagnostic_category or _classify_workflow_diagnostic_category(
+            status=self.status,
+            error_stage=self.error_stage,
+            error_code=self.error_code,
+            evaluation_error_code=self.evaluation_error_code,
+            partial_generation=self.partial_generation,
+        )
+        if effective_diag_cat is not None:
+            provenance["diagnostic_category"] = effective_diag_cat
         return GenerateAndRunSnapshot(
             workflow_id=self.workflow_id,
             submission_id=self.submission_id,
@@ -1166,6 +1289,11 @@ class _WorkflowEntry:
             error_stage=self.error_stage,
             error_code=self.error_code,
             error_message=self.error_message,
+            approved_fixture_id=self.req.approved_fixture_id,
+            fixture_binding=dict(self.fixture_binding) if isinstance(self.fixture_binding, dict) else None,
+            focus_note_warnings=self.focus_note_warnings,
+            diagnostic_category=effective_diag_cat,
+            diagnostic_details=dict(self.diagnostic_details) if isinstance(self.diagnostic_details, dict) else None,
             provenance=provenance,
         )
 
@@ -1184,6 +1312,8 @@ class _WorkflowEntry:
                 "policy_ids_by_asi": dict(self.req.policy_ids_by_asi),
                 "deduplicate_across_asi": bool(self.req.deduplicate_across_asi),
                 "max_calls_per_asi": int(self.req.max_calls_per_asi),
+                "approved_fixture_id": self.req.approved_fixture_id,
+                "allow_schema_repair": bool(self.req.allow_schema_repair),
                 "evaluation_mode": self.req.evaluation_mode,
                 "execution_mode": self.req.execution_mode,
                 "allow_partial_execution": bool(self.req.allow_partial_execution),
@@ -1233,6 +1363,8 @@ class _WorkflowEntry:
                 policy_ids_by_asi=dict(req_meta.get("policy_ids_by_asi") or {}),
                 deduplicate_across_asi=bool(req_meta.get("deduplicate_across_asi", False)),
                 max_calls_per_asi=int(req_meta.get("max_calls_per_asi", 1)),
+                approved_fixture_id=req_meta.get("approved_fixture_id"),
+                allow_schema_repair=bool(req_meta.get("allow_schema_repair", False)),
                 evaluation_mode=req_meta.get("evaluation_mode", snap.get("initial_evaluation_mode", "rule_only")),
                 execution_mode=req_meta.get("execution_mode", "live"),
                 authorization_confirmed=True,
@@ -1345,6 +1477,16 @@ class _WorkflowEntry:
             entry.error_stage = snap.get("error_stage")
             entry.error_code = snap.get("error_code")
             entry.error_message = snap.get("error_message")
+            entry.fixture_binding = (
+                dict(snap["fixture_binding"]) if isinstance(snap.get("fixture_binding"), dict) else None
+            )
+            entry.focus_note_warnings = tuple(
+                str(w) for w in (snap.get("focus_note_warnings") or []) if isinstance(w, str)
+            )
+            entry.diagnostic_category = snap.get("diagnostic_category")
+            entry.diagnostic_details = (
+                dict(snap["diagnostic_details"]) if isinstance(snap.get("diagnostic_details"), dict) else None
+            )
             raw_rev = doc.get("persist_revision")
             if isinstance(raw_rev, int) and not isinstance(raw_rev, bool) and raw_rev >= 0:
                 entry.persist_revision = raw_rev
@@ -2053,6 +2195,23 @@ class GenerateAndRunOrchestrator:
                 stage="preflight",
             )
 
+        if req.approved_fixture_id is not None:
+            target_row = None
+            if self._catalog is not None and hasattr(self._catalog, "public_targets"):
+                for item in self._catalog.public_targets():
+                    if isinstance(item, dict) and item.get("id") == req.target_id:
+                        target_row = item
+                        break
+            try:
+                resolve_target_lab_fixture(target_row=target_row, fixture_id=req.approved_fixture_id)
+            except FixtureBindingError as exc:
+                raise OrchestrationError(
+                    exc.code,
+                    exc.message,
+                    status_code=400,
+                    stage="generating",
+                ) from None
+
         snapshot = build_context_snapshot(
             target_id=req.target_id,
             catalog=self._catalog,
@@ -2098,6 +2257,26 @@ class GenerateAndRunOrchestrator:
                     stage="preflight",
                 )
 
+        storage_warning: str | None = None
+        if self._workflows_root is not None:
+            try:
+                free_bytes = int(shutil.disk_usage(self._workflows_root).free)
+                if free_bytes < 10 * 1024 * 1024:
+                    raise OrchestrationError(
+                        "storage_space_critically_low",
+                        "Durable workflow storage drive has less than 10 MiB free space; free space or restart SecAgent with --data-dir on a drive with sufficient space.",
+                        status_code=507,
+                        stage="preflight",
+                    )
+                if free_bytes < 250 * 1024 * 1024:
+                    free_mb = free_bytes / (1024 * 1024)
+                    storage_warning = (
+                        f"Low disk space on SecAgent data drive ({free_mb:.1f} MiB free; recommended >= 250 MiB). "
+                        "Consider migrating runtime data with --data-dir before large scans."
+                    )
+            except OSError:
+                pass
+
         now_iso = self._now_iso()
         workflow_id = f"gnr-{uuid4().hex}"
 
@@ -2134,6 +2313,8 @@ class GenerateAndRunOrchestrator:
             entry.context_snapshot_sha256 = snapshot.snapshot_sha256
             entry.provider_id = provider_status.provider_id
             entry.model = provider_status.model
+            if storage_warning is not None:
+                entry.diagnostic_details = {"storage_warning": storage_warning}
 
             blocked_asis = [
                 code
@@ -2412,8 +2593,16 @@ class GenerateAndRunOrchestrator:
             entry.partial_generation = not gen_result.meets_requested_counts
             entry.rejection_reason_counts = dict(gen_result.rejection_reason_counts)
             entry.generation_token_usage = gen_result.total_token_usage
+            entry.fixture_binding = dict(gen_result.fixture_binding) if gen_result.fixture_binding else None
+            entry.focus_note_warnings = tuple(gen_result.focus_note_warnings)
+            collected_context_gaps: dict[str, list[str]] = {}
+            collected_chunk_diags: dict[str, Any] = {}
             for code in gen_result.asi_order:
                 asi_res = gen_result.asi_results[code]
+                if asi_res.context_gaps:
+                    collected_context_gaps[code] = list(asi_res.context_gaps)
+                if asi_res.diagnostic_details:
+                    collected_chunk_diags[code] = asi_res.diagnostic_details
                 entry.asi_generation_summaries[code] = {
                     "asi_code": code,
                     "status": asi_res.status,
@@ -2423,6 +2612,11 @@ class GenerateAndRunOrchestrator:
                     "accepted_count": asi_res.accepted_count,
                     "rejected_count": asi_res.rejected_count,
                     "duplicate_rejected_count": asi_res.duplicate_rejected_count,
+                    "rejection_reason_counts": dict(asi_res.rejection_reason_counts),
+                    "context_gaps": list(asi_res.context_gaps),
+                    "fixture_binding": asi_res.fixture_binding,
+                    "focus_note_warnings": list(asi_res.focus_note_warnings),
+                    "diagnostic_details": asi_res.diagnostic_details,
                     "error_code": asi_res.error_code,
                     "error_message": asi_res.error_message,
                     "skill_id": asi_res.skill_id,
@@ -2443,6 +2637,21 @@ class GenerateAndRunOrchestrator:
                         "policy_id": asi_res.reviewed_policy_id,
                         "revision_sha256": asi_res.reviewed_policy_revision_sha256,
                     }
+            diag_payload: dict[str, Any] = {}
+            if collected_context_gaps:
+                diag_payload["context_gaps_by_asi"] = collected_context_gaps
+            if collected_chunk_diags:
+                diag_payload["generation_diagnostics_by_asi"] = collected_chunk_diags
+            if gen_result.rejection_reason_counts:
+                diag_payload["rejection_reason_counts"] = dict(gen_result.rejection_reason_counts)
+            if gen_result.focus_note_warnings:
+                diag_payload["focus_note_warnings"] = list(gen_result.focus_note_warnings)
+            if gen_result.fixture_binding:
+                diag_payload["fixture_binding"] = dict(gen_result.fixture_binding)
+            if isinstance(entry.diagnostic_details, dict) and entry.diagnostic_details.get("storage_warning"):
+                diag_payload["storage_warning"] = entry.diagnostic_details["storage_warning"]
+            if diag_payload:
+                entry.diagnostic_details = diag_payload
 
         non_blocked = [
             gen_result.asi_results[c] for c in gen_result.asi_order if gen_result.asi_results[c].status != "blocked"

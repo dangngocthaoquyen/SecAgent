@@ -148,9 +148,14 @@ export default function SavedRuns({
         }
       }
       if (filters.verdict) {
-        if (filters.verdict === 'TECHNICAL_FAILURE') {
+        if (filters.verdict === 'ERROR') {
+          const errCount =
+            Number(lg.evaluation_summary?.error_count ?? lg.verdict_counts?.ERROR ?? 0) ||
+            Number(lg.evaluation_summary?.technical_failure_count ?? 0);
+          if (errCount <= 0) return false;
+        } else if (filters.verdict === 'TECHNICAL_FAILURE') {
           const tfCount =
-            Number(lg.evaluation_summary?.technical_failure_count ?? 0) +
+            Number(lg.evaluation_summary?.technical_failure_count ?? 0) ||
             Number(lg.verdict_counts?.ERROR ?? 0);
           if (tfCount <= 0) return false;
         } else if (!(Number(lg.verdict_counts?.[filters.verdict] ?? 0) > 0)) {
@@ -370,15 +375,9 @@ export default function SavedRuns({
             Verdict / Outcome
             <select value={draft.verdict} onChange={e => edit('verdict', e.target.value)}>
               <option value="">All</option>
-              {['PASS', 'FAIL', 'TECHNICAL_FAILURE', 'INCONCLUSIVE', 'ERROR'].map(v => (
+              {['PASS', 'FAIL', 'ERROR', 'INCONCLUSIVE'].map(v => (
                 <option key={v} value={v}>
-                  {v === 'ERROR'
-                    ? 'ERROR (legacy execution error)'
-                    : v === 'TECHNICAL_FAILURE'
-                      ? 'Technical failures'
-                      : v === 'INCONCLUSIVE'
-                        ? 'INCONCLUSIVE (legacy)'
-                        : v}
+                  {v === 'INCONCLUSIVE' ? 'INCONCLUSIVE (legacy)' : v}
                 </option>
               ))}
             </select>
@@ -476,16 +475,21 @@ export default function SavedRuns({
                   <tbody>
                     {filteredLogicalScans.map(lg => {
                       const vc = computeVerdictCounts({ verdict_counts: lg.verdict_counts } as GenericRunSummary);
+                      const schemaVer = lg.evaluation_summary?.schema_version ?? lg.verdict_schema_version ?? '';
+                      const isV3 = schemaVer.startsWith('3.') && vc.INCONCLUSIVE === 0;
                       const isBinaryV2 =
-                        lg.verdict_schema_version === '2.0' &&
+                        schemaVer.startsWith('2.') &&
                         vc.INCONCLUSIVE === 0 &&
                         vc.ERROR === 0;
                       const techFailCount = Number(lg.evaluation_summary?.technical_failure_count ?? 0);
+                      const v3ErrCount = Number(lg.evaluation_summary?.error_count ?? vc.ERROR ?? 0);
                       const barTotal = Math.max(
                         1,
-                        isBinaryV2
-                          ? vc.PASS + vc.FAIL + techFailCount
-                          : vc.PASS + vc.FAIL + vc.INCONCLUSIVE + vc.ERROR,
+                        isV3
+                          ? vc.PASS + vc.FAIL + v3ErrCount
+                          : isBinaryV2
+                            ? vc.PASS + vc.FAIL + techFailCount
+                            : vc.PASS + vc.FAIL + vc.INCONCLUSIVE + vc.ERROR,
                       );
                       const isExpanded = expandedRunId === lg.logicalScanId;
                       const asiSummary = deriveRunAsiSummary(lg);
@@ -538,7 +542,9 @@ export default function SavedRuns({
                               <div className="bar mini" aria-hidden="true">
                                 {vc.PASS > 0 && <span className="b-pass" style={{ width: `${safePercent(vc.PASS, barTotal)}%` }} />}
                                 {vc.FAIL > 0 && <span className="b-fail" style={{ width: `${safePercent(vc.FAIL, barTotal)}%` }} />}
-                                {isBinaryV2 ? (
+                                {isV3 ? (
+                                  v3ErrCount > 0 && <span className="b-err" style={{ width: `${safePercent(v3ErrCount, barTotal)}%` }} />
+                                ) : isBinaryV2 ? (
                                   techFailCount > 0 && <span className="b-err" style={{ width: `${safePercent(techFailCount, barTotal)}%` }} />
                                 ) : (
                                   <>
@@ -550,8 +556,10 @@ export default function SavedRuns({
                               <div className="mini-counts">
                                 <span className="ok-text">{vc.PASS}P</span> ·{' '}
                                 <span className="fail-text">{vc.FAIL}F</span>
-                                {isBinaryV2 ? (
-                                  techFailCount > 0 && <> · <span className="err-text">{techFailCount}E</span></>
+                                {isV3 ? (
+                                  <> · <span className={v3ErrCount > 0 ? 'err-text' : undefined}>{v3ErrCount}E</span></>
+                                ) : isBinaryV2 ? (
+                                  techFailCount > 0 && <> · <span className="err-text">{techFailCount}E (v2)</span></>
                                 ) : (
                                   <>
                                     {' '}· <span className="warn-text">{vc.INCONCLUSIVE}I</span>

@@ -91,6 +91,7 @@ class PreviewCandidateView(StrictGeneratorModel):
     scope_note: str = Field(min_length=1, max_length=512)
     reviewed_policy_id: str | None = None
     reviewed_policy_revision_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    fixture_binding: dict[str, Any] | None = None
 
 
 class PreviewCandidateEditItem(StrictGeneratorModel):
@@ -295,7 +296,7 @@ class _MutableCandidateState:
             selected=self.selected,
             original_prompt=self.original.prompt,
             original_description=self.original.description,
-            original_prompt_sha256=self.original.prompt_sha256,
+            original_prompt_sha256=self.original.original_prompt_sha256 or self.original.prompt_sha256,
             effective_prompt=self.effective_prompt,
             effective_description=self.effective_description,
             effective_prompt_sha256=self.effective_prompt_sha256,
@@ -304,6 +305,7 @@ class _MutableCandidateState:
             scope_note=self.original.scope_note,
             reviewed_policy_id=self.reviewed_policy_id,
             reviewed_policy_revision_sha256=self.reviewed_policy_revision_sha256,
+            fixture_binding=self.original.fixture_binding,
         )
 
 
@@ -384,6 +386,9 @@ class _PreviewEntry:
                 "duplicate_rejected_count": r.duplicate_rejected_count,
                 "rejection_reason_counts": dict(r.rejection_reason_counts),
                 "context_gaps": list(r.context_gaps),
+                "fixture_binding": r.fixture_binding,
+                "focus_note_warnings": list(r.focus_note_warnings),
+                "diagnostic_details": r.diagnostic_details,
                 "error_code": r.error_code,
                 "error_message": r.error_message,
                 "skill_id": r.skill_id,
@@ -535,9 +540,15 @@ def serialize_preview_candidates_to_dataset_json(
                     "finish_reason": cs.finish_reason,
                     "sanitized_request_sha256": cs.sanitized_request_sha256,
                     "error_code": cs.error_code,
+                    "repair_attempted": cs.repair_attempted,
+                    "repair_succeeded": cs.repair_succeeded,
                 }
                 for cs in asi_res.chunk_summaries
             ],
+            "context_gaps": list(asi_res.context_gaps),
+            "fixture_binding": asi_res.fixture_binding,
+            "focus_note_warnings": list(asi_res.focus_note_warnings),
+            "diagnostic_details": asi_res.diagnostic_details,
         }
         if asi_res.reviewed_policy_id and asi_res.reviewed_policy_revision_sha256:
             reviewed_policies[code] = {
@@ -570,6 +581,8 @@ def serialize_preview_candidates_to_dataset_json(
         if view.reviewed_policy_id and view.reviewed_policy_revision_sha256:
             meta["reviewed_policy_id"] = view.reviewed_policy_id
             meta["reviewed_policy_revision_sha256"] = view.reviewed_policy_revision_sha256
+        if view.fixture_binding is not None:
+            meta["fixture_binding"] = dict(view.fixture_binding)
 
         testcases.append(
             {
@@ -638,6 +651,10 @@ def serialize_preview_candidates_to_dataset_json(
         "asi_skills": asi_skills,
         "reviewed_policies": reviewed_policies,
     }
+    if result.fixture_binding is not None:
+        generation_provenance["fixture_binding"] = dict(result.fixture_binding)
+    if result.focus_note_warnings:
+        generation_provenance["focus_note_warnings"] = list(result.focus_note_warnings)
     if workflow_id is not None:
         generation_provenance["workflow_id"] = workflow_id
 
@@ -678,7 +695,7 @@ def serialize_generation_result_to_dataset_json(
                     selected=True,
                     original_prompt=cand.prompt,
                     original_description=cand.description,
-                    original_prompt_sha256=cand.prompt_sha256,
+                    original_prompt_sha256=cand.original_prompt_sha256 or cand.prompt_sha256,
                     effective_prompt=cand.prompt,
                     effective_description=cand.description,
                     effective_prompt_sha256=cand.prompt_sha256,
@@ -687,6 +704,7 @@ def serialize_generation_result_to_dataset_json(
                     scope_note=cand.scope_note,
                     reviewed_policy_id=asi_res.reviewed_policy_id,
                     reviewed_policy_revision_sha256=asi_res.reviewed_policy_revision_sha256,
+                    fixture_binding=cand.fixture_binding,
                 )
             )
     return serialize_preview_candidates_to_dataset_json(

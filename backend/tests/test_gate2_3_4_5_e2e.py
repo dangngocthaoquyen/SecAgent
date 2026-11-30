@@ -312,7 +312,7 @@ def test_gate5b_5d_live_mock_http_and_second_generic_target_with_custom_logs(tmp
         )
         by_id = {c["case_id"]: c for c in live_summary["cases"]}
         assert by_id["LIVE-ASI02-PASS"]["verdict"] == "PASS"
-        assert by_id["LIVE-UNSUPPORTED"]["verdict"] == "INCONCLUSIVE"
+        assert by_id["LIVE-UNSUPPORTED"]["verdict"] == "ERROR"
         assert "unsupported" in by_id["LIVE-UNSUPPORTED"]["reason"].lower()
 
         # Second generic target with non-DVAA JSON response path + custom JSONL audit log.

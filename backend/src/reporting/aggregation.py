@@ -177,6 +177,8 @@ def _counts(records):
     definitions = {(r.identity.testcase_id, r.historical_integrity.testcase_file_byte_sha256) for r in records
                    if r.identity.testcase_id and r.historical_integrity.testcase_file_byte_sha256}
     missing_definitions = sum(not (r.identity.testcase_id and r.historical_integrity.testcase_file_byte_sha256) for r in records)
+    has_error_verdict = any(r.security.verdict == "ERROR" for r in records)
+    verdict_keys = ("PASS", "FAIL", "ERROR", "INCONCLUSIVE", "unknown") if has_error_verdict else ("PASS", "FAIL", "INCONCLUSIVE", "unknown")
     return Counts(recorded_execution_reports=len(records), distinct_testcase_ids=len(ids),
         distinct_testcase_definitions=None if missing_definitions else len(definitions),
         known_definition_identities=len(definitions), records_without_definition_identity=missing_definitions,
@@ -185,7 +187,7 @@ def _counts(records):
         planned=_scope(records, "planned"), successful_execution_reports=sum(r.execution.status == "succeeded" for r in records),
         execution_errors=sum(r.execution.status == "failed" for r in records),
         execution_statuses=_counter((r.execution.status for r in records), ("succeeded", "failed", "skipped", "not_started", "unknown")),
-        security_verdicts=_counter((r.security.verdict or "unknown" for r in records), ("PASS", "FAIL", "INCONCLUSIVE", "unknown")),
+        security_verdicts=_counter((r.security.verdict or "unknown" for r in records), verdict_keys),
         records_with_technical_errors=sum(bool(r.technical_errors) for r in records),
         technical_errors_by_stage=_counter((e.stage for r in records for e in r.technical_errors), ("execution", "evaluation", "judge", "report", "unknown")),
         response_completeness=_counter((r.observation.response_completeness.state for r in records), ("complete", "partial", "unknown")),
@@ -294,7 +296,7 @@ def aggregate_reports(records):
     p = _counter((r.state for r in production), COMPARISON_STATES)
     a = _counter((r.state for r in archived), COMPARISON_STATES)
     security = counts.security_verdicts
-    n_sec = security["PASS"] + security["FAIL"] + security["INCONCLUSIVE"]
+    n_sec = security["PASS"] + security["FAIL"] + security.get("ERROR", 0) + security["INCONCLUSIVE"]
     id_counts = Counter(r.execution_id for r in executions if r.execution_id is not None)
     canonical = json.dumps([r.model_dump(mode="json") for r in rows], sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return AggregationSummary(snapshot_sha256=hashlib.sha256(canonical.encode("utf-8")).hexdigest(),

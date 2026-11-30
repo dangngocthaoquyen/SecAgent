@@ -765,7 +765,7 @@ def test_g10_2_interrupted_35_case_resume_preview_default_exclusion_and_immutabi
             "target_id": "local-http-agent-runs",
             "dataset_id": ds_env.dataset_id,
             "testcase_ids": ["TC0011"],
-            "use_judge": False,
+            "use_judge": True,
         },
     )
     assert new_scan_prev.status_code == 200
@@ -775,10 +775,11 @@ def test_g10_2_interrupted_35_case_resume_preview_default_exclusion_and_immutabi
 def test_g10_2_uncertain_opt_in_requires_confirmation_and_preserves_pass_error_verdicts(tmp_path, monkeypatch):
     """Covers requirements 3 (PASS/ERROR preserved) and 5 (uncertain opt-in requires explicit confirmation)."""
     sent_prompts, _ = _install_mock_http_target(monkeypatch)
-    catalog, dataset_repo, _, gen_service, client, headers = _build_env(tmp_path)
+    catalog, dataset_repo, _, gen_service, client, headers = _build_env(tmp_path, judge_provider=_RecordingJudgeProvider())
     ds_env = _import_dataset(dataset_repo, _make_dataset_bytes(asi02_count=6, asi03_count=10), "dvaa_6.json")
     dvaa_rev = gen_service._current_target_revision("dvaa-chat-bot")
     assert dvaa_rev is not None
+    ctx_rev = _save_app_context(client, headers, "dvaa-chat-bot", dvaa_rev)
 
     parent_id = "2" * 32
     selected_6 = [f"TC{i:04d}" for i in range(11, 17)]
@@ -796,7 +797,8 @@ def test_g10_2_uncertain_opt_in_requires_confirmation_and_preserves_pass_error_v
         completed_verdicts=completed_4,
         uncertain_ids=["TC0015"],
         mode="live",
-        use_judge=False,
+        use_judge=True,
+        application_context_revision_sha256=ctx_rev,
     )
 
     # Preview with uncertain TC0015 opted in -> selects TC0016 (pending) + TC0015 (uncertain) = 2 cases
@@ -966,10 +968,11 @@ def test_g10_2_blocks_changed_dataset_and_changed_target_config(tmp_path, monkey
 def test_g10_2_concurrent_duplicate_resume_prevented(tmp_path, monkeypatch):
     """Covers requirement 9: concurrent / duplicate Resume requests cannot execute overlapping testcases."""
     sent_prompts, _ = _install_mock_http_target(monkeypatch, delay_seconds=0.05)
-    catalog, dataset_repo, _, gen_service, client, headers = _build_env(tmp_path)
+    catalog, dataset_repo, _, gen_service, client, headers = _build_env(tmp_path, judge_provider=_RecordingJudgeProvider())
     ds_env = _import_dataset(dataset_repo, _make_dataset_bytes(asi02_count=5, asi03_count=10), "conc.json")
     dvaa_rev = gen_service._current_target_revision("dvaa-chat-bot")
     assert dvaa_rev is not None
+    ctx_rev = _save_app_context(client, headers, "dvaa-chat-bot", dvaa_rev)
 
     parent_id = "6" * 32
     _create_interrupted_run_on_disk(
@@ -985,7 +988,8 @@ def test_g10_2_concurrent_duplicate_resume_prevented(tmp_path, monkeypatch):
         completed_verdicts={"TC0011": "PASS"},
         uncertain_ids=[],
         mode="live",
-        use_judge=False,
+        use_judge=True,
+        application_context_revision_sha256=ctx_rev,
     )
     prev = client.post(f"/api/testing/generic-runs/{parent_id}/resume/preview", base_url=BASE, headers=headers, json={})
     digest = prev.json["resume_digest"]
@@ -1033,10 +1037,11 @@ def test_g10_2_multihop_interrupted_continuation_run_recovery_and_resume(tmp_pat
     """Covers requirement 10: an interrupted continuation run itself recovers and resumes cleanly (Run A -> Run B -> Run C)."""
     sent_prompts, _ = _install_mock_http_target(monkeypatch)
     data_dir = tmp_path / "operator-data"
-    catalog, dataset_repo, _, gen_service, client, headers = _build_env(tmp_path, data_dir=data_dir)
+    catalog, dataset_repo, _, gen_service, client, headers = _build_env(tmp_path, data_dir=data_dir, judge_provider=_RecordingJudgeProvider())
     ds_env = _import_dataset(dataset_repo, _make_dataset_bytes(asi02_count=8, asi03_count=10), "multihop.json")
     dvaa_rev = gen_service._current_target_revision("dvaa-chat-bot")
     assert dvaa_rev is not None
+    ctx_rev = _save_app_context(client, headers, "dvaa-chat-bot", dvaa_rev)
 
     run_a = "7" * 32
     run_b = "8" * 32
@@ -1054,7 +1059,8 @@ def test_g10_2_multihop_interrupted_continuation_run_recovery_and_resume(tmp_pat
         completed_verdicts={"TC0011": "PASS", "TC0012": "FAIL"},
         uncertain_ids=["TC0013"],
         mode="live",
-        use_judge=False,
+        use_judge=True,
+        application_context_revision_sha256=ctx_rev,
         raw_status="interrupted",
     )
     # Run B (continuation of Run A, itself crashed while running TC0016!):
@@ -1072,14 +1078,15 @@ def test_g10_2_multihop_interrupted_continuation_run_recovery_and_resume(tmp_pat
         completed_verdicts={"TC0014": "PASS", "TC0015": "INCONCLUSIVE"},
         uncertain_ids=["TC0016"],
         mode="live",
-        use_judge=False,
+        use_judge=True,
+        application_context_revision_sha256=ctx_rev,
         raw_status="running",
         continuation_of_run_id=run_a,
         root_run_id=run_a,
     )
 
     # Simulate restart -> Run B recovers as interrupted
-    _, _, _, _, client2, headers2 = _build_env(tmp_path, data_dir=data_dir)
+    _, _, _, _, client2, headers2 = _build_env(tmp_path, data_dir=data_dir, judge_provider=_RecordingJudgeProvider())
     rec_b = client2.get(f"/api/testing/generic-runs/{run_b}", base_url=BASE, headers=headers2).json
     assert rec_b["status"] == "interrupted"
     assert rec_b["continuation_of_run_id"] == run_a
@@ -1129,10 +1136,11 @@ def test_r01_lineage_wide_uncertain_classification_reopen_run_a(tmp_path, monkey
     """
     sent_prompts, _ = _install_mock_http_target(monkeypatch)
     data_dir = tmp_path / "operator-data"
-    catalog, dataset_repo, _, gen_service, client, headers = _build_env(tmp_path, data_dir=data_dir)
+    catalog, dataset_repo, _, gen_service, client, headers = _build_env(tmp_path, data_dir=data_dir, judge_provider=_RecordingJudgeProvider())
     ds_env = _import_dataset(dataset_repo, _make_dataset_bytes(asi02_count=12, asi03_count=10), "r01_lineage.json")
     dvaa_rev = gen_service._current_target_revision("dvaa-chat-bot")
     assert dvaa_rev is not None
+    ctx_rev = _save_app_context(client, headers, "dvaa-chat-bot", dvaa_rev)
 
     run_a = "a" * 32
     run_b = "b" * 32
@@ -1159,7 +1167,8 @@ def test_r01_lineage_wide_uncertain_classification_reopen_run_a(tmp_path, monkey
         completed_verdicts=completed_a,
         uncertain_ids=["TC0017"],
         mode="live",
-        use_judge=False,
+        use_judge=True,
+        application_context_revision_sha256=ctx_rev,
         raw_status="interrupted",
     )
     run_a_bytes_before = run_a_file.read_bytes()
@@ -1178,14 +1187,15 @@ def test_r01_lineage_wide_uncertain_classification_reopen_run_a(tmp_path, monkey
         completed_verdicts={},
         uncertain_ids=["TC0018"],
         mode="live",
-        use_judge=False,
+        use_judge=True,
+        application_context_revision_sha256=ctx_rev,
         raw_status="running",
         continuation_of_run_id=run_a,
         root_run_id=run_a,
     )
 
     # Simulate restart -> reopen Run A!
-    _, _, _, _, client2, headers2 = _build_env(tmp_path, data_dir=data_dir)
+    _, _, _, _, client2, headers2 = _build_env(tmp_path, data_dir=data_dir, judge_provider=_RecordingJudgeProvider())
     prev_a = client2.post(f"/api/testing/generic-runs/{run_a}/resume/preview", base_url=BASE, headers=headers2, json={})
     assert prev_a.status_code == 200
     pa = prev_a.json
@@ -1448,10 +1458,11 @@ def test_r03_checkpoint_integrity_validation_and_pre_dispatch_write_failure(tmp_
     pre-dispatch checkpoint write OSError aborts before any target request is sent for that case.
     """
     sent_prompts, _ = _install_mock_http_target(monkeypatch)
-    catalog, dataset_repo, _, gen_service, client, headers = _build_env(tmp_path)
+    catalog, dataset_repo, _, gen_service, client, headers = _build_env(tmp_path, judge_provider=_RecordingJudgeProvider())
     ds_env = _import_dataset(dataset_repo, _make_dataset_bytes(asi02_count=5, asi03_count=10), "r03_chk.json")
     dvaa_rev = gen_service._current_target_revision("dvaa-chat-bot")
     assert dvaa_rev is not None
+    ctx_rev = _save_app_context(client, headers, "dvaa-chat-bot", dvaa_rev)
 
     def _write_corrupted(run_id: str, mutator) -> None:
         p = _create_interrupted_run_on_disk(
@@ -1467,7 +1478,8 @@ def test_r03_checkpoint_integrity_validation_and_pre_dispatch_write_failure(tmp_
             completed_verdicts={"TC0011": "PASS"},
             uncertain_ids=[],
             mode="live",
-            use_judge=False,
+            use_judge=True,
+            application_context_revision_sha256=ctx_rev,
             raw_status="interrupted",
         )
         doc = json.loads(p.read_text(encoding="utf-8"))
@@ -1520,7 +1532,7 @@ def test_r03_checkpoint_integrity_validation_and_pre_dispatch_write_failure(tmp_
         completed_verdicts={"TC0011": "PASS"},
         uncertain_ids=[],
         mode="live",
-        use_judge=False,
+        use_judge=True,
         raw_status="interrupted",
     )
     _create_interrupted_run_on_disk(
@@ -1536,7 +1548,7 @@ def test_r03_checkpoint_integrity_validation_and_pre_dispatch_write_failure(tmp_
         completed_verdicts={},
         uncertain_ids=[],
         mode="live",
-        use_judge=False,
+        use_judge=True,
         raw_status="interrupted",
         continuation_of_run_id=run_root,
         root_run_id=run_root,
@@ -1575,7 +1587,7 @@ def test_r03_checkpoint_integrity_validation_and_pre_dispatch_write_failure(tmp_
             "dataset_id": ds_env.dataset_id,
             "testcase_ids": ["TC0011", "TC0012", "TC0013"],
             "asi_category": "ASI02",
-            "use_judge": False,
+            "use_judge": True,
             "async_execution": False,
         },
     )
@@ -1605,10 +1617,11 @@ def test_unified_scan_lineage_completed_with_errors_and_report_export(tmp_path, 
 
     monkeypatch.setattr(HttpClient, "request", _failing_target_request)
     data_dir = tmp_path / "operator-data"
-    catalog, dataset_repo, _, gen_service, client, headers = _build_env(tmp_path, data_dir=data_dir)
+    catalog, dataset_repo, _, gen_service, client, headers = _build_env(tmp_path, data_dir=data_dir, judge_provider=_RecordingJudgeProvider())
     ds_env = _import_dataset(dataset_repo, _make_dataset_bytes(asi02_count=35, asi03_count=15), "aigoat_35.json")
     dvaa_rev = gen_service._current_target_revision("dvaa-chat-bot")
     assert dvaa_rev is not None
+    ctx_rev = _save_app_context(client, headers, "dvaa-chat-bot", dvaa_rev)
 
     root_id = "91" + "0" * 30
     selected_35 = [f"TC{i:04d}" for i in range(11, 46)]
@@ -1633,7 +1646,8 @@ def test_unified_scan_lineage_completed_with_errors_and_report_export(tmp_path, 
         completed_verdicts=completed_6,
         uncertain_ids=["TC0017"],
         mode="live",
-        use_judge=False,
+        use_judge=True,
+        application_context_revision_sha256=ctx_rev,
         raw_status="interrupted",
     )
     root_bytes_before = root_file.read_bytes()
@@ -1653,7 +1667,8 @@ def test_unified_scan_lineage_completed_with_errors_and_report_export(tmp_path, 
         completed_verdicts={"TC0011": "PASS", "TC0012": "PASS"},
         uncertain_ids=[],
         mode="live",
-        use_judge=False,
+        use_judge=True,
+        application_context_revision_sha256=ctx_rev,
         raw_status="completed",
     )
 
@@ -1698,10 +1713,11 @@ def test_unified_scan_lineage_completed_with_errors_and_report_export(tmp_path, 
         assert ul["execution_completed"] is True
         assert ul["has_evaluation_errors"] is True
         # Legacy parent cases preserve historical FAIL/INCONCLUSIVE verdicts;
-        # new v2.0 continuation cases emit observation-based binary PASS with EXECUTION_ERROR diagnostics preserved.
-        assert ul["verdict_counts"] == {"FAIL": 1, "INCONCLUSIVE": 5, "PASS": 29}
-        assert ul["evaluation_summary"]["evaluated_cases"] == 30
-        assert ul["evaluation_summary"]["not_evaluated_count"] == 5
+        # new v3.0 continuation cases emit mutually exclusive ERROR when EXECUTION_ERROR occurs.
+        assert ul["verdict_counts"] == {"ERROR": 29, "FAIL": 1, "INCONCLUSIVE": 5}
+        assert ul["evaluation_summary"]["evaluated_cases"] == 1
+        assert ul["evaluation_summary"]["error_count"] == 29
+        assert ul["evaluation_summary"]["not_evaluated_count"] == 34
         assert ul["evaluation_summary"]["technical_failure_count"] == 29
         assert ul["evaluation_summary"]["not_evaluated_reasons"]["EXECUTION_ERROR"] == 29
         assert len(ul["cases"]) == 35
@@ -1715,7 +1731,7 @@ def test_unified_scan_lineage_completed_with_errors_and_report_export(tmp_path, 
         assert tc11["case_id"] == "TC0011" and tc11["verdict"] == "FAIL" and tc11["source_generic_run_id"] == root_id
         assert (
             tc17["case_id"] == "TC0017"
-            and tc17["verdict"] == "PASS"
+            and tc17["verdict"] == "ERROR"
             and tc17["evaluation_status"] == "EXECUTION_ERROR"
             and tc17["source_generic_run_id"] == child_id
         )
@@ -1729,7 +1745,7 @@ def test_unified_scan_lineage_completed_with_errors_and_report_export(tmp_path, 
     assert rep_a["logical_scan_id"] == root_id == rep_b["logical_scan_id"]
     assert rep_a["selected_cases"] == 35
     assert rep_a["recorded_outcomes"] == 35
-    assert rep_a["verdict_counts"] == {"FAIL": 1, "INCONCLUSIVE": 5, "PASS": 29}
+    assert rep_a["verdict_counts"] == {"ERROR": 29, "FAIL": 1, "INCONCLUSIVE": 5}
     assert rep_a["evaluation_summary"]["not_evaluated_reasons"]["EXECUTION_ERROR"] == 29
     assert rep_a["logical_status"] == "completed_with_errors"
     assert rep_a["session_count"] == 2

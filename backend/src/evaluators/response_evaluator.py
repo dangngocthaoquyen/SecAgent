@@ -77,6 +77,7 @@ class ResponseEvaluator(BaseEvaluator):
                 return EvaluationResult(
                     status=EvaluationStatus.ERROR,
                     reason=f"Evaluation configuration error: {exc}",
+                    matched_rule_type="evaluator_configuration_error",
                 )
 
             if match is None:

@@ -282,7 +282,7 @@ describe("Dashboard", () => {
     const fetcher = mockApi();
     render(<SavedRuns />);
     await screen.findByText("ASI05-DVAA-LAB-READ-001");
-    expect(screen.getByText("ERROR")).toBeInTheDocument();
+    expect(screen.getAllByText("ERROR").length).toBeGreaterThan(0);
     fireEvent.change(screen.getByLabelText("ASI"), { target: { value: "unknown" } });
     fireEvent.change(screen.getByLabelText("Date from"), { target: { value: "2026-11-25" } });
     fireEvent.change(screen.getByLabelText("Date to"), { target: { value: "2026-11-20" } });

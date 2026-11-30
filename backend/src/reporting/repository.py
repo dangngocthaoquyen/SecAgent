@@ -238,10 +238,12 @@ def list_saved_runs(dataset: ReportDataset) -> tuple[list[dict], int]:
             "testcase_id": record.identity.testcase_id,
             "target_id": record.identity.target_id,
             "asi_category": record.identity.asi_category,
-            "verdict": record.security.verdict,
+            "verdict": record.security.verdict or record.security.historical_status,
             "started_at": record.execution.started_at or record.source_reported_at,
             "report_sha256": record.source.file_byte_sha256,
-            "evidence_provenance": record.source.reported_provenance})
+            "evidence_provenance": record.source.reported_provenance,
+            **({"verdict_schema_version": record.verdict_schema_version} if record.verdict_schema_version else {}),
+            **({"case_evaluation_status": record.case_evaluation_status} if record.case_evaluation_status else {})})
     rows.sort(key=lambda row: (row["started_at"] or "", row["run_id"]), reverse=True)
     return rows, invalid
 

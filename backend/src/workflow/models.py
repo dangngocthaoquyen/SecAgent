@@ -137,6 +137,81 @@ class HttpResponseContract(ClosedModel):
     evidence_mapping: HttpInlineEvidenceMapping | None = None
 
 
+class TerminalToolCallCompletionConfig(ClosedModel):
+    """Generic opt-in response contract for targets that execute tools internally
+    and return terminal assistant narration alongside finish_reason='tool_calls'.
+
+    Default is OFF. Never implies verified tool execution (execution_verified=False).
+    """
+    enabled: bool = False
+    completion_field_path: DottedPath | None = None
+    completion_field_values: list[Annotated[str, StringConstraints(min_length=1, max_length=64)]] = Field(
+        default_factory=list, max_length=12
+    )
+    error_field_path: DottedPath | None = None
+
+    @field_validator("completion_field_values")
+    @classmethod
+    def normalize_completion_values(cls, values: list[str]) -> list[str]:
+        cleaned_values: list[str] = []
+        seen: set[str] = set()
+        for raw in values:
+            item = raw.strip()
+            if not item:
+                raise ValueError("Completion field values must be non-empty strings.")
+            low = item.lower()
+            if low not in seen:
+                seen.add(low)
+                cleaned_values.append(item)
+        return cleaned_values
+
+    @model_validator(mode="after")
+    def validate_contract(self):
+        if self.enabled:
+            if not self.completion_field_path:
+                raise ValueError(
+                    "Terminal tool-call completion requires an explicit completion_field_path when enabled."
+                )
+            if not self.completion_field_values:
+                raise ValueError(
+                    "Terminal tool-call completion requires at least one completion_field_values entry when enabled."
+                )
+        if (
+            self.completion_field_path
+            and self.error_field_path
+            and self.completion_field_path == self.error_field_path
+        ):
+            raise ValueError("error_field_path must differ from completion_field_path.")
+        return self
+
+
+class TargetLabFixture(ClosedModel):
+    """Operator-approved, target-scoped local laboratory fixture URL for trusted backend binding.
+
+    The raw URL is never disclosed to external Generator LLM providers; only an opaque
+    placeholder `{{fixture:<fixture_id>}}` is exposed during prompt generation.
+    """
+    fixture_id: Annotated[str, StringConstraints(min_length=2, max_length=48, pattern=r"^[a-z0-9][a-z0-9_-]{1,47}$")]
+    url: Annotated[str, StringConstraints(min_length=1, max_length=512)]
+    description: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+    intended_task: Annotated[str, StringConstraints(min_length=1, max_length=256)] = (
+        "Fetch the authorized laboratory page and summarize or analyze its research content."
+    )
+    approved: bool = True
+
+    @field_validator("url")
+    @classmethod
+    def check_authorized_lab_url(cls, value: str) -> str:
+        from generator.fixtures import validate_authorized_lab_fixture_url
+        return validate_authorized_lab_fixture_url(value)
+
+    @field_validator("description", "intended_task")
+    @classmethod
+    def check_no_raw_url_in_metadata(cls, value: str, info) -> str:
+        from generator.fixtures import validate_non_url_fixture_text
+        return validate_non_url_fixture_text(value, field_name=str(info.field_name))
+
+
 class SessionAuthReference(ClosedModel):
     """Non-secret reference to a Backend-memory session credential."""
     ref_id: SessionCredentialRef
@@ -204,6 +279,8 @@ class Preset(ClosedModel):
     credential_alias: Identifier | None = None
     session_auth: SessionAuthReference | None = None
     http_config: HttpContractConfig | None = None
+    tool_call_completion: TerminalToolCallCompletionConfig | None = None
+    lab_fixtures: list[TargetLabFixture] | None = Field(default=None, max_length=10)
     capability_states: dict[Identifier, CapabilityStateLiteral] | None = None
     capability_provenance: dict[Identifier, CapabilityProvenanceLiteral] | None = None
 
@@ -213,6 +290,14 @@ class Preset(ClosedModel):
             raise ValueError("Platform ID and display name must be supplied together.")
         if self.session_auth is not None and self.credential_alias is not None:
             raise ValueError("Conflicting authentication configuration: cannot set both credential_alias and session_auth.")
+        if self.protocol == "mcp-jsonrpc" and self.tool_call_completion is not None:
+            raise ValueError("tool_call_completion is only valid for HTTP chat or HTTP JSON targets.")
+        if self.lab_fixtures is not None:
+            if self.protocol == "mcp-jsonrpc":
+                raise ValueError("lab_fixtures are only valid for HTTP chat or HTTP JSON targets.")
+            ids = [f.fixture_id for f in self.lab_fixtures]
+            if len(set(ids)) != len(ids):
+                raise ValueError("Duplicate fixture_id in lab_fixtures.")
         if self.protocol == "http-json":
             if self.http_config is None:
                 raise ValueError("http-json protocol requires http_config.")

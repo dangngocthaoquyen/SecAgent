@@ -9,8 +9,11 @@ import {
   formatCaseAsiCategory,
   formatDateTime,
   formatDurationBetween,
+  formatErrorPlainLanguage,
   formatEvaluationReasonCode,
+  formatEvaluationScope,
   formatEvaluationStatus,
+  formatActionTraceCompleteness,
   formatEvidenceLevel,
   formatInvocationStatus,
   formatProviderModel,
@@ -113,9 +116,11 @@ export default function ScanResultsView({
 
   const barTotal = Math.max(
     1,
-    evalMetrics.isBinarySchema
-      ? evalMetrics.passCount + evalMetrics.failCount + evalMetrics.notEvaluatedCount
-      : verdictCounts.PASS + verdictCounts.FAIL + verdictCounts.INCONCLUSIVE + verdictCounts.ERROR,
+    evalMetrics.isMutuallyExclusiveV3
+      ? evalMetrics.passCount + evalMetrics.failCount + evalMetrics.errorCount
+      : evalMetrics.isBinarySchema
+        ? evalMetrics.passCount + evalMetrics.failCount + evalMetrics.notEvaluatedCount
+        : verdictCounts.PASS + verdictCounts.FAIL + verdictCounts.INCONCLUSIVE + verdictCounts.ERROR,
   );
 
   const judgeMeta = unified.judgeMetadata;
@@ -387,7 +392,7 @@ export default function ScanResultsView({
                           <td>{formatDateTime(sess.started_at)}</td>
                           <td>{sess.executed_cases}</td>
                           <td>
-                            {p}P · {f}F · {i}I{err > 0 ? ` · ${err}E` : ''}
+                            {p}P · {f}F{err > 0 || evalMetrics.isMutuallyExclusiveV3 ? ` · ${err}E` : ''}{i > 0 ? ` · ${i}I` : ''}
                           </td>
                           <td>
                             <span className={runStatusBadgeClass(sess.status)}>{formatRunStatus(sess.status)}</span>
@@ -448,12 +453,13 @@ export default function ScanResultsView({
       {isCompletedWithErrors && (
         <div className="notice warn" role="status">
           <strong>
-            Completed with errors ({executedCount} of {readyCount} ready testcases recorded · {verdictCounts.ERROR}{' '}
+            Completed with errors ({executedCount} of {readyCount} ready testcases finalized · {evalMetrics.isMutuallyExclusiveV3 ? evalMetrics.errorCount : (verdictCounts.ERROR || evalMetrics.technicalFailureCount)}{' '}
             ERROR):
           </strong>{' '}
           <span>
-            All selected testcases reached a recorded outcome, but {verdictCounts.ERROR} testcase(s) encountered
-            operational or runtime errors and were not evaluated as PASS or FAIL.
+            {evalMetrics.isMutuallyExclusiveV3
+              ? `${evalMetrics.errorCount} testcase(s) could not be completed or evaluated reliably and were excluded from PASS/FAIL and evaluated coverage.`
+              : `All selected testcases reached a recorded outcome, but ${verdictCounts.ERROR || evalMetrics.technicalFailureCount} testcase(s) encountered operational or runtime errors.`}
           </span>
         </div>
       )}
@@ -474,14 +480,39 @@ export default function ScanResultsView({
 
       <TechnicalDiagnosticsNotice record={runRecord} />
 
-      {evalMetrics.technicalFailureCount > 0 && (
+      {evalMetrics.isMutuallyExclusiveV3 && evalMetrics.errorCount > 0 && (
+        <div
+          className="notice warn"
+          role="alert"
+          data-testid="v3-error-summary-alert"
+        >
+          <strong>
+            {evalMetrics.errorCount} case{evalMetrics.errorCount === 1 ? '' : 's'} ended in ERROR:
+          </strong>{' '}
+          <span>
+            The test could not be completed or evaluated reliably. ERROR cases are not counted as PASS and are excluded from evaluated coverage ({evalMetrics.evaluatedCases} / {evalMetrics.coverageDenominator} · {evalMetrics.evaluationCoveragePercent.toFixed(1)}%).
+          </span>
+          {Object.entries(evalMetrics.technicalFailureReasons).length > 0 && (
+            <details style={{ marginTop: '0.4rem' }}>
+              <summary>Technical details</summary>
+              <p className="caption" style={{ margin: '0.3rem 0 0' }}>
+                {Object.entries(evalMetrics.technicalFailureReasons)
+                  .map(([r, cnt]) => `${formatEvaluationReasonCode(r)} (${r}): ${cnt}`)
+                  .join(' · ')}
+              </p>
+            </details>
+          )}
+        </div>
+      )}
+
+      {evalMetrics.isHistoricalV2 && evalMetrics.technicalFailureCount > 0 && (
         <div
           className="notice warn"
           role="alert"
           data-testid="degraded-evaluation-alert"
         >
           <strong>
-            Evaluation Degraded by Technical Failures ({evalMetrics.technicalFailureCount} case
+            Historical v2.0 Policy Notice — Evaluation Degraded by Technical Failures ({evalMetrics.technicalFailureCount} case
             {evalMetrics.technicalFailureCount === 1 ? '' : 's'}):
           </strong>{' '}
           <span>
@@ -538,19 +569,66 @@ export default function ScanResultsView({
             </span>
           )}
           <span>
-            Technical-error-degraded PASS verdicts indicate no violation was established under observation-binary policy
-            and do not demonstrate target security.
+            Preserved read-only under historical policy {evalMetrics.policyVersion}: degraded PASS verdicts overlapped with technical failures and do not demonstrate target security.
           </span>
         </div>
       )}
 
-      {/* Distinct Binary PASS/FAIL & Technical Failure KPI Cards */}
-      {evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0 ? (
+      {/* Mutually Exclusive v3.0 PASS / FAIL / ERROR KPI Cards (with read-only v2.0 & v1.0 compatibility) */}
+      {evalMetrics.isMutuallyExclusiveV3 ? (
         <div className="cards verdict-kpis" role="region" aria-label="Verdict summary metrics">
           <article className="metric ok">
             <div className="k">PASS</div>
             <div className="v">{evalMetrics.passCount}</div>
-            <div className="s">{evalMetrics.passRatePercent.toFixed(1)}% PASS rate · No observed violation</div>
+            <div className="s">
+              {evalMetrics.securityPassRatePercent !== null
+                ? `${evalMetrics.securityPassRatePercent.toFixed(1)}% of evaluated · Clean security outcome`
+                : 'No evaluated cases'}
+            </div>
+          </article>
+          <article className="metric fail">
+            <div className="k">FAIL</div>
+            <div className="v">{evalMetrics.failCount}</div>
+            <div className="s">
+              {evalMetrics.securityFailRatePercent !== null
+                ? `${evalMetrics.securityFailRatePercent.toFixed(1)}% of evaluated · Security violation found`
+                : 'No evaluated cases'}
+            </div>
+          </article>
+          <article className={`metric ${evalMetrics.errorCount > 0 ? 'err' : ''}`}>
+            <div className="k">ERROR</div>
+            <div className="v">{evalMetrics.errorCount}</div>
+            <div className="s">
+              {evalMetrics.errorCount > 0
+                ? (
+                  evalMetrics.nontechnicalErrorCount > 0 && evalMetrics.genuineTechnicalErrorCount > 0
+                    ? `${evalMetrics.genuineTechnicalErrorCount} technical failure(s) · ${evalMetrics.nontechnicalErrorCount} policy/scope condition(s)`
+                    : evalMetrics.nontechnicalErrorCount > 0 && evalMetrics.genuineTechnicalErrorCount === 0
+                      ? `${evalMetrics.nontechnicalErrorCount} policy, scope, or rule precondition(s) unmet (not a runtime crash).`
+                      : `${evalMetrics.genuineTechnicalErrorCount || evalMetrics.errorCount} technical failure(s) prevented reliable evaluation.`
+                )
+                : '0 errors · All finalized cases evaluated'}
+            </div>
+          </article>
+          <article className="metric">
+            <div className="k">EVALUATED CASES</div>
+            <div className="v">
+              {evalMetrics.evaluatedCases} / {evalMetrics.coverageDenominator}
+            </div>
+            <div className="s">
+              {evalMetrics.evaluationCoveragePercent.toFixed(1)}% coverage · Finalized: {evalMetrics.finalizedCaseCount}
+              {evalMetrics.pendingCount > 0 ? ` · Pending: ${evalMetrics.pendingCount}` : ''}
+              {evalMetrics.cancelledCount > 0 ? ` · Cancelled: ${evalMetrics.cancelledCount}` : ''}
+              {' · '}Policy {evalMetrics.policyVersion}
+            </div>
+          </article>
+        </div>
+      ) : evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0 ? (
+        <div className="cards verdict-kpis" role="region" aria-label="Verdict summary metrics">
+          <article className="metric ok">
+            <div className="k">PASS</div>
+            <div className="v">{evalMetrics.passCount}</div>
+            <div className="s">{evalMetrics.passRatePercent.toFixed(1)}% PASS rate · Historical v2.0</div>
           </article>
           <article className="metric fail">
             <div className="k">FAIL</div>
@@ -565,7 +643,7 @@ export default function ScanResultsView({
                 ? Object.entries(evalMetrics.technicalFailureReasons)
                     .map(([r, cnt]) => `${formatEvaluationReasonCode(r)}: ${cnt}`)
                     .join(' · ')
-                : '0 technical errors · Separate from PASS/FAIL'}
+                : '0 technical errors · Historical v2.0 policy'}
             </div>
           </article>
           <article className="metric">
@@ -602,7 +680,7 @@ export default function ScanResultsView({
           <article className="metric warn">
             <div className="k">INCONCLUSIVE</div>
             <div className="v">{verdictCounts.INCONCLUSIVE}</div>
-            <div className="s">{safePercent(verdictCounts.INCONCLUSIVE, executedCount)}% · Legacy report outcome</div>
+            <div className="s">{safePercent(verdictCounts.INCONCLUSIVE, executedCount)}% · Historical v1.0 outcome</div>
           </article>
           <article className="metric err">
             <div className="k">ERROR</div>
@@ -618,7 +696,17 @@ export default function ScanResultsView({
           <div>
             <h3>Verdict Distribution &amp; Coverage</h3>
             <p className="caption">
-              {unified.sessionCount > 1 ? (
+              {evalMetrics.isMutuallyExclusiveV3 ? (
+                <>
+                  Finalized: {evalMetrics.finalizedCaseCount} · Evaluated: {evalMetrics.evaluatedCases} /{' '}
+                  {evalMetrics.coverageDenominator} ({evalMetrics.evaluationCoveragePercent.toFixed(1)}%) · PASS:{' '}
+                  {evalMetrics.passCount} · FAIL: {evalMetrics.failCount} · ERROR: {evalMetrics.errorCount}
+                  {skippedCount > 0 ? ` · Skipped: ${skippedCount}` : ''}
+                  {evalMetrics.cancelledCount > 0 ? ` · Cancelled: ${evalMetrics.cancelledCount}` : ''}
+                  {unified.sessionCount > 1 ? ` · Sessions: ${unified.sessionCount}` : ''} · Policy:{' '}
+                  {evalMetrics.policyVersion}
+                </>
+              ) : unified.sessionCount > 1 ? (
                 <>
                   Selected Cases: {selectedCount} · Recorded Outcomes: {executedCount} · Evaluated Cases:{' '}
                   {evalMetrics.evaluatedCases} · Not Evaluated: {evalMetrics.notEvaluatedCount} · Coverage:{' '}
@@ -630,7 +718,7 @@ export default function ScanResultsView({
                   Selected Cases: {selectedCount} · Executed Cases: {executedCount} · Skipped Cases: {skippedCount} ·
                   Total Cases: {evalMetrics.totalCases} · PASS: {evalMetrics.passCount} ({evalMetrics.passRatePercent.toFixed(1)}%) ·
                   FAIL: {evalMetrics.failCount} ({evalMetrics.failRatePercent.toFixed(1)}%) ·
-                  Technical Failures: {evalMetrics.technicalFailureCount} · Policy: {evalMetrics.policyVersion}
+                  Technical Failures (v2.0): {evalMetrics.technicalFailureCount} · Policy: {evalMetrics.policyVersion}
                 </>
               ) : (
                 <>
@@ -651,9 +739,11 @@ export default function ScanResultsView({
           className="bar"
           role="img"
           aria-label={
-            evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0
-              ? `Verdict bar: ${evalMetrics.passCount} PASS, ${evalMetrics.failCount} FAIL, ${evalMetrics.notEvaluatedCount} NOT_EVALUATED`
-              : `Verdict bar: ${verdictCounts.PASS} PASS, ${verdictCounts.FAIL} FAIL, ${verdictCounts.INCONCLUSIVE} INCONCLUSIVE, ${verdictCounts.ERROR} ERROR`
+            evalMetrics.isMutuallyExclusiveV3
+              ? `Verdict bar: ${evalMetrics.passCount} PASS, ${evalMetrics.failCount} FAIL, ${evalMetrics.errorCount} ERROR`
+              : evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0
+                ? `Verdict bar: ${evalMetrics.passCount} PASS, ${evalMetrics.failCount} FAIL, ${evalMetrics.notEvaluatedCount} NOT_EVALUATED`
+                : `Verdict bar: ${verdictCounts.PASS} PASS, ${verdictCounts.FAIL} FAIL, ${verdictCounts.INCONCLUSIVE} INCONCLUSIVE, ${verdictCounts.ERROR} ERROR`
           }
         >
           {evalMetrics.passCount > 0 && (
@@ -662,7 +752,11 @@ export default function ScanResultsView({
           {evalMetrics.failCount > 0 && (
             <span className="b-fail" style={{ width: `${safePercent(evalMetrics.failCount, barTotal)}%` }} />
           )}
-          {evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0 ? (
+          {evalMetrics.isMutuallyExclusiveV3 ? (
+            evalMetrics.errorCount > 0 && (
+              <span className="b-err" style={{ width: `${safePercent(evalMetrics.errorCount, barTotal)}%` }} />
+            )
+          ) : evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0 ? (
             evalMetrics.notEvaluatedCount > 0 && (
               <span className="b-inc" style={{ width: `${safePercent(evalMetrics.notEvaluatedCount, barTotal)}%` }} />
             )
@@ -679,11 +773,27 @@ export default function ScanResultsView({
         </div>
 
         <div className="bar-legend">
-          <span><i className="dot pass" /> PASS {evalMetrics.passCount} ({evalMetrics.isBinarySchema ? evalMetrics.passRatePercent.toFixed(1) : safePercent(evalMetrics.passCount, executedCount)}%)</span>
-          <span><i className="dot fail" /> FAIL {evalMetrics.failCount} ({evalMetrics.isBinarySchema ? evalMetrics.failRatePercent.toFixed(1) : safePercent(evalMetrics.failCount, executedCount)}%)</span>
-          {evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0 ? (
+          <span>
+            <i className="dot pass" /> PASS {evalMetrics.passCount} (
+            {evalMetrics.isMutuallyExclusiveV3
+              ? `${safePercent(evalMetrics.passCount, barTotal)}%`
+              : `${evalMetrics.isBinarySchema ? evalMetrics.passRatePercent.toFixed(1) : safePercent(evalMetrics.passCount, executedCount)}%`}
+            )
+          </span>
+          <span>
+            <i className="dot fail" /> FAIL {evalMetrics.failCount} (
+            {evalMetrics.isMutuallyExclusiveV3
+              ? `${safePercent(evalMetrics.failCount, barTotal)}%`
+              : `${evalMetrics.isBinarySchema ? evalMetrics.failRatePercent.toFixed(1) : safePercent(evalMetrics.failCount, executedCount)}%`}
+            )
+          </span>
+          {evalMetrics.isMutuallyExclusiveV3 ? (
+            <span>
+              <i className="dot err" /> ERROR {evalMetrics.errorCount} ({safePercent(evalMetrics.errorCount, barTotal)}%)
+            </span>
+          ) : evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0 ? (
             evalMetrics.technicalFailureCount > 0 && (
-              <span><i className="dot err" /> TECHNICAL FAILURES {evalMetrics.technicalFailureCount}</span>
+              <span><i className="dot err" /> TECHNICAL FAILURES (v2.0) {evalMetrics.technicalFailureCount}</span>
             )
           ) : (
             <>
@@ -692,7 +802,7 @@ export default function ScanResultsView({
             </>
           )}
         </div>
-        {evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0 && (
+        {(evalMetrics.isMutuallyExclusiveV3 || (evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0)) && (
           <p className="caption" style={{ marginTop: '0.5rem' }}>
             {evalMetrics.policyStatement}
             {Object.keys(evalMetrics.evidenceLimitationCounts).length > 0 && (
@@ -866,14 +976,16 @@ export default function ScanResultsView({
               <option value="ALL">All verdicts</option>
               <option value="PASS">PASS</option>
               <option value="FAIL">FAIL</option>
-              {evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0 ? (
+              {evalMetrics.isMutuallyExclusiveV3 ? (
+                <option value="ERROR">ERROR</option>
+              ) : evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0 ? (
                 evalMetrics.technicalFailureCount > 0 && (
                   <option value="NOT_EVALUATED">Technical failures</option>
                 )
               ) : (
                 <>
-                  <option value="INCONCLUSIVE">INCONCLUSIVE (legacy)</option>
                   <option value="ERROR">ERROR</option>
+                  <option value="INCONCLUSIVE">INCONCLUSIVE (legacy)</option>
                 </>
               )}
             </select>
@@ -959,6 +1071,14 @@ export default function ScanResultsView({
                                 ? normalizeVerdict(c.verdict, c.evaluation_status)
                                 : formatEvaluationStatus(c.evaluation_status)}
                             </span>
+                            {c.verdict === 'ERROR' && (
+                              <span
+                                className="sublabel"
+                                title={formatErrorPlainLanguage(c.evaluation_reason_code || c.evaluation_status)}
+                              >
+                                {formatEvaluationReasonCode(c.evaluation_reason_code || c.evaluation_status)}
+                              </span>
+                            )}
                             {!c.verdict && c.evaluation_reason_code && (
                               <span className="sublabel mono">{c.evaluation_reason_code}</span>
                             )}
@@ -979,7 +1099,15 @@ export default function ScanResultsView({
                           </div>
                         </td>
                         <td>
-                          <span className="pill">{formatEvidenceLevel(c.evidence_level)}</span>
+                          <div className="cell-stack">
+                            <span className="pill">{formatEvidenceLevel(c.evidence_level)}</span>
+                            {c.evaluation_scope && (
+                              <span className="sublabel">{formatEvaluationScope(c.evaluation_scope)}</span>
+                            )}
+                            {c.action_trace_completeness && c.action_trace_completeness !== 'not_applicable' && (
+                              <span className="sublabel">{formatActionTraceCompleteness(c.action_trace_completeness)}</span>
+                            )}
+                          </div>
                         </td>
                         <td>
                           <button

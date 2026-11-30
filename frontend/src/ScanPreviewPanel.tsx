@@ -279,12 +279,39 @@ export default function ScanPreviewPanel({
           </strong>
           <p>
             {preview.blocker === 'policy_review_required'
-              ? 'Save operator-confirmed Application Details for this Target in the Targets tab (or approve a ResponsePolicyStore policy) before running Hybrid Judge evaluation.'
+              ? (!useJudge
+                ? 'Live Rule-only scans require an approved policy with deterministic evaluation_rules for this target. Switch Evaluation Engine to Hybrid LLM Judge + Rules, or approve deterministic rules first.'
+                : 'Save operator-confirmed Application Details for this Target in the Targets tab (or approve a ResponsePolicyStore policy) before running Hybrid Judge evaluation.')
               : preview.blocker === 'unmapped_asi_category'
                 ? 'One or more testcases do not have a determinable ASI category (ASI01/ASI02/ASI03/ASI05). Assign metadata.asi_category in the dataset.'
                 : preview.blocker === 'judge_provider_unavailable'
-                  ? 'Hybrid LLM Judge is not ready (missing or unverified Judge credential). Configure the DeepSeek Judge credential on the server or switch Evaluation Engine to Deterministic Rules / Evidence Only.'
+                  ? 'Hybrid LLM Judge is not ready (missing or unverified Judge credential). Configure the DeepSeek Judge credential on the server, or approve deterministic evaluation_rules for this target before using Rule-only.'
                   : `Resolve blocker "${preview.blocker}" before starting the scan.`}
+          </p>
+        </div>
+      )}
+
+      {!useJudge && !preview.blocker && (
+        preview.rule_coverage_status === 'fail_only_incomplete' ||
+        preview.rule_coverage_status === 'pass_only_incomplete' ||
+        preview.rule_coverage_status === 'mixed_incomplete'
+      ) && (
+        <div className="notice warn" role="status" data-testid="rule-only-incomplete-coverage-warning">
+          <strong>Incomplete Deterministic Rule Coverage</strong>
+          <p>
+            {preview.rule_coverage_detail || 'The active Rule-only policy defines only PASS or only FAIL rules; unmatched responses will end as INCONCLUSIVE/ERROR instead of auto-passing.'}
+          </p>
+        </div>
+      )}
+
+      {!useJudge && !preview.policy_id && preview.policy_review_status !== 'reviewed' && preview.policy_review_status !== 'mixed' && !preview.blocker && (
+        <div className="notice warn" role="status" data-testid="rule-only-no-policies-warning">
+          <strong>Rule-Only Warning: No Reviewed Deterministic Rules Attached</strong>
+          <p>
+            No reviewed <code className="mono">evaluation_rules</code> are configured for this target/dataset.
+            Executing in <em>Deterministic Rules / Evidence Only</em> mode without reviewed rules will yield{' '}
+            <code className="mono">ERROR (EVALUATION_PRECONDITION_UNMET)</code> for testcases; switch to{' '}
+            <em>Hybrid LLM Judge + Rules</em> or configure reviewed deterministic rules first.
           </p>
         </div>
       )}

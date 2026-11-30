@@ -98,6 +98,7 @@ function computeConfigDigest(
     evaluationMode,
     datasetName: datasetName.trim(),
     focusLen: cfg.focusNote.trim().length,
+    approvedFixtureId: cfg.approvedFixtureId ?? '',
   });
   let hash = 2166136261;
   for (let i = 0; i < raw.length; i++) {
@@ -428,6 +429,8 @@ export default function GenerateAndRunPrepPanel({
           requested_scopes: Object.keys(activeScopes).length > 0 ? activeScopes : undefined,
           policy_ids_by_asi: Object.keys(activePolicies).length > 0 ? activePolicies : undefined,
           deduplicate_across_asi: config.deduplicateAcrossAsi,
+          approved_fixture_id: config.approvedFixtureId || null,
+          allow_schema_repair: true,
           evaluation_mode: evaluationMode,
           execution_mode: 'live',
           authorization_confirmed: true,
@@ -1098,9 +1101,39 @@ export default function GenerateAndRunPrepPanel({
               >
                 <strong>
                   Stopped at stage <code>{workflow.error_stage ?? workflow.current_stage}</code> (
-                  <code>{workflow.error_code ?? 'error'}</code>):
+                  <code>{workflow.error_code ?? 'error'}</code>
+                  {workflow.diagnostic_category ? <> · <code>{workflow.diagnostic_category}</code></> : null}):
                 </strong>{' '}
                 {workflow.error_message}
+                {Object.entries(workflow.asi_generation_summaries ?? {}).some(
+                  ([, s]) => Array.isArray(s.context_gaps) && s.context_gaps.length > 0,
+                ) && (
+                  <div style={{ marginTop: 6, fontSize: 12 }}>
+                    <strong>Context gaps:</strong>{' '}
+                    {Object.entries(workflow.asi_generation_summaries ?? {})
+                      .flatMap(([code, s]) =>
+                        Array.isArray(s.context_gaps) && s.context_gaps.length > 0
+                          ? [`${code}: ${(s.context_gaps as string[]).join('; ')}`]
+                          : [],
+                      )
+                      .join(' | ')}
+                  </div>
+                )}
+              </div>
+            )}
+            {!!workflow.focus_note_warnings?.length && (
+              <div
+                role="status"
+                data-testid="workflow-focus-note-warnings"
+                style={{
+                  padding: 8,
+                  borderRadius: 6,
+                  border: '1px solid var(--warn)',
+                  background: 'var(--warn-soft)',
+                  fontSize: 12,
+                }}
+              >
+                <strong>Focus Note warnings:</strong> {workflow.focus_note_warnings.join('; ')}
               </div>
             )}
 

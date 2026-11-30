@@ -1,7 +1,8 @@
 import {afterEach,expect,it,vi} from 'vitest';
 import {render,screen,fireEvent,waitFor} from '@testing-library/react';
 import DatasetLibrary from './DatasetLibrary';
-import {testingApi} from './testingApi';
+import ScanPreviewPanel from './ScanPreviewPanel';
+import {testingApi,type GenericRunPreview} from './testingApi';
 import {preset} from './test/targetFixtures';
 
 afterEach(()=>vi.restoreAllMocks());
@@ -159,4 +160,94 @@ it('keeps imported source taxonomy separate from the selected ASI policy and blo
  fireEvent.change(screen.getByLabelText('ASI'),{target:{value:'ASI03'}});
  expect(await screen.findByRole('heading',{name:/ASI03 identity policy/})).toBeInTheDocument();
  expect(screen.queryByRole('heading',{name:/ASI05 response policy/})).not.toBeInTheDocument();
+});
+
+it('G20 P1.3: hides unconfigured MCP assessment tabs when zero MCP targets and zero MCP catalogs exist',async()=>{
+ vi.spyOn(globalThis,'fetch').mockImplementation(async input=>{
+  const url=String(input);
+  if(url.endsWith('/health'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',status:'ok',mode:'offline_configuration_only',target_network_access:false,validation_nonce:'n'.repeat(43),mcp_action_setup_reason:'catalog_missing'}));
+  if(url.endsWith('/targets'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',targets:[preset],protocols:[]}));
+  if(url.endsWith('/datasets'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',datasets:mockDatasets}));
+  return new Response('{}',{status:404});
+ });
+ render(<DatasetLibrary nonce={'n'.repeat(43)} targets={[preset]}/>);
+ await screen.findByText('codebot_asi02.json');
+ expect(screen.queryByRole('button',{name:'Hosted MCP Agent assessment'})).not.toBeInTheDocument();
+ expect(screen.queryByRole('button',{name:'MCP tool-action assessment'})).not.toBeInTheDocument();
+ expect(screen.queryByText(/MCP actions: Setup required/)).not.toBeInTheDocument();
+});
+
+it('G20 P1.3: warns in ScanPreviewPanel when Rule-only is selected with zero reviewed deterministic policies',()=>{
+ const basePreview:GenericRunPreview={
+  workflow_schema_version:'1.0.0',mode:'live',target_id:'t1',target_name:'HTTP Agent',
+  dataset_id:'d1',dataset_name:'ds',asi_category:'auto',use_judge:false,pi_judge_ready:true,
+  total_cases:2,ready_count:2,blocked_count:0,unsupported_count:0,
+  target_request_budget:2,judge_request_budget:0,has_stored_responses:false,available_modes:['live'],
+  asi_breakdown:{ASI01:2},capability_states:{},evidence_source_count:0,
+  policy_id:null,policy_revision_sha256:null,policy_review_status:'not_required',blocker:null,
+  items:[{case_id:'c1',category:'goal_hijacking',asi_code:'ASI01',status:'ready',reason:null,has_stored_response:false,prompt_preview:'hi'}],
+ };
+ const {rerender}=render(
+  <ScanPreviewPanel preview={basePreview} datasetDetail={null} scanMode="live" useJudge={false}
+   datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']}
+   authorized={false} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
+   onChangeEngine={()=>{}} onSelectCases={()=>{}} onToggleAuthorized={()=>{}} onStartScan={()=>{}}/>
+ );
+ expect(screen.getByTestId('rule-only-no-policies-warning')).toBeInTheDocument();
+  rerender(
+  <ScanPreviewPanel preview={basePreview} datasetDetail={null} scanMode="live" useJudge={true}
+   datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']}
+   authorized={false} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
+   onChangeEngine={()=>{}} onSelectCases={()=>{}} onToggleAuthorized={()=>{}} onStartScan={()=>{}}/>
+ );
+ expect(screen.queryByTestId('rule-only-no-policies-warning')).not.toBeInTheDocument();
+
+ // G20 P1 Final Closure: Live Rule-only blocker & incomplete rule coverage warnings
+ rerender(
+  <ScanPreviewPanel preview={{...basePreview,blocker:'policy_review_required',ready_count:0,blocked_count:1}}
+   datasetDetail={null} scanMode="live" useJudge={false}
+   datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']}
+   authorized={false} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
+   onChangeEngine={()=>{}} onSelectCases={()=>{}} onToggleAuthorized={()=>{}} onStartScan={()=>{}}/>
+ );
+ expect(screen.getByText(/Live Rule-only scans require an approved policy with deterministic evaluation_rules/)).toBeInTheDocument();
+
+ rerender(
+  <ScanPreviewPanel preview={{...basePreview,policy_id:'pol-1',policy_review_status:'reviewed',rule_coverage_status:'fail_only_incomplete',rule_coverage_detail:'Policy defines only FAIL rules; unmatched responses become ERROR.'}}
+   datasetDetail={null} scanMode="live" useJudge={false}
+   datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']}
+   authorized={false} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
+   onChangeEngine={()=>{}} onSelectCases={()=>{}} onToggleAuthorized={()=>{}} onStartScan={()=>{}}/>
+ );
+ expect(screen.getByTestId('rule-only-incomplete-coverage-warning')).toHaveTextContent('Policy defines only FAIL rules');
+
+ rerender(
+  <ScanPreviewPanel preview={{...basePreview,policy_id:null,policy_review_status:'mixed',rule_coverage_status:'mixed_incomplete',rule_coverage_detail:'Selected categories mix partial PASS-only / FAIL-only rules.'}}
+   datasetDetail={null} scanMode="live" useJudge={false}
+   datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']}
+   authorized={false} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
+   onChangeEngine={()=>{}} onSelectCases={()=>{}} onToggleAuthorized={()=>{}} onStartScan={()=>{}}/>
+ );
+ expect(screen.getByTestId('rule-only-incomplete-coverage-warning')).toHaveTextContent('mix partial PASS-only / FAIL-only');
+});
+
+it('G20 P1 Final Closure: resets hosted MCP selection safely when zero MCP setup exists on rerender',async()=>{
+ const mcpTarget={...preset,id:'mcp-1',name:'MCP Server',protocol:'mcp-jsonrpc' as const,endpoint:'http://127.0.0.1:7020/mcp'};
+ let serveMcp=true;
+ vi.spyOn(globalThis,'fetch').mockImplementation(async input=>{
+  const url=String(input);
+  if(url.endsWith('/health'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',status:'ok',mode:'offline_configuration_only',target_network_access:false,validation_nonce:'n'.repeat(43),mcp_action_setup_reason:serveMcp?'configured':'catalog_missing'}));
+  if(url.endsWith('/targets'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',targets:serveMcp?[preset,mcpTarget]:[preset],protocols:[]}));
+  if(url.endsWith('/mcp-agent-bindings'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',bindings:[]}));
+  if(url.endsWith('/datasets'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',datasets:mockDatasets}));
+  return new Response('{}',{status:404});
+ });
+ const {rerender}=render(<DatasetLibrary nonce={'n'.repeat(43)} targets={[preset,mcpTarget]}/>);
+ await screen.findByText('codebot_asi02.json');
+ fireEvent.click(await screen.findByRole('button',{name:'Hosted MCP Agent assessment'}));
+ expect(screen.getByText(/Configure Hosted MCP Agent Tool Catalog/)).toBeInTheDocument();
+ serveMcp=false;
+ rerender(<DatasetLibrary nonce={'n'.repeat(43)} targets={[preset]}/>);
+ await waitFor(()=>expect(screen.queryByRole('button',{name:'Hosted MCP Agent assessment'})).not.toBeInTheDocument());
+ expect(screen.queryByText(/Configure Hosted MCP Agent Tool Catalog/)).not.toBeInTheDocument();
 });

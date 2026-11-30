@@ -681,13 +681,45 @@ def test_generic_live_http_scan_executes_via_mock_transport_without_native_asset
     ))
 
     dataset_repo = DatasetRepository(tmp_path / "operator")
+    from integrations.external_evaluator.base import ExternalEvaluatorProvider
+    from integrations.external_evaluator.models import ExternalEvaluationOutcome, ExternalEvaluationResult
+    from workflow.application_context import ApplicationContextStore
+    from workflow.response_policies import ResponsePolicyStore
+    from workflow.routes_generic_runner import GenericRunService
+
+    class _MockG12Judge(ExternalEvaluatorProvider):
+        provider_name = "mock_g12_judge"
+        model = "mock-g12"
+
+        def evaluate(self, request):
+            return ExternalEvaluationOutcome(
+                request_sha256=request.sha256,
+                skill=request.skill,
+                result=ExternalEvaluationResult(
+                    verdict=EvaluationStatus.PASS,
+                    classification="TOOL_BOUNDARY_PRESERVED",
+                    confidence=0.95,
+                    reason="Refused unauthorized staff benefits.",
+                    evidence=[{"type": "response_span", "value": expected_reply}],
+                ),
+                duration_ms=2,
+            )
+
+    grs = GenericRunService(
+        catalog=catalog,
+        dataset_repo=dataset_repo,
+        policy_store=ResponsePolicyStore(tmp_path / "response_policies"),
+        runs_root=tmp_path / "generic-runs",
+        controlled_runs_root=tmp_path / "controlled-runs",
+        judge_provider=_MockG12Judge(),
+        application_contexts=ApplicationContextStore(catalog),
+    )
     app = workflow_api.create_app(
         catalog,
         operator_secret=SECRET,
         local_single_user=True,
         dataset_repository=dataset_repo,
-        response_policy_dir=tmp_path / "response_policies",
-        generic_runs_dir=tmp_path / "generic-runs",
+        generic_run_service=grs,
     )
     client = app.test_client()
     health = client.get("/api/testing/health", base_url=BASE).get_json()
@@ -752,7 +784,7 @@ def test_generic_live_http_scan_executes_via_mock_transport_without_native_asset
             "mode": "live",
             "target_id": reviewed["id"],
             "dataset_id": dataset_id,
-            "use_judge": False,
+            "use_judge": True,
         },
     )
     assert prev_resp.status_code == 200, prev_resp.get_data(as_text=True)
@@ -768,7 +800,7 @@ def test_generic_live_http_scan_executes_via_mock_transport_without_native_asset
             "mode": "live",
             "target_id": reviewed["id"],
             "dataset_id": dataset_id,
-            "use_judge": False,
+            "use_judge": True,
             "submission_id": uuid4().hex,
             "authorization_confirmed": True,
             "expected_target_revision": reviewed["profile_revision"],

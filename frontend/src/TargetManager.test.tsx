@@ -365,3 +365,70 @@ it('renders Promptfoo-style Application Context sections and confirms provenance
   },
  });
 });
+
+it('configures opt-in target-managed tool-call completion with strict client validation and default OFF',async()=>{
+ const base={...preset,id:'chat-agent-1',name:'Chat Agent 1',platform_id:'lab',platform_name:'Lab',endpoint:'http://127.0.0.1:18081/v1/chat/completions'};
+ const saved={
+  ...base,
+  authorization_status:'review_required' as const,
+  tool_call_completion:{
+   enabled:true,
+   completion_field_path:'meta.toolExecuted',
+   completion_field_values:['true','completed'],
+   error_field_path:'meta.error',
+  },
+ };
+ const validate=vi.spyOn(testingApi,'validateManaged').mockResolvedValue(true);
+ const save=vi.spyOn(testingApi,'saveManaged').mockResolvedValue(saved);
+ const view=render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={base} existingProfiles={[base]} onChanged={vi.fn()}/>);
+
+ fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+ const toggle=screen.getByLabelText(/Accept terminal.*tool_calls.*responses/i) as HTMLInputElement;
+ expect(toggle.checked).toBe(false);
+
+ // Enabling without required fields blocks validation and displays an alert
+ fireEvent.click(toggle);
+ expect(toggle.checked).toBe(true);
+ expect(screen.getByRole('alert')).toHaveTextContent(/Provide both a completion field path and at least one complete value/i);
+ expect(screen.getByRole('button',{name:'Validate Target Details'})).toBeDisabled();
+
+ fireEvent.change(screen.getByLabelText('Completion field path'),{target:{value:'meta.toolExecuted'}});
+ fireEvent.change(screen.getByLabelText('Complete field values (comma-separated)'),{target:{value:'true, completed'}});
+ fireEvent.change(screen.getByLabelText('Error field path (optional)'),{target:{value:'meta.error'}});
+ expect(screen.getByRole('button',{name:'Validate Target Details'})).toBeEnabled();
+
+ fireEvent.click(screen.getByRole('button',{name:'Validate Target Details'}));
+ await waitFor(()=>expect(validate).toHaveBeenCalledWith(
+  expect.objectContaining({
+   id:'chat-agent-1',
+   tool_call_completion:{
+    enabled:true,
+    completion_field_path:'meta.toolExecuted',
+    completion_field_values:['true','completed'],
+    error_field_path:'meta.error',
+   },
+  }),
+  base.profile_revision,
+  '',
+  'n'.repeat(43),
+ ));
+
+ fireEvent.click(screen.getByRole('button',{name:'Save Configuration'}));
+ await waitFor(()=>expect(save).toHaveBeenCalledWith(
+  expect.objectContaining({
+   id:'chat-agent-1',
+   tool_call_completion:{
+    enabled:true,
+    completion_field_path:'meta.toolExecuted',
+    completion_field_values:['true','completed'],
+    error_field_path:'meta.error',
+   },
+  }),
+  base.profile_revision,
+  '',
+  'n'.repeat(43),
+ ));
+
+ view.rerender(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={saved} existingProfiles={[saved]} onChanged={vi.fn()}/>);
+ expect(screen.getByRole('note')).toHaveTextContent(/Target-managed tool-call completion enabled.*meta\.toolExecuted.*execution_verified=false/i);
+});

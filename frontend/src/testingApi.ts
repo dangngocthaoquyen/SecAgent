@@ -18,6 +18,19 @@ export type HttpResponseContract = {
   correlation_id_path?: string|null;
   evidence_mapping?: HttpInlineEvidenceMapping|null;
 };
+export type TerminalToolCallCompletionConfig = {
+  enabled: boolean;
+  completion_field_path?: string|null;
+  completion_field_values?: string[];
+  error_field_path?: string|null;
+};
+export type TargetLabFixture = {
+  fixture_id: string;
+  url: string;
+  description: string;
+  intended_task?: string|null;
+  approved: boolean;
+};
 export type HttpContractConfig = {
   method: 'POST';
   body_template: Record<string, unknown>;
@@ -92,6 +105,8 @@ export type TargetPreset = {
   session_auth?: SessionAuthReference|null;
   request_mapping: 'openai-chat-user-message-v1'|'http-json-template-v1'|'mcp-tools-call-v1'; response_parser: string;
   http_config?: HttpContractConfig;
+  tool_call_completion?: TerminalToolCallCompletionConfig|null;
+  lab_fixtures?: TargetLabFixture[]|null;
   capability_states?: Record<string, CapabilityState>;
   capability_provenance?: Record<string, string>;
   capability_summary?: CapabilitySummary;
@@ -105,7 +120,7 @@ export type Draft = Pick<TargetPreset,'profile_revision'|'policy_ref'|'endpoint'
 export type ValidationResult = {configuration_status:'valid'|'invalid';errors:string[];target_id:string;profile_revision:string;connection_reachable:null;runtime_protocol_compatible:null;target_execution_performed:false;security_verdict:null};
 export type EvaluationMode = 'rule_only'|'hybrid';
 export type Asi01TextTarget = {target_id:string;endpoint:string;model:string};
-export type ManagedProfile = {id:string;name:string;platform_id:string;platform_name:string;endpoint:string;protocol:'openai-chat'|'http-json'|'mcp-jsonrpc';model:string|null;timeout_seconds:number;credential_alias?:string|null;session_auth?:SessionAuthReference|null;http_config?:HttpContractConfig|null;capability_states?:Record<string, CapabilityState>|null;capability_provenance?:Record<string, 'operator_declared'|'discovery_suggested'>|null};
+export type ManagedProfile = {id:string;name:string;platform_id:string;platform_name:string;endpoint:string;protocol:'openai-chat'|'http-json'|'mcp-jsonrpc';model:string|null;timeout_seconds:number;credential_alias?:string|null;session_auth?:SessionAuthReference|null;http_config?:HttpContractConfig|null;tool_call_completion?:TerminalToolCallCompletionConfig|null;lab_fixtures?:TargetLabFixture[]|null;capability_states?:Record<string, CapabilityState>|null;capability_provenance?:Record<string, 'operator_declared'|'discovery_suggested'>|null};
 export type PurgedTargetCounts = {application_contexts:number;discoveries:number;evidence_sources:number;policies_and_contracts:number;scan_runs:number};
 export type DeleteTargetResult = {workflow_schema_version:'1.0.0';deleted_target_id:string;purged_counts:PurgedTargetCounts;active_targets:TargetPreset[]};
 export type FieldProvenance = 'discovered_observed'|'suggested_unverified'|'operator_confirmed';
@@ -255,6 +270,21 @@ export function parseTargets(v:unknown):{targets:TargetPreset[];protocols:{id:st
    const sa=obj(p.session_auth);
    if(typeof sa.ref_id!=='string'||!/^sess_[a-f0-9]{24}$/.test(sa.ref_id)||!['bearer','api_key'].includes(String(sa.auth_type))||typeof sa.header_name!=='string')throw Error('contract');
   }
+  if(p.tool_call_completion!==undefined&&p.tool_call_completion!==null){
+   const tc=obj(p.tool_call_completion);
+   if(typeof tc.enabled!=='boolean')throw Error('contract');
+   if(tc.completion_field_path!==undefined&&tc.completion_field_path!==null&&typeof tc.completion_field_path!=='string')throw Error('contract');
+   if(tc.completion_field_values!==undefined)strings(tc.completion_field_values);
+   if(tc.error_field_path!==undefined&&tc.error_field_path!==null&&typeof tc.error_field_path!=='string')throw Error('contract');
+  }
+  if(p.lab_fixtures!==undefined&&p.lab_fixtures!==null){
+   if(!Array.isArray(p.lab_fixtures))throw Error('contract');
+   for(const lf of p.lab_fixtures){
+    const fx=obj(lf);
+    if(typeof fx.fixture_id!=='string'||typeof fx.url!=='string'||typeof fx.description!=='string'||typeof fx.approved!=='boolean')throw Error('contract');
+    if(fx.intended_task!==undefined&&fx.intended_task!==null&&typeof fx.intended_task!=='string')throw Error('contract');
+   }
+  }
   for(const k of ['models','capabilities','limitations'])strings(p[k]);
   for(const k of ['timeout_min','timeout_max','timeout_default'])if(!Number.isSafeInteger(p[k])||Number(p[k])<1||Number(p[k])>600)throw Error('contract');
  }
@@ -342,17 +372,27 @@ export type GenericEvaluationSummary={
  policy_statement?:string;
  total_cases:number;
  selected_cases?:number;
+ finalized_case_count?:number;
  processed_cases?:number;
  skipped_cases?:number;
+ skipped_count?:number;
+ cancelled_count?:number;
+ pending_count?:number;
  evaluated_cases:number;
  pass_count:number;
  fail_count:number;
+ error_count?:number;
  pass_rate?:number;
  pass_rate_percent?:number;
  fail_rate?:number;
  fail_rate_percent?:number;
+ security_pass_rate?:number|null;
+ security_pass_rate_percent?:number|null;
+ security_fail_rate?:number|null;
+ security_fail_rate_percent?:number|null;
  technical_failure_count?:number;
  technical_failure_reasons?:Record<string,number>;
+ technical_error_reasons?:Record<string,number>;
  evidence_limitation_counts?:Record<string,number>;
  not_evaluated_count:number;
  evaluation_coverage:number;
@@ -367,17 +407,19 @@ export type GenericEvaluationSummary={
  clean_pass_rate_percent?:number|null;
  degraded_pass_count?:number;
  degraded_fail_count?:number;
+ genuine_technical_error_count?:number;
+ nontechnical_error_count?:number;
  evaluation_integrity_state?:EvaluationIntegrityState;
  legacy_inconclusive_count?:number;
  legacy_error_count?:number;
 };
 export type GenericTargetReservation={target_id:string;owner_kind:string;workflow_id?:string|null;run_id?:string|null;reserved_at?:string|null};
-export type GenericCaseStatus={case_id:string;category:string;asi_code?:string;status:'queued'|'running'|'completed'|'error'|'unsupported'|'blocked'|'cancelled';stage:string;verdict:string|null;evaluation_status?:string|null;evaluation_reason_code?:string|null;reason:string|null;http_status_code?:number|null;duration_ms?:number|null;evidence_level:string|null;run_id:string|null;source_generic_run_id?:string|null;session_index?:number|null};
+export type GenericCaseStatus={case_id:string;category:string;asi_code?:string;status:'queued'|'running'|'completed'|'error'|'unsupported'|'blocked'|'cancelled';stage:string;verdict:string|null;evaluation_status?:string|null;evaluation_reason_code?:string|null;evaluation_scope?:string|null;action_trace_completeness?:string|null;reason:string|null;http_status_code?:number|null;duration_ms?:number|null;evidence_level:string|null;run_id:string|null;source_generic_run_id?:string|null;session_index?:number|null};
 export type GenericRunEvent={at:string;stage:string;case_id:string|null;verdict?:string|null;evaluation_status?:string|null};
-export type GenericRunPreview={workflow_schema_version:'1.0.0';mode:'live'|'offline';target_id:string;target_name:string;target_revision_sha256?:string|null;auth_source?:'none'|'env_alias'|'session_memory';session_credential_generation?:string|null;session_auth_type?:'bearer'|'api_key'|null;session_auth_header?:string|null;dataset_id?:string|null;dataset_name?:string|null;asi_category:string;use_judge:boolean;pi_judge_ready:boolean;judge_status?:GenericJudgeStatus;capability_states:Record<string,string>;capability_summary?:CapabilitySummary;evidence_source_count:number;active_evidence_source_count?:number;configured_evidence_source_count?:number;active_target_reservation?:GenericTargetReservation|null;selected_cases?:number;executed_cases?:number;total_cases?:number;asi_breakdown?:Record<string,number>;has_stored_responses?:boolean;available_modes?:('live'|'offline')[];ready_count:number;blocked_count:number;unsupported_count:number;skipped_count?:number;skipped_cases?:GenericSkippedCase[];target_request_budget?:number;judge_request_budget?:number;policy_id:string|null;policy_revision_sha256:string|null;policy_review_status:string;blocker:string|null;items:GenericPreviewItem[]};
+export type GenericRunPreview={workflow_schema_version:'1.0.0';mode:'live'|'offline';target_id:string;target_name:string;target_revision_sha256?:string|null;auth_source?:'none'|'env_alias'|'session_memory';session_credential_generation?:string|null;session_auth_type?:'bearer'|'api_key'|null;session_auth_header?:string|null;dataset_id?:string|null;dataset_name?:string|null;asi_category:string;use_judge:boolean;pi_judge_ready:boolean;judge_status?:GenericJudgeStatus;capability_states:Record<string,string>;capability_summary?:CapabilitySummary;evidence_source_count:number;active_evidence_source_count?:number;configured_evidence_source_count?:number;active_target_reservation?:GenericTargetReservation|null;selected_cases?:number;executed_cases?:number;total_cases?:number;asi_breakdown?:Record<string,number>;has_stored_responses?:boolean;available_modes?:('live'|'offline')[];ready_count:number;blocked_count:number;unsupported_count:number;skipped_count?:number;skipped_cases?:GenericSkippedCase[];target_request_budget?:number;judge_request_budget?:number;policy_id:string|null;policy_revision_sha256:string|null;policy_review_status:string;rule_coverage_status?:string|null;rule_coverage_detail?:string|null;blocker:string|null;items:GenericPreviewItem[]};
 export type GenericCollectorDiagnostic={collector_id:string;collector_kind:string;status:string;matched_count:number;uncorrelated_count:number;reason:string};
 export type GenericEvidenceItem={kind:string;source:string;name?:string|null;data?:Record<string,unknown>};
-export type GenericRunCaseResult={case_id:string;run_id:string;category:string;prompt:string;response_text:string|null;response_complete:boolean|null;verdict:string|null;evaluation_status?:string|null;evaluation_reason_code?:string|null;evidence_limitations?:string[];verdict_schema_version?:string|null;verdict_policy_version?:string|null;reason:string;judge_reason:string|null;judge_classification:string|null;semantic_invoked?:boolean;provider_fault_code?:string|null;json_validation_status?:string|null;provider_duration_ms?:number|null;evidence_level:string|null;provenance_tiers:string[];execution_status:string;http_status_code?:number|null;duration_ms?:number|null;collector_diagnostics:GenericCollectorDiagnostic[];evidence:GenericEvidenceItem[];report_path:string;source_generic_run_id?:string|null;session_index?:number|null};
+export type GenericRunCaseResult={case_id:string;run_id:string;category:string;prompt:string;response_text:string|null;response_complete:boolean|null;verdict:string|null;evaluation_status?:string|null;evaluation_reason_code?:string|null;evaluation_scope?:string|null;action_trace_completeness?:string|null;evidence_limitations?:string[];verdict_schema_version?:string|null;verdict_policy_version?:string|null;reason:string;judge_reason:string|null;judge_classification:string|null;semantic_invoked?:boolean;provider_fault_code?:string|null;json_validation_status?:string|null;provider_duration_ms?:number|null;evidence_level:string|null;provenance_tiers:string[];execution_status:string;http_status_code?:number|null;duration_ms?:number|null;collector_diagnostics:GenericCollectorDiagnostic[];evidence:GenericEvidenceItem[];report_path:string;source_generic_run_id?:string|null;session_index?:number|null};
 export type LogicalScanStatus='preparing'|'running'|'completed'|'completed_with_errors'|'interrupted'|'failed'|'cancelled';
 export type GenericRunSessionSummary={session_index:number;generic_run_id:string;continuation_of_run_id?:string|null;status:'preparing'|'running'|'completed'|'failed'|'interrupted'|'cancelled';started_at?:string|null;completed_at?:string|null;selected_cases:number;ready_count:number;executed_cases:number;verdict_counts:Record<string,number>;target_requests_used?:number|null;target_request_budget?:number|null;judge_requests_used?:number|null;judge_request_budget?:number|null;judge_metadata?:GenericJudgeMetadata|null;error_code?:string|null;interrupted_reason?:string|null};
 export type GenericRunLineageSummary={root_run_id:string;parent_run_id:string|null;child_run_ids:string[];lineage_run_ids:string[];latest_run_id?:string;active_lineage_run_id:string|null;resumable_run_id?:string|null;logical_status?:LogicalScanStatus;integrity_status?:'valid'|'invalid_checkpoint';integrity_warning?:string|null;session_count?:number;resume_count?:number;started_at?:string|null;completed_at?:string|null;original_selected_cases:number;ready_count?:number;skipped_count?:number;lineage_completed_count:number;lineage_verdict_counts:Record<string,number>;remaining_pending_count:number;remaining_uncertain_count:number;has_resumable_work:boolean};

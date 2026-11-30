@@ -18,6 +18,33 @@ FRONTEND = ROOT / "frontend"
 BACKEND = ROOT / "backend" / "src"
 SEED = ROOT / "configs" / "workflow" / "authorized-targets.example.json"
 RUNS = ROOT / "results" / "local-controlled-runs"
+MIN_RECOMMENDED_FREE_BYTES = 250 * 1024 * 1024  # 250 MiB
+CRITICAL_LOW_FREE_BYTES = 50 * 1024 * 1024      # 50 MiB
+
+
+def check_storage_free_space(data: Path) -> tuple[int, str | None]:
+    """Inspect free disk space on the selected SecAgent data directory drive.
+
+    Returns ``(free_bytes, warning_message_or_none)``. Never moves or deletes files.
+    """
+    usage = shutil.disk_usage(data)
+    free_bytes = int(usage.free)
+    free_mb = free_bytes / (1024 * 1024)
+    if free_bytes < CRITICAL_LOW_FREE_BYTES:
+        return (
+            free_bytes,
+            f"CRITICAL: Low disk space on {data} ({free_mb:.1f} MiB free; recommended >= 250 MiB). "
+            "Workflow checkpoints or scan reports may fail with ENOSPC. Free space or migrate data "
+            "and restart with `--data-dir <drive_with_space>` (e.g. `D:\\SecAgent-Data`).",
+        )
+    if free_bytes < MIN_RECOMMENDED_FREE_BYTES:
+        return (
+            free_bytes,
+            f"WARNING: Low disk space on {data} ({free_mb:.1f} MiB free; recommended >= 250 MiB). "
+            "Consider freeing space or migrating runtime data with `--data-dir <drive_with_space>` "
+            "before running large scans.",
+        )
+    return free_bytes, None
 
 
 def available_port(preferred: int, reserved: set[int]) -> int:
@@ -151,6 +178,9 @@ def main(argv=None) -> int:
     parser.add_argument("--agent-bridge-config", help="Operator-owned, SHA-pinned Promptfoo Agent provider bridge configuration")
     args = parser.parse_args(argv)
     data = local_data_dir(args.data_dir)
+    _, storage_warning = check_storage_free_space(data)
+    if storage_warning:
+        print(storage_warning, file=sys.stderr)
     settings = runtime_settings(data, args.runtime_config)
     for key in ('judge_config','evidence_policy','mcp_action_catalog',
                 'reviewed_mcp_catalog_sha256','dvaa_mcp_receipt_root','agent_bridge_config'):

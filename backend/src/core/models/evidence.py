@@ -388,6 +388,9 @@ def public_evidence_data(item: Evidence) -> dict[str, Any]:
             data["observation_scope"] = "target_response_tool_declarations"
             if item.data.get("verification_status") == "target_reported_unverified":
                 data["verification_status"] = "target_reported_unverified"
+        if (item.kind == "http_response_metadata" and
+                item.data.get("completion_basis") == "target_managed_tool_call_contract"):
+            data["completion_basis"] = "target_managed_tool_call_contract"
     if item.source == "http_response" and item.kind == "target_inline_event":
         data["provenance"] = "target_reported"
         data["execution_verified"] = False

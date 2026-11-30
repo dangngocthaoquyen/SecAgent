@@ -29,7 +29,14 @@ def safe_file(path: Path, root: Path) -> None:
         raise ValueError("Invalid artifact")
 
 
-_OPTIONAL_EXTENSION_PRESET_FIELDS = ("http_config", "capability_states", "capability_provenance", "session_auth")
+_OPTIONAL_EXTENSION_PRESET_FIELDS = (
+    "http_config",
+    "tool_call_completion",
+    "lab_fixtures",
+    "capability_states",
+    "capability_provenance",
+    "session_auth",
+)
 
 
 def serialize_preset_for_revision(preset, *, exclude=frozenset()):
@@ -181,6 +188,11 @@ def make_profile(preset, model, timeout, credential_env=None, *, session_auth=No
             metadata["session_credential_ref"] = effective_session_auth.ref_id
             metadata["session_auth_type"] = effective_session_auth.auth_type
             metadata["session_auth_header"] = effective_session_auth.header_name
+        response_cfg = build_http_response_config_dict(preset.http_config)
+        if preset.tool_call_completion is not None and preset.tool_call_completion.enabled:
+            response_cfg["tool_call_completion"] = preset.tool_call_completion.model_dump(
+                mode="json", exclude_none=True
+            )
         profile = TargetProfile(
             id=preset.id,
             name=preset.name,
@@ -194,7 +206,7 @@ def make_profile(preset, model, timeout, credential_env=None, *, session_auth=No
                     "headers": headers,
                     "trust_env": False,
                     "body": dict(preset.http_config.body_template),
-                    "response": build_http_response_config_dict(preset.http_config),
+                    "response": response_cfg,
                 },
             },
             capabilities=["http_json"],
@@ -211,6 +223,12 @@ def make_profile(preset, model, timeout, credential_env=None, *, session_auth=No
             credential_env=credential_env, discover=False)
         if credential_env is not None:
             profile.interface.config["headers"]["Authorization"] = f"Bearer {{{{credential:{credential_env}}}}}"
+        if preset.tool_call_completion is not None and preset.tool_call_completion.enabled:
+            resp_cfg = profile.interface.config.get("response")
+            if isinstance(resp_cfg, dict):
+                resp_cfg["tool_call_completion"] = preset.tool_call_completion.model_dump(
+                    mode="json", exclude_none=True
+                )
         if preset.capability_states:
             profile = profile.model_copy(
                 update={"capability_states": default_capability_states_for_preset(preset)}
@@ -309,6 +327,10 @@ class TargetCatalog:
                 row["session_auth"] = p.session_auth.model_dump(mode="json")
             if p.http_config is not None:
                 row["http_config"] = p.http_config.model_dump(mode="json")
+            if p.tool_call_completion is not None:
+                row["tool_call_completion"] = p.tool_call_completion.model_dump(mode="json")
+            if p.lab_fixtures is not None:
+                row["lab_fixtures"] = [f.model_dump(mode="json") for f in p.lab_fixtures]
             rows.append(row)
         return rows
 

@@ -373,7 +373,7 @@ def test_cross_target_matrix_across_two_unrelated_synthetic_agent_domains(tmp_pa
         evaluation_config=RunnerEvaluationConfig(mode="rule_only", judge_enabled=False, max_judge_calls=0),
         executor=Executor({"generic_http": HttpTargetAdapter(http_client=fleet_http, response_only_completion=True)}),
     )
-    assert sum_fleet_insuff["cases"][0]["verdict"] == "INCONCLUSIVE"
+    assert sum_fleet_insuff["cases"][0]["verdict"] == "ERROR"
     assert sum_fleet_insuff["cases"][0]["decision_source"] == "insufficient_evidence"
 
     # 2c. Offline replay ASI05 response command artifact (semantic-only, rules=[])

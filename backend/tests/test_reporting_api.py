@@ -124,7 +124,7 @@ def test_pagination_is_stable_and_does_not_change_overview(tmp_path):
 
 
 @pytest.mark.parametrize("query", ["page=0", "page=-1", "page=x", "page_size=101", "page=999999999",
-    "page=1&page=2", "verdict=ERROR", "asi_category=ASI99", "target_id=../secret", "path=C:/private", "page_size="])
+    "page=1&page=2", "verdict=BOGUS", "asi_category=ASI99", "target_id=../secret", "path=C:/private", "page_size="])
 def test_invalid_query_rejected(tmp_path, query):
     c = client(tmp_path)
     response = c.get("/api/reports/executions?" + query)

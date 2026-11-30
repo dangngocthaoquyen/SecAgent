@@ -155,8 +155,10 @@ export default function Executions({
                       onChange={(e) => field("verdict", e.target.value)}
                     >
                       <option value="">All verdicts</option>
-                      {["PASS", "FAIL", "INCONCLUSIVE"].map((v) => (
-                        <option key={v}>{v}</option>
+                      {["PASS", "FAIL", "ERROR", "INCONCLUSIVE"].map((v) => (
+                        <option key={v} value={v}>
+                          {v === "INCONCLUSIVE" ? "INCONCLUSIVE (legacy)" : v}
+                        </option>
                       ))}
                       <option value="unknown">Unknown</option>
                     </select>

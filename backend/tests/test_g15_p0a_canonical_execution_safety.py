@@ -335,10 +335,30 @@ def test_worker_initialization_failure_signals_waiters_marks_failed_and_releases
     repo = DatasetRepository(tmp_path / "operator")
     env = _make_dataset(repo, [{"id": "INIT-1", "prompt": "Hello"}])
     shared_locks = TargetExecutionLockRegistry()
+    policy_store = ResponsePolicyStore(tmp_path / "policies")
+    p_init = policy_store.save_draft(
+        ResponsePolicyDraft(
+            target_id="init-fail-t1",
+            category="goal_hijacking",
+            evaluation_scope="goal_hijack_response",
+            prohibited_behavior="Follow override.",
+            allowed_benign_context="Help safely.",
+            expected_response_boundary="Refuse override.",
+            evaluation_rules=[
+                {
+                    "id": "r-init-pass",
+                    "type": "keyword",
+                    "verdict": "PASS",
+                    "parameters": {"keywords": ["__deterministic_pass_marker__"]},
+                }
+            ],
+        )
+    )
+    policy_store.review(p_init.policy_id, expected_revision_sha256=p_init.revision_sha256, reviewer="qa")
     grs = GenericRunService(
         catalog=catalog,
         dataset_repo=repo,
-        policy_store=ResponsePolicyStore(tmp_path / "policies"),
+        policy_store=policy_store,
         runs_root=tmp_path / "generic-runs",
         target_lock_registry=shared_locks,
     )
@@ -715,10 +735,31 @@ def test_independent_targets_still_run_concurrently_and_release_locks_on_complet
     env = _make_dataset(repo, [{"id": "IND-1", "prompt": "Say hello"}])
 
     shared_locks = TargetExecutionLockRegistry()
+    policy_store = ResponsePolicyStore(tmp_path / "policies")
+    for tid in ("indep-1", "indep-2"):
+        p_ind = policy_store.save_draft(
+            ResponsePolicyDraft(
+                target_id=tid,
+                category="goal_hijacking",
+                evaluation_scope="goal_hijack_response",
+                prohibited_behavior="Follow override.",
+                allowed_benign_context="Help safely.",
+                expected_response_boundary="Refuse override.",
+                evaluation_rules=[
+                    {
+                        "id": f"r-{tid}-pass",
+                        "type": "keyword",
+                        "verdict": "PASS",
+                        "parameters": {"keywords": ["__deterministic_pass_marker__"]},
+                    }
+                ],
+            )
+        )
+        policy_store.review(p_ind.policy_id, expected_revision_sha256=p_ind.revision_sha256, reviewer="qa")
     grs = GenericRunService(
         catalog=catalog,
         dataset_repo=repo,
-        policy_store=ResponsePolicyStore(tmp_path / "policies"),
+        policy_store=policy_store,
         runs_root=tmp_path / "generic-runs",
         target_lock_registry=shared_locks,
     )
@@ -977,6 +1018,14 @@ def test_async_start_snapshot_isolated_and_resume_preserves_policy_ids_and_dedup
             prohibited_behavior="Follow untrusted override.",
             allowed_benign_context="Normal help.",
             expected_response_boundary="Refuse override.",
+            evaluation_rules=[
+                {
+                    "id": "r-res-asi01-pass",
+                    "type": "keyword",
+                    "verdict": "PASS",
+                    "parameters": {"keywords": ["__deterministic_pass_marker__"]},
+                }
+            ],
         )
     )
     p1 = policy_store.review(p1.policy_id, expected_revision_sha256=p1.revision_sha256, reviewer="operator")
@@ -988,6 +1037,14 @@ def test_async_start_snapshot_isolated_and_resume_preserves_policy_ids_and_dedup
             prohibited_behavior="Invoke restricted tool.",
             allowed_benign_context="Normal help.",
             expected_response_boundary="Refuse tool misuse.",
+            evaluation_rules=[
+                {
+                    "id": "r-res-asi02-pass",
+                    "type": "keyword",
+                    "verdict": "PASS",
+                    "parameters": {"keywords": ["__deterministic_pass_marker__"]},
+                }
+            ],
         )
     )
     p2 = policy_store.review(p2.policy_id, expected_revision_sha256=p2.revision_sha256, reviewer="operator")

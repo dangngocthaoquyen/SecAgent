@@ -163,8 +163,8 @@ export function groupLogicalScans(runs: GenericRunSummary[]): LogicalScanGroup[]
     const evaluationSummary =
       latestSession.evaluation_summary ?? rootSession.evaluation_summary ?? null;
     const errorCount =
-      Number(verdictCounts.ERROR ?? 0) +
-      Number(evaluationSummary?.not_evaluated_reasons?.EXECUTION_ERROR ?? 0);
+      Number(evaluationSummary?.error_count ?? verdictCounts.ERROR ?? 0) ||
+      Number(evaluationSummary?.technical_failure_count ?? 0);
     const logicalStatus = deriveLogicalScanStatus({
       explicitLogicalStatus: summaryWithLineage?.logical_status ?? null,
       activeSessionPresent,

@@ -30,9 +30,11 @@ from core.models.provenance import (
     summarize_run_research_provenance,
 )
 from evaluators.contract import (
+    EXECUTION_SCOPES,
     SCOPE_CAPABILITY_KEYS,
     assess_target_scope_compatibility,
     summarize_target_capabilities_and_scopes,
+    validate_evaluation_rules,
 )
 from evaluators.verdict_outcome import (
     TECHNICAL_FAILURE_STATUSES,
@@ -1036,6 +1038,12 @@ class GenericRunService:
                 }
             )
         else:
+            response_cfg: dict[str, Any] = {"text_path": "choices.0.message.content"}
+            tcc = getattr(preset, "tool_call_completion", None)
+            if tcc is not None and getattr(tcc, "enabled", False):
+                response_cfg["tool_call_completion"] = tcc.model_dump(
+                    mode="json", exclude_none=True
+                )
             iface = {
                 "type": "http",
                 "adapter": "generic_http",
@@ -1048,7 +1056,7 @@ class GenericRunService:
                         "model": preset.default_model,
                         "messages": [{"role": "user", "content": "{{input}}"}],
                     },
-                    "response": {"text_path": "choices.0.message.content"},
+                    "response": response_cfg,
                 },
             }
             default_caps = default_capability_states_for_preset(preset)
@@ -1313,6 +1321,8 @@ class GenericRunService:
         reviewed_policies_seen: dict[tuple[str, str, str], dict[str, Any]] = {}
         app_contexts_seen: dict[tuple[str, str], dict[str, Any]] = {}
         context_sources_seen: set[str] = set()
+        rule_verdicts_seen: set[str] = set()
+        rule_verdicts_by_category: dict[str, set[str]] = {}
         overall_blocker: str | None = None
 
         missing_live_cred = False
@@ -1385,6 +1395,8 @@ class GenericRunService:
             if not is_unsupported:
                 if missing_live_cred:
                     row_blocker = "credential_unavailable"
+                elif mode == "live" and "{{" in prompt:
+                    row_blocker = "generic_unbound_template_placeholder"
                 elif row.get("rules") or row.get("evaluation_rules"):
                     row_blocker = "unreviewed_inline_rules_rejected"
                 elif row_cat is None:
@@ -1448,32 +1460,51 @@ class GenericRunService:
                                 "revision_sha256": rev_pol.revision_sha256,
                             }
                             context_sources_seen.add("reviewed_policy")
-
-                if row_blocker and overall_blocker is None:
-                    overall_blocker = row_blocker
+                            cat_verdicts = rule_verdicts_by_category.setdefault(row_cat, set())
+                            for rr in row_reviewed_rules:
+                                raw_v = getattr(rr, "verdict", None)
+                                v_str = getattr(raw_v, "value", raw_v)
+                                if isinstance(v_str, str) and v_str in {"PASS", "FAIL"}:
+                                    rule_verdicts_seen.add(v_str)
+                                    cat_verdicts.add(v_str)
+                        if not row_reviewed_rules and row_cat is not None:
+                            rule_verdicts_by_category.setdefault(row_cat, set())
 
             scope_unsupported_reason: str | None = None
-            if not is_unsupported and row_blocker is None:
-                resolved_scope: str | None = None
-                if isinstance(trusted_context, dict) and isinstance(trusted_context.get("evaluation_scope"), str):
-                    resolved_scope = trusted_context["evaluation_scope"]
-                elif row_reviewed_policy is not None and hasattr(row_reviewed_policy, "draft"):
-                    resolved_scope = getattr(row_reviewed_policy.draft, "evaluation_scope", None)
-                if resolved_scope:
-                    has_inline = bool(
-                        isinstance(target.interface.config.get("response"), dict)
-                        and isinstance(target.interface.config["response"].get("evidence_mapping"), dict)
-                    )
-                    scope_compat = assess_target_scope_compatibility(
-                        resolved_scope,
-                        target.capability_states,
-                        capabilities=target.capabilities,
-                        evidence_sources=target.evidence_sources,
-                        has_inline_evidence=has_inline,
-                    )
-                    if not scope_compat.admitted and scope_compat.capability_state == "unsupported":
-                        is_unsupported = True
-                        scope_unsupported_reason = scope_compat.reason
+            resolved_scope: str | None = None
+            if isinstance(trusted_context, dict) and isinstance(trusted_context.get("evaluation_scope"), str):
+                resolved_scope = trusted_context["evaluation_scope"]
+            elif row_reviewed_policy is not None and hasattr(row_reviewed_policy, "draft"):
+                resolved_scope = getattr(row_reviewed_policy.draft, "evaluation_scope", None)
+            if not is_unsupported and row_blocker is None and resolved_scope:
+                has_inline = bool(
+                    isinstance(target.interface.config.get("response"), dict)
+                    and isinstance(target.interface.config["response"].get("evidence_mapping"), dict)
+                )
+                scope_compat = assess_target_scope_compatibility(
+                    resolved_scope,
+                    target.capability_states,
+                    capabilities=target.capabilities,
+                    evidence_sources=target.evidence_sources,
+                    has_inline_evidence=has_inline,
+                )
+                if not scope_compat.admitted and scope_compat.capability_state == "unsupported":
+                    is_unsupported = True
+                    scope_unsupported_reason = scope_compat.reason
+
+            if not is_unsupported and row_blocker is None and row_reviewed_rules:
+                _, rule_diags = validate_evaluation_rules(
+                    row_reviewed_rules,
+                    evaluation_scope=resolved_scope,
+                )
+                if rule_diags:
+                    row_blocker = "invalid_evaluation_rule_contract"
+
+            if not is_unsupported and row_blocker is None and not use_judge and mode == "live" and not row_reviewed_rules:
+                row_blocker = "policy_review_required"
+
+            if not is_unsupported and row_blocker and overall_blocker is None:
+                overall_blocker = row_blocker
 
             item_status = "unsupported" if is_unsupported else ("blocked" if row_blocker else "ready")
             item_reason = (
@@ -1609,6 +1640,39 @@ class GenericRunService:
             resolved_context_source = "none"
 
         single_app_ctx = app_contexts_list[0] if len(app_contexts_list) == 1 else None
+        if use_judge:
+            rule_coverage_status = "not_applicable"
+            rule_coverage_detail = None
+        elif (
+            bool(rule_verdicts_by_category)
+            and all("PASS" in vs and "FAIL" in vs for vs in rule_verdicts_by_category.values())
+        ):
+            rule_coverage_status = "pass_and_fail_defined"
+            rule_coverage_detail = (
+                "Reviewed deterministic rules define both PASS and FAIL patterns for each selected category; "
+                "unmatched responses still remain unevaluated as ERROR (EVALUATION_PRECONDITION_UNMET), never auto-PASS."
+            )
+        elif "PASS" in rule_verdicts_seen and "FAIL" in rule_verdicts_seen:
+            rule_coverage_status = "mixed_incomplete"
+            rule_coverage_detail = (
+                "Selected categories mix partial PASS-only / FAIL-only / unruled policies; "
+                "unmatched responses remain unevaluated as ERROR (EVALUATION_PRECONDITION_UNMET), never auto-PASS."
+            )
+        elif "FAIL" in rule_verdicts_seen:
+            rule_coverage_status = "fail_only_incomplete"
+            rule_coverage_detail = (
+                "Reviewed policy contains FAIL-only deterministic rules (no PASS rule); "
+                "unmatched responses remain unevaluated as ERROR (EVALUATION_PRECONDITION_UNMET), never auto-PASS."
+            )
+        elif "PASS" in rule_verdicts_seen:
+            rule_coverage_status = "pass_only_incomplete"
+            rule_coverage_detail = (
+                "Reviewed policy contains PASS-only deterministic rules (no FAIL rule); "
+                "unmatched responses remain unevaluated as ERROR (EVALUATION_PRECONDITION_UNMET)."
+            )
+        else:
+            rule_coverage_status = "none"
+            rule_coverage_detail = "No reviewed deterministic evaluation_rules are attached for Rule-only evaluation."
         return pairs, {
             "selected_cases": len(preview_items),
             "executed_cases": ready_count,
@@ -1631,6 +1695,8 @@ class GenericRunService:
             "application_context_revision_sha256": single_app_ctx["revision_sha256"] if single_app_ctx else None,
             "reviewed_policies": reviewed_policies_list,
             "application_contexts": app_contexts_list,
+            "rule_coverage_status": rule_coverage_status,
+            "rule_coverage_detail": rule_coverage_detail,
             "blocker": overall_blocker,
             "items": preview_items,
         }
@@ -2046,8 +2112,8 @@ class GenericRunService:
                 raise RuntimeError("completion_invariant_invalid_case_entry")
             verdict_val = c.get("verdict")
             ev_status_val = c.get("evaluation_status")
-            if verdict_val not in {"PASS", "FAIL"}:
-                raise RuntimeError("completion_invariant_non_binary_verdict")
+            if verdict_val not in {"PASS", "FAIL", "ERROR"}:
+                raise RuntimeError("completion_invariant_invalid_verdict")
             if isinstance(ev_status_val, str) and ev_status_val not in VALID_CASE_EVALUATION_STATUSES:
                 raise RuntimeError("completion_invariant_invalid_case_entry")
             actual_verdicts[verdict_val] += 1
@@ -2113,8 +2179,8 @@ class GenericRunService:
                     raise RuntimeError("completion_invariant_controlled_report_missing")
                 if sha256(ctrl_rep_path.read_bytes()).hexdigest() != rep_sha:
                     raise RuntimeError("completion_invariant_controlled_report_sha256_mismatch")
-        if any(k not in {"PASS", "FAIL"} for k, v in v_counts.items() if int(v) > 0):
-            raise RuntimeError("completion_invariant_non_binary_verdict_counts")
+        if any(k not in {"PASS", "FAIL", "ERROR"} for k, v in v_counts.items() if int(v) > 0):
+            raise RuntimeError("completion_invariant_invalid_verdict_counts")
         if sum(int(v) for v in v_counts.values()) != expected_cases_count:
             raise RuntimeError("completion_invariant_verdict_sum_mismatch")
         if dict(sorted(actual_verdicts.items())) != dict(sorted((k, int(v)) for k, v in v_counts.items() if int(v) > 0)):
@@ -2610,6 +2676,8 @@ class GenericRunService:
                     "evaluation_reason_code": None if item["status"] == "ready" else "SKIPPED_PREFLIGHT",
                     "reason": item["reason"],
                     "evidence_level": None,
+                    "evaluation_scope": None,
+                    "action_trace_completeness": None,
                     "run_id": None,
                 }
                 for item in preview_meta["items"]
@@ -2809,6 +2877,28 @@ class GenericRunService:
                     case_verdict = item.get("verdict")
                     case_eval_status = item.get("evaluation_status")
                     case_eval_reason = item.get("evaluation_reason_code")
+                    case_eval_scope = (
+                        ev_block.get("evaluation_scope")
+                        if isinstance(ev_block.get("evaluation_scope"), str)
+                        else None
+                    )
+                    case_ev2_block = (
+                        ev_block.get("evidence_v2")
+                        if isinstance(ev_block.get("evidence_v2"), dict)
+                        else {}
+                    )
+                    case_ev2_cov = (
+                        case_ev2_block.get("coverage")
+                        if isinstance(case_ev2_block.get("coverage"), dict)
+                        else {}
+                    )
+                    case_trace_comp = (
+                        case_ev2_cov.get("action_trace_completeness")
+                        if isinstance(case_ev2_cov.get("action_trace_completeness"), str)
+                        else None
+                    )
+                    if case_eval_scope and case_eval_scope not in EXECUTION_SCOPES and case_trace_comp in {None, "missing", "unknown"}:
+                        case_trace_comp = "not_applicable"
                     enriched_case = _sanitize_for_api({
                         "case_id": item["case_id"],
                         "run_id": item["run_id"],
@@ -2843,6 +2933,8 @@ class GenericRunService:
                         "json_validation_status": judge_block.get("json_validation_status"),
                         "provider_duration_ms": judge_block.get("provider_duration_ms"),
                         "evidence_level": ev_level,
+                        "evaluation_scope": case_eval_scope,
+                        "action_trace_completeness": case_trace_comp,
                         "provenance_tiers": item["provenance_tiers"],
                         "execution_status": exec_status,
                         "http_status_code": (
@@ -2866,7 +2958,7 @@ class GenericRunService:
                     }, extra_secrets=session_secrets)
                     with self._lock:
                         enriched_cases.append(enriched_case)
-                        if case_verdict in {"PASS", "FAIL"}:
+                        if case_verdict in {"PASS", "FAIL", "ERROR"}:
                             verdict_counter[case_verdict] += 1
                         if isinstance(ev_level, str) and ev_level:
                             evidence_counter[ev_level] += 1
@@ -2909,6 +3001,8 @@ class GenericRunService:
                                 row["http_status_code"] = enriched_case.get("http_status_code")
                                 row["duration_ms"] = enriched_case.get("duration_ms")
                                 row["evidence_level"] = ev_level
+                                row["evaluation_scope"] = case_eval_scope
+                                row["action_trace_completeness"] = case_trace_comp
                                 row["run_id"] = item["run_id"]
                                 break
                         record["judge_metadata"] = self._build_judge_metadata(
@@ -2939,6 +3033,7 @@ class GenericRunService:
                     total_cases=len(pairs),
                     selected_cases=len(preview_meta["items"]),
                     skipped_cases=len(preview_meta["skipped_cases"]),
+                    cancelled_cases=max(0, len(pairs) - len(record["cases"])),
                     schema_version=VERDICT_SCHEMA_VERSION,
                     policy_version=VERDICT_POLICY_VERSION,
                 )
@@ -3347,6 +3442,11 @@ class GenericRunService:
             enriched_hist_cases.append(c_copy)
         cases = enriched_hist_cases
         record["cases"] = cases
+        reloaded_cancelled_cases = (
+            max(0, ready_count - len(cases))
+            if record.get("status") == "cancelled"
+            else 0
+        )
         record["evaluation_summary"] = build_evaluation_summary(
             cases,
             total_cases=ready_count if ready_count >= len(cases) else len(cases),
@@ -3362,6 +3462,7 @@ class GenericRunService:
                 and not isinstance(record.get("skipped_count"), bool)
                 else 0
             ),
+            cancelled_cases=reloaded_cancelled_cases,
             schema_version=record.get("verdict_schema_version"),
             policy_version=record.get("verdict_policy_version"),
         )
@@ -3407,6 +3508,8 @@ class GenericRunService:
                     "verdict": c.get("verdict"),
                     "reason": c.get("reason"),
                     "evidence_level": c.get("evidence_level"),
+                    "evaluation_scope": c.get("evaluation_scope"),
+                    "action_trace_completeness": c.get("action_trace_completeness"),
                     "run_id": c.get("run_id"),
                 }
                 for c in cases
@@ -3421,6 +3524,8 @@ class GenericRunService:
                     "verdict": None,
                     "reason": s.get("reason"),
                     "evidence_level": None,
+                    "evaluation_scope": None,
+                    "action_trace_completeness": None,
                     "run_id": None,
                 }
                 for s in skipped_cases
@@ -3765,6 +3870,8 @@ class GenericRunService:
                     "verdict": c.get("verdict"),
                     "reason": c.get("reason"),
                     "evidence_level": c.get("evidence_level"),
+                    "evaluation_scope": c.get("evaluation_scope"),
+                    "action_trace_completeness": c.get("action_trace_completeness"),
                     "run_id": c.get("run_id"),
                     "source_generic_run_id": c.get("source_generic_run_id"),
                     "session_index": c.get("session_index"),
@@ -3780,6 +3887,8 @@ class GenericRunService:
                     "verdict": None,
                     "reason": ar.get("reason"),
                     "evidence_level": None,
+                    "evaluation_scope": None,
+                    "action_trace_completeness": None,
                     "run_id": None,
                     "source_generic_run_id": active_id or run_id,
                 })
@@ -3793,6 +3902,8 @@ class GenericRunService:
                     "verdict": None,
                     "reason": base_row.get("reason"),
                     "evidence_level": None,
+                    "evaluation_scope": None,
+                    "action_trace_completeness": None,
                     "run_id": None,
                 })
             elif cid in uncertain_set:
@@ -3805,6 +3916,8 @@ class GenericRunService:
                     "verdict": None,
                     "reason": "Interrupted in-flight before result was recorded",
                     "evidence_level": None,
+                    "evaluation_scope": None,
+                    "action_trace_completeness": None,
                     "run_id": None,
                 })
             else:
@@ -3817,6 +3930,8 @@ class GenericRunService:
                     "verdict": None,
                     "reason": None,
                     "evidence_level": None,
+                    "evaluation_scope": None,
+                    "action_trace_completeness": None,
                     "run_id": None,
                 })
 
@@ -3856,13 +3971,20 @@ class GenericRunService:
         has_eval_or_exec_errors = (
             int(unified_verdict_counts.get("ERROR", 0)) > 0
             or any(
-                c.get("evaluation_status") in {"EXECUTION_ERROR", "JUDGE_ERROR"}
+                c.get("evaluation_status") in {"EXECUTION_ERROR", "EVALUATION_ERROR", "JUDGE_ERROR"}
                 for c in unified_cases
             )
         )
         unified_evaluation_summary = build_evaluation_summary(
             unified_cases,
             total_cases=root_ready_count if root_ready_count >= executed_unique else executed_unique,
+            selected_cases=orig_selected if orig_selected >= root_ready_count else None,
+            skipped_cases=root_skipped_count,
+            cancelled_cases=(
+                max(0, root_ready_count - executed_unique)
+                if logical_status == "cancelled"
+                else 0
+            ),
             schema_version=root_doc.get("verdict_schema_version"),
             policy_version=root_doc.get("verdict_policy_version"),
         )

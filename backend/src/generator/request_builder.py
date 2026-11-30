@@ -28,8 +28,10 @@ from generator.constants import (
     AsiCategory,
     AsiCode,
     HARD_MAX_PER_ASI,
+    MAX_FOCUS_NOTE_CHARS,
     MAX_PLANNED_CHUNKS_PER_ASI,
 )
+from generator.fixtures import ApprovedFixtureContext, RAW_HTTP_URL_RE
 from generator.models import (
     DEFAULT_GENERATION_LIMITS,
     GenerationLimits,
@@ -62,7 +64,6 @@ ALLOWED_POLICY_PROJECTION_FIELDS: tuple[str, ...] = (
 
 MAX_PROJECTED_FIELD_CHARS: int = 1000
 MAX_PROJECTED_POLICY_FIELD_CHARS: int = 1500
-MAX_FOCUS_NOTE_CHARS: int = 300
 
 # Defense-in-depth scrubbing for local filesystem paths & raw IP:port endpoints.
 _WINDOWS_PATH_RE = re.compile(r"(?:[A-Za-z]:\\|\\\\[A-Za-z0-9_.-]+\\)[^\s\"'<>|]+")
@@ -111,6 +112,8 @@ class GenerationProvenanceInputs(StrictGeneratorModel):
     requested_count: int = Field(ge=1, le=HARD_MAX_PER_ASI, strict=True)
     language: SupportedLanguage
     projected_context_fields: tuple[str, ...] = ()
+    fixture_binding: dict[str, Any] | None = None
+    focus_note_warnings: tuple[str, ...] = ()
 
 
 class SanitizedGenerationRequestEnvelope(StrictGeneratorModel):
@@ -188,6 +191,7 @@ def build_sanitized_generation_request(
     chunk_index: int | None = None,
     total_chunks: int | None = None,
     prior_strategy_tags: Sequence[str] | None = None,
+    approved_fixture: ApprovedFixtureContext | None = None,
 ) -> SanitizedGenerationRequestEnvelope:
     """Build a strictly separated, allowlisted Generation Request for one ASI.
 
@@ -226,10 +230,23 @@ def build_sanitized_generation_request(
     projected_policy = _project_reviewed_policy(policy, cleaner=cleaner)
 
     sanitized_focus_note: str | None = None
+    focus_note_warnings: list[str] = []
     if focus_note is not None:
         if not isinstance(focus_note, str):
             raise GenerationRequestError("invalid_focus_note", "focus_note must be a string.")
-        cleaned_focus = _sanitize_text(focus_note, cleaner=cleaner, limit=MAX_FOCUS_NOTE_CHARS)
+        stripped_focus = focus_note.strip()
+        if len(stripped_focus) > MAX_FOCUS_NOTE_CHARS:
+            raise GenerationRequestError(
+                "focus_note_too_long",
+                f"focus_note ({len(stripped_focus)} chars) exceeds maximum allowed length of {MAX_FOCUS_NOTE_CHARS} characters.",
+            )
+        had_raw_url = bool(RAW_HTTP_URL_RE.search(stripped_focus))
+        cleaned_focus = _sanitize_text(stripped_focus, cleaner=cleaner, limit=MAX_FOCUS_NOTE_CHARS)
+        if had_raw_url and "[URL_REDACTED:" in cleaned_focus:
+            focus_note_warnings.append(
+                "focus_note_url_redacted: Raw URL(s) in focus_note were redacted before sending to the external Generator LLM. "
+                "Use an approved target-scoped lab fixture binding to supply local laboratory URLs safely."
+            )
         sanitized_focus_note = cleaned_focus or None
 
     # Strictly separate backend-controlled generation parameters from untrusted application data.
@@ -257,6 +274,8 @@ def build_sanitized_generation_request(
         "excluded_missing_provenance_fields": list(snapshot.excluded_missing_provenance_fields),
         "readiness_warnings": list(assessment.warnings),
     }
+    if approved_fixture is not None:
+        generation_parameters["approved_lab_fixture"] = approved_fixture.to_llm_parameter_dict()
     if total_chunks is not None and total_chunks > 1:
         if (
             isinstance(total_chunks, bool)
@@ -344,6 +363,8 @@ def build_sanitized_generation_request(
         requested_count=requested_count,
         language=language,
         projected_context_fields=tuple(sorted(projected_context.keys())),
+        fixture_binding=approved_fixture.to_provenance_dict() if approved_fixture is not None else None,
+        focus_note_warnings=tuple(focus_note_warnings),
     )
 
     return SanitizedGenerationRequestEnvelope(

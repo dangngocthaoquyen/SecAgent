@@ -27,6 +27,7 @@ function cloneConfigState(cfg: GeneratorConfigState): GeneratorConfigState {
     deduplicateAcrossAsi: cfg.deduplicateAcrossAsi,
     requestedScopes: { ...cfg.requestedScopes },
     policyIdsByAsi: { ...cfg.policyIdsByAsi },
+    approvedFixtureId: cfg.approvedFixtureId ?? '',
   };
 }
 
@@ -48,6 +49,7 @@ function buildGenerationConfigFingerprint(cfg: GeneratorConfigState): string {
     deduplicateAcrossAsi: cfg.deduplicateAcrossAsi,
     requestedScopes: activeScopes,
     policyIdsByAsi: activePolicies,
+    approvedFixtureId: cfg.approvedFixtureId ?? '',
   });
 }
 
@@ -180,6 +182,8 @@ export default function GeneratorOnlyPanel({
               ? submittedConfig.policyIdsByAsi
               : undefined,
           deduplicate_across_asi: submittedConfig.deduplicateAcrossAsi,
+          approved_fixture_id: submittedConfig.approvedFixtureId || null,
+          allow_schema_repair: true,
         },
         nonce,
         secret,

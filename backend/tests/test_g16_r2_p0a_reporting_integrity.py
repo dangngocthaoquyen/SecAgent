@@ -8,8 +8,8 @@ from typing import Any
 
 from evaluators.verdict_outcome import (
     TECHNICAL_FAILURE_STATUSES,
-    VERDICT_POLICY_VERSION,
-    VERDICT_SCHEMA_VERSION,
+    V2_VERDICT_POLICY_VERSION as VERDICT_POLICY_VERSION,
+    V2_VERDICT_SCHEMA_VERSION as VERDICT_SCHEMA_VERSION,
     build_evaluation_summary,
     classify_binary_case_outcome,
 )
@@ -88,7 +88,8 @@ def test_p0a_run_81b73474_exact_regression_fixture() -> None:
     assert summary["evaluation_coverage_percent"] == 100.0
     assert summary["technical_failure_count"] == 15
     assert summary["technical_failure_reasons"] == {"JUDGE_ERROR": 15}
-    assert summary["not_evaluated_reasons"] == {"JUDGE_ERROR": 15}
+    # G20 P1 fix: not_evaluated_reasons strictly tracks not_evaluated_count (0 in historical v2.0 degraded PASS)
+    assert summary["not_evaluated_reasons"] == {}
     assert summary["evaluation_status_counts"] == {"EVALUATED": 5, "JUDGE_ERROR": 15}
 
     # New additive technical-error-free (clean) evaluation metrics
@@ -146,6 +147,7 @@ def test_p0a_verified_runtime_fail_with_simultaneous_judge_error() -> None:
         execution_status="succeeded",
         provider_fault_code="nonzero_exit",
         execution_verified=True,
+        policy_mode="observation_binary",
     )
     assert outcome["verdict"] == "FAIL"
     assert outcome["evaluation_status"] == "JUDGE_ERROR"

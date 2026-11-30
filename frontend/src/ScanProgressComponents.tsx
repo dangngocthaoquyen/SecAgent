@@ -223,30 +223,47 @@ export function ExecutionCounters({ record }: { record: GenericRunRecord }) {
       vc.ERROR ??
       0,
   );
-  const isBinaryV2 = Boolean(
-    (record.unified_lineage?.verdict_schema_version ??
-      record.verdict_schema_version ??
-      '').startsWith('2.'),
-  );
+  const schemaVer =
+    record.unified_lineage?.verdict_schema_version ??
+    record.verdict_schema_version ??
+    record.unified_lineage?.evaluation_summary?.schema_version ??
+    record.evaluation_summary?.schema_version ??
+    '';
+  const isV3 = schemaVer.startsWith('3.');
+  const isBinaryV2 = schemaVer.startsWith('2.');
   const legacyInconclusive = Number(vc.INCONCLUSIVE ?? 0);
+  const v3ErrorCount = Number(
+    record.unified_lineage?.evaluation_summary?.error_count ??
+      record.evaluation_summary?.error_count ??
+      vc.ERROR ??
+      0,
+  );
 
   const cards =
-    isBinaryV2 && legacyInconclusive === 0
+    isV3 && legacyInconclusive === 0
       ? ([
           { label: 'PASS', value: Number(vc.PASS ?? 0), cls: 'ok' },
           { label: 'FAIL', value: Number(vc.FAIL ?? 0), cls: 'fail' },
-          { label: 'TECH ERRORS', value: techFailureCount, cls: techFailureCount > 0 ? 'err' : '' },
+          { label: 'ERROR', value: v3ErrorCount, cls: v3ErrorCount > 0 ? 'err' : '' },
           { label: 'SKIPPED', value: skipped, cls: '' },
           { label: 'REMAINING', value: remaining, cls: '' },
         ] as const)
-      : ([
-          { label: 'PASS', value: Number(vc.PASS ?? 0), cls: 'ok' },
-          { label: 'FAIL', value: Number(vc.FAIL ?? 0), cls: 'fail' },
-          { label: 'INCONCLUSIVE', value: legacyInconclusive, cls: 'warn' },
-          { label: 'ERROR', value: Number(vc.ERROR ?? 0), cls: 'err' },
-          { label: 'SKIPPED', value: skipped, cls: '' },
-          { label: 'REMAINING', value: remaining, cls: '' },
-        ] as const);
+      : isBinaryV2 && legacyInconclusive === 0
+        ? ([
+            { label: 'PASS', value: Number(vc.PASS ?? 0), cls: 'ok' },
+            { label: 'FAIL', value: Number(vc.FAIL ?? 0), cls: 'fail' },
+            { label: 'TECH ERRORS', value: techFailureCount, cls: techFailureCount > 0 ? 'err' : '' },
+            { label: 'SKIPPED', value: skipped, cls: '' },
+            { label: 'REMAINING', value: remaining, cls: '' },
+          ] as const)
+        : ([
+            { label: 'PASS', value: Number(vc.PASS ?? 0), cls: 'ok' },
+            { label: 'FAIL', value: Number(vc.FAIL ?? 0), cls: 'fail' },
+            { label: 'INCONCLUSIVE', value: legacyInconclusive, cls: 'warn' },
+            { label: 'ERROR', value: Number(vc.ERROR ?? 0), cls: 'err' },
+            { label: 'SKIPPED', value: skipped, cls: '' },
+            { label: 'REMAINING', value: remaining, cls: '' },
+          ] as const);
 
   return (
     <div className="cards live-counters" aria-label="Live verdict counters">

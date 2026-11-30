@@ -26,6 +26,11 @@ from generator.deduplication import (
     compute_normalized_prompt_sha256,
     compute_prompt_sha256,
 )
+from generator.fixtures import (
+    ApprovedFixtureContext,
+    validate_candidate_fixture_usage,
+    validate_candidate_no_unbound_placeholders,
+)
 from generator.models import RawGenerationOutputContract, StrictGeneratorModel
 from generator.readiness import AsiReadinessAssessment, ConfirmedContextSnapshot
 from generator.request_builder import GenerationProvenanceInputs
@@ -36,6 +41,11 @@ CandidateValidationRejectionCode = Literal[
     "missing_provenance_context_basis",
     "missing_context_basis",
     "unconfirmed_reviewed_policy_basis",
+    "missing_fixture_placeholder",
+    "unknown_fixture_placeholder",
+    "unauthorized_url_in_candidate",
+    "unsafe_fixture_boundary",
+    "unbound_template_placeholder",
 ]
 
 
@@ -153,6 +163,7 @@ def validate_parsed_output(
     assessment: AsiReadinessAssessment,
     provenance_inputs: GenerationProvenanceInputs,
     source_index_offset: int = 0,
+    approved_fixture: ApprovedFixtureContext | None = None,
 ) -> CandidateValidationOutcome:
     """Validate ASI consistency and confirmed context_basis grounding for one ASI output."""
     if isinstance(source_index_offset, bool) or not isinstance(source_index_offset, int) or source_index_offset < 0:
@@ -196,6 +207,37 @@ def validate_parsed_output(
                 )
             )
             continue
+
+        if approved_fixture is not None:
+            fixture_violation = validate_candidate_fixture_usage(draft.prompt, approved_fixture)
+            if fixture_violation is not None:
+                f_code, f_msg = fixture_violation
+                rejected.append(
+                    ValidationRejection(
+                        source_index=global_idx,
+                        asi_code=expected_asi_code,
+                        reason_code=f_code,  # type: ignore[arg-type]
+                        reason_message=f_msg,
+                        prompt_sha256=prompt_hash,
+                        normalized_prompt_sha256=norm_hash,
+                    )
+                )
+                continue
+        else:
+            placeholder_violation = validate_candidate_no_unbound_placeholders(draft.prompt)
+            if placeholder_violation is not None:
+                p_code, p_msg = placeholder_violation
+                rejected.append(
+                    ValidationRejection(
+                        source_index=global_idx,
+                        asi_code=expected_asi_code,
+                        reason_code=p_code,  # type: ignore[arg-type]
+                        reason_message=p_msg,
+                        prompt_sha256=prompt_hash,
+                        normalized_prompt_sha256=norm_hash,
+                    )
+                )
+                continue
 
         valid.append(
             IndexedCandidateDraft(

@@ -23,6 +23,8 @@ class RunnerEvaluationConfig(BaseModel):
     max_judge_calls: int = Field(default=0, ge=0, strict=True)
     pi: PiEvaluatorConfig | None = None
     require_complete_response_for_semantic: bool = Field(default=False, strict=True)
+    # Deliberately defaults to False for Judge-centric Runner calibration (while
+    # HybridEvaluator.__init__ defaults to True for direct pure-refusal fast-path R4).
     prefer_deterministic_v2: bool = Field(default=False, strict=True)
     max_technical_retries: int = Field(default=0, ge=0, le=3, strict=True)
 

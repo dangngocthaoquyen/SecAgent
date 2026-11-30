@@ -34,6 +34,8 @@ from workflow.models import (
     ModelName,
     Preset,
     SessionAuthReference,
+    TargetLabFixture,
+    TerminalToolCallCompletionConfig,
 )
 from workflow.catalog import ROOT
 from workflow.session_credentials import SessionCredentialError, SessionCredentialStore
@@ -51,6 +53,8 @@ class ManagedProfile(ClosedModel):
     credential_alias: Identifier | None = None
     session_auth: SessionAuthReference | None = None
     http_config: HttpContractConfig | None = None
+    tool_call_completion: TerminalToolCallCompletionConfig | None = None
+    lab_fixtures: list[TargetLabFixture] | None = Field(default=None, max_length=10)
     capability_states: dict[Identifier, CapabilityStateLiteral] | None = None
     capability_provenance: dict[Identifier, DeclarableCapabilityProvenanceLiteral] | None = None
 
@@ -58,6 +62,14 @@ class ManagedProfile(ClosedModel):
     def validate_managed_fields(self):
         if self.session_auth is not None and self.credential_alias is not None:
             raise ValueError("Conflicting authentication configuration: cannot combine credential_alias and session_auth.")
+        if self.protocol == "mcp-jsonrpc" and self.tool_call_completion is not None:
+            raise ValueError("tool_call_completion is only allowed for HTTP chat or HTTP JSON profiles.")
+        if self.lab_fixtures is not None:
+            if self.protocol == "mcp-jsonrpc":
+                raise ValueError("lab_fixtures are only allowed for HTTP chat or HTTP JSON profiles.")
+            ids = [f.fixture_id for f in self.lab_fixtures]
+            if len(set(ids)) != len(ids):
+                raise ValueError("Duplicate fixture_id in lab_fixtures.")
         if self.protocol != "http-json" and self.credential_alias is not None:
             raise ValueError("credential_alias cannot be supplied directly on legacy managed profiles.")
         if self.protocol != "http-json" and self.session_auth is not None:
@@ -340,6 +352,11 @@ class ManagedTargetCatalog(TargetCatalog):
                     if preset.protocol == "http-json" else
                     ["Configured chat capability is not runtime verification.",
                      "Target review does not create a testcase execution grant."])
+                if preset.tool_call_completion is not None and preset.tool_call_completion.enabled:
+                    row["limitations"].append(
+                        "Target-managed tool-call completion is enabled for response text only; "
+                        "tool execution remains unverified (execution_verified=False) without independent evidence."
+                    )
                 if preset.name.endswith(" - Legacy Archived"):
                     row["limitations"].append(
                         "Migrated from legacy archived state with review revoked; review to re-authorize or Delete Permanently to purge."
@@ -520,6 +537,8 @@ class ManagedTargetCatalog(TargetCatalog):
             credential_alias=cred_alias,
             session_auth=profile.session_auth if profile.protocol == "http-json" else None,
             http_config=profile.http_config,
+            tool_call_completion=profile.tool_call_completion if profile.protocol != "mcp-jsonrpc" else None,
+            lab_fixtures=profile.lab_fixtures if profile.protocol != "mcp-jsonrpc" else None,
             capability_states=profile.capability_states,
             capability_provenance=profile.capability_provenance,
             reviewed=False,

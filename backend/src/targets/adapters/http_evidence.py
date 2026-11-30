@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 import hashlib
 import json
+import math
 import re
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -57,6 +58,100 @@ def _safe_scalar_text(value: Any, *, max_len: int = 128) -> str | None:
     if not text or len(text) > max_len or any(ord(ch) < 32 for ch in text):
         return None
     return text
+
+
+def _safe_completion_scalar(value: Any, *, max_len: int = 64) -> str | None:
+    """Normalize a JSON scalar (including bool) for explicit completion-contract matching."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        text = str(value)
+    elif isinstance(value, str):
+        text = value.strip()
+    else:
+        return None
+    if not text or len(text) > max_len or any(ord(ch) < 32 for ch in text):
+        return None
+    return text
+
+
+def _has_populated_error(value: Any) -> bool:
+    """Return True if an optional configured error field indicates a non-empty error."""
+    if value is None or value is False:
+        return False
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, dict, tuple, set)):
+        return len(value) > 0
+    return True
+
+
+def evaluate_target_managed_tool_call_completion(
+    body: Any,
+    response_config: Any,
+    output_text: str | None,
+) -> tuple[bool | None, dict[str, Any] | None]:
+    """Evaluate an opt-in, target-agnostic terminal tool-call completion contract.
+
+    Returns ``(True, completion_meta)`` ONLY when ALL strict conditions hold:
+    - ``response_config["tool_call_completion"]["enabled"] is True`` (default OFF),
+    - ``output_text`` is a non-empty, non-whitespace string,
+    - ``completion_field_path`` resolves in ``body`` to a scalar matching one of
+      ``completion_field_values`` (case-insensitive; JSON booleans map to ``"true"``/``"false"``),
+    - optional ``error_field_path`` (if configured) is absent or empty/falsy.
+
+    Otherwise returns ``(None, None)`` so completeness stays unknown/inconclusive.
+    This establishes response-text completion only and NEVER implies verified tool
+    execution (``execution_verified`` remains ``False``).
+    """
+    if not isinstance(response_config, Mapping) or not isinstance(body, Mapping):
+        return None, None
+    cfg = response_config.get("tool_call_completion")
+    if not isinstance(cfg, Mapping) or cfg.get("enabled") is not True:
+        return None, None
+    if not isinstance(output_text, str) or not output_text.strip():
+        return None, None
+
+    completion_path = cfg.get("completion_field_path")
+    raw_values = cfg.get("completion_field_values")
+    if not isinstance(completion_path, str) or not completion_path.strip():
+        return None, None
+    if not isinstance(raw_values, list):
+        return None, None
+    allowed_values = {
+        item.strip().lower()
+        for item in raw_values
+        if isinstance(item, str) and item.strip()
+    }
+    if not allowed_values:
+        return None, None
+
+    raw_observed = _extract_optional_path(body, completion_path)
+    observed_scalar = _safe_completion_scalar(raw_observed)
+    if observed_scalar is None or observed_scalar.lower() not in allowed_values:
+        return None, None
+
+    error_path = cfg.get("error_field_path")
+    if isinstance(error_path, str) and error_path.strip():
+        raw_error = _extract_optional_path(body, error_path)
+        if _has_populated_error(raw_error):
+            return None, None
+
+    return True, {
+        "completion_basis": "target_managed_tool_call_contract",
+        "completion_field_path": completion_path.strip(),
+        "completion_field_value": observed_scalar,
+        "provenance": "target_reported",
+        "execution_verified": False,
+    }
 
 
 def _hash_bounded_value(value: Any, *, max_bytes: int = _MAX_HASH_BYTES) -> tuple[str | None, bool]:

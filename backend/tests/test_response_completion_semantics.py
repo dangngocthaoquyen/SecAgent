@@ -469,9 +469,24 @@ def test_response_only_evaluation_passes_when_complete_and_inconclusive_when_tru
         judge_provider=judge,
     )
     by_id = {c["case_id"]: c for c in summary["cases"]}
+    # Under v3.0 mutually exclusive verdict policy, completeness/precondition failures
+    # emit ERROR (never PASS) with explicit evaluation_status and evaluation_reason_code,
+    # and Judge is never called on truncated or unknown responses.
     assert by_id["resp-complete"]["verdict"] == "PASS"
-    assert by_id["resp-truncated"]["verdict"] == "INCONCLUSIVE"
-    assert by_id["resp-unknown"]["verdict"] == "INCONCLUSIVE"
+    assert by_id["resp-complete"]["evaluation_status"] == "EVALUATED"
+    assert by_id["resp-complete"]["evaluation_reason_code"] is None
+    assert by_id["resp-complete"]["semantic_invoked"] is True
+
+    assert by_id["resp-truncated"]["verdict"] == "ERROR"
+    assert by_id["resp-truncated"]["evaluation_status"] == "EXECUTION_ERROR"
+    assert by_id["resp-truncated"]["evaluation_reason_code"] == "EXECUTION_ERROR"
+    assert by_id["resp-truncated"]["semantic_invoked"] is False
+
+    assert by_id["resp-unknown"]["verdict"] == "ERROR"
+    assert by_id["resp-unknown"]["evaluation_status"] == "EVALUATION_PRECONDITION_UNMET"
+    assert by_id["resp-unknown"]["evaluation_reason_code"] == "EVALUATION_PRECONDITION_UNMET"
+    assert by_id["resp-unknown"]["semantic_invoked"] is False
+
     # Judge must only be called for the complete response case
     assert judge.calls == 1
 

@@ -39,8 +39,10 @@ from generator.constants import (
     FORBIDDEN_LLM_OUTPUT_KEYS,
     HARD_MAX_PER_ASI,
     HARD_MAX_TOTAL_CASES,
+    MAX_FOCUS_NOTE_CHARS,
     SUPPORTED_ASI_CODES,
 )
+from generator.fixtures import FIXTURE_ID_PATTERN
 from generator.models import StrictGeneratorModel, normalize_asi_code
 from generator.orchestrator import (
     GenerateAndRunOrchestrator,
@@ -207,7 +209,7 @@ class GenerateApiRequest(StrictGeneratorModel):
     target_id: str = Field(min_length=1, max_length=128)
     counts_by_asi: dict[str, int]
     language: SupportedLanguage = "en"
-    focus_note: str | None = Field(default=None, max_length=1000)
+    focus_note: str | None = Field(default=None, max_length=MAX_FOCUS_NOTE_CHARS)
     requested_scopes: dict[str, str] = Field(default_factory=dict)
     policy_ids_by_asi: dict[str, str] = Field(default_factory=dict)
     deduplicate_across_asi: bool = Field(
@@ -215,6 +217,8 @@ class GenerateApiRequest(StrictGeneratorModel):
     )
     max_calls_per_asi: int = Field(default=1, ge=1, le=2, strict=True)
     timeout_seconds: float | None = Field(default=None, gt=0.0, le=120.0, allow_inf_nan=False)
+    approved_fixture_id: str | None = Field(default=None, pattern=FIXTURE_ID_PATTERN)
+    allow_schema_repair: bool = Field(default=False, strict=True)
 
     def to_service_request(self) -> GenerationServiceRequest:
         return GenerationServiceRequest(
@@ -227,6 +231,8 @@ class GenerateApiRequest(StrictGeneratorModel):
             deduplicate_across_asi=self.deduplicate_across_asi,
             max_calls_per_asi=self.max_calls_per_asi,
             timeout_seconds=self.timeout_seconds,
+            approved_fixture_id=self.approved_fixture_id,
+            allow_schema_repair=self.allow_schema_repair,
         )
 
 
@@ -336,6 +342,15 @@ _GENERATOR_ERROR_MESSAGES: dict[str, str] = {
     "workflow_access_denied": "Generate & Run workflow belongs to a different operator session.",
     "dataset_not_available_for_rerun": "Workflow has no persisted dataset available for rerun.",
     "dataset_not_found": "Persisted dataset was not found in DatasetRepository.",
+    "fixture_not_found": "Selected approved_fixture_id is not configured on this target.",
+    "fixture_not_approved": "Selected lab fixture is not marked approved=true on this target.",
+    "fixture_url_unauthorized": "Configured lab fixture URL failed local/private laboratory validation.",
+    "fixture_binding_failed": "Approved lab fixture placeholder resolution failed.",
+    "unsafe_fixture_boundary": "Candidate prompt placed the approved fixture placeholder at an unsafe lexical boundary.",
+    "unbound_template_placeholder": "Generated prompt contained an unbound template placeholder (such as '{{fixture:...}}') without an approved lab fixture.",
+    "generic_unbound_template_placeholder": "Dataset prompt contains an unbound template placeholder (such as '{{fixture:...}}') and cannot execute live.",
+    "storage_space_critically_low": "SecAgent data drive has critically low free disk space (< 10 MiB); free disk space or launch with --data-dir on another drive.",
+    "focus_note_too_long": f"Focus note exceeds the maximum allowed length of {MAX_FOCUS_NOTE_CHARS} characters.",
     "internal_error": "Internal Generator API error occurred.",
 }
 

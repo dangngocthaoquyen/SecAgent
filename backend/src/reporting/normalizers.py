@@ -17,6 +17,17 @@ from reporting.redaction import Redactor
 MAX_BYTES = 10 * 1024 * 1024
 ASI = {"goal_hijacking": "ASI01", "tool_misuse": "ASI02", "identity_privilege_abuse": "ASI03", "unexpected_code_execution": "ASI05"}
 STATUSES = {"PASS", "FAIL", "INCONCLUSIVE", "ERROR"}
+V3_ACTUAL_TECHNICAL_ERROR_CODES = frozenset({
+    "EXECUTION_ERROR",
+    "COLLECTOR_ERROR",
+    "EVALUATION_ERROR",
+    "JUDGE_ERROR",
+    "INVALID_EVIDENCE_INTEGRITY",
+})
+V3_NON_TECHNICAL_ERROR_STATUSES = frozenset({
+    "POLICY_OR_SCOPE_UNSUPPORTED",
+    "EVALUATION_PRECONDITION_UNMET",
+})
 DETAILS = {"scope", "completeness", "finish_reason", "assistant_content_present", "declared_tool_call_count", "tool_calls_truncated",
     "arguments_sha256", "reported_success", "execution_id", "invocation_id", "effect_sha256",
     "testcase_id", "target_id", "attribution", "evidence_type", "execution_level",
@@ -84,8 +95,9 @@ def _result(value, r):
         matched_rule_type=_identifier(value.get("matched_rule_type"), r), reported_passed=_bool(value.get("passed")))
 
 
-def _security(status, reason=None, *, partial=False):
-    return HistoricalSecurity(historical_status=status, verdict=status if status in {"PASS", "FAIL", "INCONCLUSIVE"} and not partial else None,
+def _security(status, reason=None, *, partial=False, allow_error_verdict=False):
+    allowed = {"PASS", "FAIL", "INCONCLUSIVE", "ERROR"} if allow_error_verdict else {"PASS", "FAIL", "INCONCLUSIVE"}
+    return HistoricalSecurity(historical_status=status, verdict=status if status in allowed and not partial else None,
         decisiveness="unknown" if partial or status is None else "technical_error" if status == "ERROR" else
             "inconclusive" if status == "INCONCLUSIVE" else "decisive", reason=reason)
 
@@ -319,19 +331,78 @@ def _native(document, source, r):
     execution = _execution(e.get("execution"), r, notes)
     deterministic = _result(e.get("deterministic_result"), r)
     final = _result(e.get("final_result"), r)
-    statuses = [_status(v) for v in (e.get("final_verdict"), final.status if final else None, document.get("evaluation_status"), document.get("final_verdict")) if v is not None]
-    if len(set(statuses)) > 1: raise NormalizationError("Conflicting historical final verdicts.")
-    status = statuses[0] if statuses else None
+    doc_verdict_schema = r.clean(document.get("verdict_schema_version"))
+    verdict_schema_version = r.clean(e.get("verdict_schema_version") or doc_verdict_schema)
+    verdict_policy_version = r.clean(e.get("verdict_policy_version") or document.get("verdict_policy_version"))
+    case_eval_status = r.clean(e.get("evaluation_status")) if isinstance(e.get("evaluation_status"), str) else None
+    eval_reason_code = r.clean(e.get("evaluation_reason_code")) if isinstance(e.get("evaluation_reason_code"), str) else None
+    is_v3_canonical_envelope = doc_verdict_schema == "3.0" or (
+        verdict_schema_version == "3.0"
+        and e.get("security_verdict") is not None
+        and e.get("final_verdict") == e.get("security_verdict")
+        and document.get("evaluation_status") in {None, e.get("security_verdict")}
+    )
+    if is_v3_canonical_envelope:
+        # v3.0 mutually exclusive reports carry canonical PASS/FAIL/ERROR in security_verdict;
+        # raw final_result.status preserves internal multi-stage evaluator signals (e.g. INCONCLUSIVE).
+        v3_candidates = [
+            _status(v)
+            for v in (e.get("security_verdict"), document.get("security_verdict"), e.get("final_verdict"), document.get("evaluation_status"))
+            if v is not None
+        ]
+        if len(set(v3_candidates)) > 1:
+            raise NormalizationError("Conflicting v3.0 canonical verdicts.")
+        status = v3_candidates[0] if v3_candidates else None
+        if status == "INCONCLUSIVE":
+            raise NormalizationError("v3.0 canonical verdict cannot be INCONCLUSIVE.")
+        allow_error_verdict = True
+    else:
+        statuses = [_status(v) for v in (e.get("final_verdict"), final.status if final else None, document.get("evaluation_status"), document.get("final_verdict")) if v is not None]
+        if len(set(statuses)) > 1: raise NormalizationError("Conflicting historical final verdicts.")
+        status = statuses[0] if statuses else None
+        allow_error_verdict = False
     judge_row = _optional_object(e.get("judge"))
     effective = _result(judge_row.get("effective_deterministic_result"), r)
     judge = _judge(e.get("judge"), r, mode=e.get("evaluation_mode"),
         deterministic=effective.status if effective else deterministic.status if deterministic else None,
         semantic_enabled=_bool(e.get("semantic_enabled")))
     errors = []
-    if status == "ERROR": errors.append(TechnicalError(stage="execution" if execution.reported_success is False else "unknown", code="legacy_error", safe_message=final.reason if final else None))
+    if status == "ERROR":
+        is_v3_nontechnical_error = (
+            verdict_schema_version == "3.0"
+            and execution.reported_success is not False
+            and case_eval_status in V3_NON_TECHNICAL_ERROR_STATUSES
+            and (eval_reason_code is None or eval_reason_code not in V3_ACTUAL_TECHNICAL_ERROR_CODES)
+        )
+        if is_v3_nontechnical_error:
+            notes.append(
+                f"Nontechnical v3 outcome ({eval_reason_code or case_eval_status}) excluded from technical_errors."
+            )
+        else:
+            err_stage = (
+                "execution"
+                if (
+                    execution.reported_success is False
+                    or case_eval_status == "EXECUTION_ERROR"
+                    or eval_reason_code == "COLLECTOR_ERROR"
+                )
+                else "judge"
+                if case_eval_status == "JUDGE_ERROR" or eval_reason_code == "JUDGE_ERROR"
+                else "evaluation"
+                if verdict_schema_version == "3.0"
+                else "unknown"
+            )
+            err_code = (
+                eval_reason_code or case_eval_status or "evaluation_error"
+                if verdict_schema_version == "3.0"
+                else "legacy_error"
+            )
+            errors.append(TechnicalError(stage=err_stage, code=err_code, safe_message=final.reason if final else None))
     if document.get("report_fault") is not None:
         errors.append(TechnicalError(stage="report", code="report_fault", safe_message=r.clean(document["report_fault"])))
-    if judge.provider_fault_code:
+    if judge.provider_fault_code and not (
+        verdict_schema_version == "3.0" and judge.provider_fault_code == "judge_disabled"
+    ):
         errors.append(TechnicalError(stage="judge", code="judge_status", safe_message=judge.provider_fault_code))
     execution_id = _identifier(e.get("run_id"), r)
     if execution_id is None: notes.append("Execution identity unavailable; report_id identifies source bytes only.")
@@ -348,7 +419,7 @@ def _native(document, source, r):
         source_reported_at=_time(e.get("timestamp", document.get("timestamp")), notes, "report.timestamp"),
         context=context, deterministic=DeterministicResult(original=deterministic,
             baseline=_result(judge_row.get("deterministic_result"), r), effective=effective),
-        original_final_result=final, security=_security(status, final.reason if final else None, partial=partial),
+        original_final_result=final, security=_security(status, final.reason if final else None, partial=partial, allow_error_verdict=allow_error_verdict),
         observation=observation, judge=judge,
         comparison=_comparison(judge, deterministic.status if deterministic else None),
         execution_evaluation=_execution_assessment(e.get("execution_evaluation"), r),
@@ -384,6 +455,10 @@ def _native(document, source, r):
             if isinstance(e.get("research_provenance"), dict)
             else None
         ),
+        verdict_schema_version=verdict_schema_version,
+        verdict_policy_version=verdict_policy_version,
+        case_evaluation_status=case_eval_status,
+        evaluation_reason_code=eval_reason_code,
         human_reference=_human(document.get("human_reference"), r),
         technical_errors=errors, limitations=_limitations(e.get("evidence_limitations"), r), normalization_notes=notes)
 

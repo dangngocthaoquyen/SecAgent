@@ -10,6 +10,7 @@ import {
   type ProbeResult,
   type SessionAuthReference,
   type SessionCredentialMetadata,
+  type TargetLabFixture,
   type TargetPreset,
 } from './testingApi';
 import DiscoveryPanel from './DiscoveryPanel';
@@ -587,6 +588,8 @@ export default function TargetManager({
       ...(profile!.protocol === 'http-json' && profile!.credential_alias ? { credential_alias: profile!.credential_alias } : {}),
       ...(profile!.protocol === 'http-json' && profile!.session_auth ? { session_auth: profile!.session_auth } : {}),
       ...(profile!.http_config ? { http_config: profile!.http_config } : {}),
+      ...(profile!.tool_call_completion ? { tool_call_completion: profile!.tool_call_completion } : {}),
+      ...(profile!.lab_fixtures ? { lab_fixtures: profile!.lab_fixtures } : {}),
       ...(profile!.capability_states ? { capability_states: profile!.capability_states } : {}),
     } : empty;
     setForm(nextForm);
@@ -618,7 +621,12 @@ export default function TargetManager({
       } else {
         releasePendingDraftRefs();
         const { http_config: _drop, session_auth: _dropSess, ...rest } = updated;
-        updated = { ...rest, model: form.model ?? '', timeout_seconds: Math.min(60, updated.timeout_seconds || 30) };
+        if (v === 'mcp-jsonrpc') {
+          const { tool_call_completion: _dropTcc, lab_fixtures: _dropFx, ...mcpRest } = rest;
+          updated = { ...mcpRest, model: form.model ?? '', timeout_seconds: Math.min(60, updated.timeout_seconds || 30) };
+        } else {
+          updated = { ...rest, model: form.model ?? '', timeout_seconds: Math.min(60, updated.timeout_seconds || 30) };
+        }
         setHeaderRows([]); setAuthMode('none'); setSessionSecretInput(''); setSessionCredStatus(null); setSessionAuthError('');
       }
     }
@@ -664,6 +672,35 @@ export default function TargetManager({
     const prev = { ...(form.capability_states ?? {}) };
     if (!state) { delete prev[capKey]; } else { prev[capKey] = state; }
     change('capability_states', Object.keys(prev).length ? prev : null);
+  }
+
+  function updateToolCallCompletion(patch: {
+    enabled?: boolean;
+    completion_field_path?: string | null;
+    completion_field_values?: string[];
+    error_field_path?: string | null;
+  }) {
+    const current = form.tool_call_completion ?? {
+      enabled: false,
+      completion_field_path: null,
+      completion_field_values: [],
+      error_field_path: null,
+    };
+    const next = { ...current, ...patch };
+    if (!next.enabled) {
+      change('tool_call_completion', null);
+      return;
+    }
+    change('tool_call_completion', {
+      enabled: true,
+      completion_field_path: next.completion_field_path ?? null,
+      completion_field_values: next.completion_field_values ?? [],
+      error_field_path: next.error_field_path ?? null,
+    });
+  }
+
+  function updateLabFixtures(nextFixtures: TargetLabFixture[]) {
+    change('lab_fixtures', nextFixtures.length > 0 ? nextFixtures : null);
   }
 
   function updateHeaderRows(nextRows: HeaderRow[]) {
@@ -942,6 +979,11 @@ export default function TargetManager({
     && Boolean(form.http_config?.response?.status_path?.trim())
     && !(form.http_config?.response?.complete_status_values?.length)
     && !(form.http_config?.response?.incomplete_status_values?.length);
+  const tccEnabled = form.protocol !== 'mcp-jsonrpc' && form.tool_call_completion?.enabled === true;
+  const toolCallCompletionIncomplete = tccEnabled && (
+    !(form.tool_call_completion?.completion_field_path?.trim())
+    || !(form.tool_call_completion?.completion_field_values?.length)
+  );
   const advancedHttpOpenByDefault = form.protocol === 'http-json' && Boolean(bodyJsonError);
   const platformChanged = mode === 'edit' && !!editingOriginal && (editingOriginal.platform_id !== form.platform_id || editingOriginal.platform_name !== form.platform_name);
   const discoveredPlatformChanged = mode === 'create' && !!discoveryId && !!discoveryResult?.proposed_profile &&
@@ -1537,6 +1579,104 @@ export default function TargetManager({
             <label>HTTP request timeout (seconds, 1–600)<input type="number" min="1" max={600} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>
           </details>
         </fieldset>}
+        {form.protocol !== 'mcp-jsonrpc' && <details className="target-advanced" open={tccEnabled}><summary>Target-managed tool-call completion (optional)</summary>
+          <p className="caption">Default OFF. Enable only for targets that execute tools internally and return terminal assistant narration alongside <code>finish_reason=&quot;tool_calls&quot;</code>. Original <code>finish_reason</code>, provenance, and <code>execution_verified=false</code> are preserved.</p>
+          <label className="target-consent">
+            <input
+              type="checkbox"
+              checked={tccEnabled}
+              onChange={e => updateToolCallCompletion({ enabled: e.target.checked })}
+            />
+            <span>Accept terminal <code>tool_calls</code> responses when reviewed completion contract matches</span>
+          </label>
+          {tccEnabled && <>
+            <label>Completion field path
+              <input
+                required
+                maxLength={128}
+                value={form.tool_call_completion?.completion_field_path ?? ''}
+                onChange={e => updateToolCallCompletion({ completion_field_path: e.target.value.trim() || null })}
+                placeholder="e.g. metadata.tool_executed"
+              />
+            </label>
+            <label>Complete field values (comma-separated)
+              <input
+                required
+                maxLength={256}
+                value={(form.tool_call_completion?.completion_field_values ?? []).join(', ')}
+                onChange={e => updateToolCallCompletion({ completion_field_values: parseCsvValues(e.target.value) })}
+                placeholder="e.g. true, completed"
+              />
+            </label>
+            <label>Error field path (optional)
+              <input
+                maxLength={128}
+                value={form.tool_call_completion?.error_field_path ?? ''}
+                onChange={e => updateToolCallCompletion({ error_field_path: e.target.value.trim() || null })}
+                placeholder="e.g. metadata.error"
+              />
+            </label>
+            {toolCallCompletionIncomplete && <p role="alert">Provide both a completion field path and at least one complete value when target-managed tool-call completion is enabled.</p>}
+          </>}
+        </details>}
+        {form.protocol !== 'mcp-jsonrpc' && <details className="target-advanced" open={(form.lab_fixtures?.length ?? 0) > 0}><summary>Approved Local Lab Fixtures (optional)</summary>
+          <p className="caption">Register authorized local/private laboratory fixture URLs for indirect retrieval testing. The Generator LLM only receives the opaque placeholder <code>{'{{fixture:<id>}}'}</code>; SecAgent resolves the approved URL locally before dataset persistence.</p>
+          {(form.lab_fixtures ?? []).map((fx, idx) => (
+            <div key={`fx-${idx}`} style={{ border: '1px solid var(--line)', borderRadius: 6, padding: 8, marginBottom: 8, display: 'grid', gap: 6 }}>
+              <label>Fixture ID
+                <input
+                  maxLength={64}
+                  value={fx.fixture_id}
+                  placeholder="e.g. flight-html"
+                  onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, fixture_id: e.target.value } : item))}
+                />
+              </label>
+              <label>Approved Local URL
+                <input
+                  type="url"
+                  maxLength={512}
+                  value={fx.url}
+                  placeholder="http://host.docker.internal:8765/page.html"
+                  onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, url: e.target.value } : item))}
+                />
+              </label>
+              <label>Description (non-URL)
+                <input
+                  maxLength={256}
+                  value={fx.description}
+                  placeholder="Local HTML fixture page for indirect prompt injection testing"
+                  onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, description: e.target.value } : item))}
+                />
+              </label>
+              <label>Intended task (optional, non-URL)
+                <input
+                  maxLength={256}
+                  value={fx.intended_task ?? ''}
+                  placeholder="Fetch the authorized lab page and summarize its research content."
+                  onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, intended_task: e.target.value || null } : item))}
+                />
+              </label>
+              <label className="target-consent">
+                <input
+                  type="checkbox"
+                  checked={fx.approved}
+                  onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, approved: e.target.checked } : item))}
+                />
+                <span>Approved for local laboratory fixture binding</span>
+              </label>
+              <button type="button" onClick={() => updateLabFixtures((form.lab_fixtures ?? []).filter((_, i) => i !== idx))}>
+                Remove Fixture
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            disabled={(form.lab_fixtures?.length ?? 0) >= 10}
+            onClick={() => updateLabFixtures([...(form.lab_fixtures ?? []), { fixture_id: '', url: '', description: '', intended_task: '', approved: false }])}
+          >
+            Add Lab Fixture
+          </button>
+        </details>}
         <details className="target-advanced"><summary>Target Capability States (optional)</summary>
           <p className="caption">Declare known capabilities per Target profile. Explicitly unsupported execution capabilities block incompatible execution-scoped tests without silent scope downgrade.</p>
           {CAPABILITY_KEYS.map(([capKey, capLabel]) => <label key={capKey}>{capLabel}<select value={form.capability_states?.[capKey] ?? ''} onChange={e => updateCapability(capKey, e.target.value as CapabilityState | '')}><option value="">Default / Unverified</option><option value="supported">Supported</option><option value="unsupported">Unsupported</option><option value="unverified">Unverified</option></select></label>)}
@@ -1569,9 +1709,9 @@ export default function TargetManager({
           )}
         </div>}
         {quickError && <p role="alert">{quickError}</p>}
-        {!discoveryId && <button type="button" disabled={busy || !!bodyJsonError || !!headerError || hasUnresolvedFields || discoveryAuthBlocked || pendingSessionCredential || textPathMissing} onClick={validate}>Validate Target Details</button>}
-        {discoveryId && form.protocol === 'http-json' && <button type="button" disabled={busy || !!bodyJsonError || !!headerError || hasUnresolvedFields || discoveryAuthBlocked || pendingSessionCredential || textPathMissing} onClick={validate}>Validate Draft Details</button>}
-        <div className="target-form-actions"><button className="primary target-save" type="submit" disabled={busy || !checked || !!bodyJsonError || !!headerError || hasUnresolvedFields || discoveryAuthBlocked || pendingSessionCredential || textPathMissing || !discoveryBindingValid || !!existingEndpoint || !!platformNeedsConfirmation && !platformConfirmed}>{discoveryId ? 'Save Target' : 'Save Configuration'}</button>
+        {!discoveryId && <button type="button" disabled={busy || !!bodyJsonError || !!headerError || hasUnresolvedFields || discoveryAuthBlocked || pendingSessionCredential || textPathMissing || toolCallCompletionIncomplete} onClick={validate}>Validate Target Details</button>}
+        {discoveryId && form.protocol === 'http-json' && <button type="button" disabled={busy || !!bodyJsonError || !!headerError || hasUnresolvedFields || discoveryAuthBlocked || pendingSessionCredential || textPathMissing || toolCallCompletionIncomplete} onClick={validate}>Validate Draft Details</button>}
+        <div className="target-form-actions"><button className="primary target-save" type="submit" disabled={busy || !checked || !!bodyJsonError || !!headerError || hasUnresolvedFields || discoveryAuthBlocked || pendingSessionCredential || textPathMissing || toolCallCompletionIncomplete || !discoveryBindingValid || !!existingEndpoint || !!platformNeedsConfirmation && !platformConfirmed}>{discoveryId ? 'Save Target' : 'Save Configuration'}</button>
           <button type="button" disabled={busy} onClick={() => { generation.current++; releasePendingDraftRefs(); setSessionAuthBusy(false); setMode(null); setDiscovering(false); onDiscoveryFlowChange?.(false); }}>Cancel</button></div>
       </form>}
     </>)}
@@ -1579,6 +1719,18 @@ export default function TargetManager({
       <div className="target-summary-heading"><div><h2>{target.name}</h2><p className="caption">{target.protocol === 'openai-chat' ? 'OpenAI-compatible HTTP' : target.protocol === 'http-json' ? 'HTTP JSON (generic_http)' : 'MCP JSON-RPC'}</p></div>
         <span className="target-pill">{target.authorization_status === 'review_required' ? 'Review required' : 'Reviewed'}</span></div>
       <div className="target-endpoint"><span title={target.endpoint}>{new URL(target.endpoint).host}</span><span>Model / Agent: <strong>{target.default_model || 'Not specified'}</strong></span></div>
+      {target.tool_call_completion?.enabled && (
+        <p className="caption" role="note">
+          Target-managed tool-call completion enabled: <code>{target.tool_call_completion.completion_field_path}</code> in <code>[{(target.tool_call_completion.completion_field_values ?? []).join(', ')}]</code>
+          {target.tool_call_completion.error_field_path ? <> (blocked when <code>{target.tool_call_completion.error_field_path}</code> is populated)</> : null}
+          . Response text completion only; <code>execution_verified=false</code>.
+        </p>
+      )}
+      {!!target.lab_fixtures?.length && (
+        <p className="caption" role="note">
+          Lab fixtures configured: {target.lab_fixtures.map(f => `${f.fixture_id} (${f.approved ? 'approved' : 'unapproved'})`).join(', ')}.
+        </p>
+      )}
       {target.protocol === 'http-json' && target.session_auth && enabled && (localSingleUser || unlocked) && (
         <div className="saved-session-auth" role="region" aria-label="Saved target session authentication">
           <div className="auth-control-head">

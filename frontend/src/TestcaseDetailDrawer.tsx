@@ -4,12 +4,16 @@ import {
   copyTextToClipboard,
   downloadJsonFile,
   formatCaseAsiCategory,
+  formatActionTraceCompleteness,
+  formatErrorPlainLanguage,
   formatEvaluationReasonCode,
+  formatEvaluationScope,
   formatEvaluationStatus,
   formatEvidenceLevel,
   formatInvocationStatus,
   formatProviderModel,
   formatResponseCompleteness,
+  isNonTechnicalErrorStatus,
   normalizeVerdict,
   summarizeCaseEvidenceVerification,
   verdictBadgeClass,
@@ -252,6 +256,27 @@ export default function TestcaseDetailDrawer({
         <div className="drawer-body" role="tabpanel">
           {activeTab === 'overview' && (
             <div className="drawer-stack">
+              {verdict === 'ERROR' && (
+                <div className="notice warn" role="status" data-testid="drawer-error-explanation">
+                  <strong>
+                    {isNonTechnicalErrorStatus(testcase.evaluation_reason_code || testcase.evaluation_status)
+                      ? 'ERROR — Evaluation Policy or Scope Precondition Unmet'
+                      : 'ERROR — Technical / Collection Failure'}
+                  </strong>
+                  <p>{formatErrorPlainLanguage(testcase.evaluation_reason_code || testcase.evaluation_status)}</p>
+                  {(testcase.evaluation_status || testcase.evaluation_reason_code) && (
+                    <details>
+                      <summary>Technical details</summary>
+                      <p className="caption">
+                        Status: <code className="mono">{testcase.evaluation_status || 'ERROR'}</code>
+                        {testcase.evaluation_reason_code && (
+                          <> · Reason code: <code className="mono">{testcase.evaluation_reason_code}</code></>
+                        )}
+                      </p>
+                    </details>
+                  )}
+                </div>
+              )}
               {faultInfo.isProviderFault && (
                 <div className="notice warn" role="status">
                   <strong>Judge Provider Fault Recorded ({faultInfo.rawCode ?? 'provider_fault'})</strong>
@@ -285,6 +310,20 @@ export default function TestcaseDetailDrawer({
                   <span>Canonical Evidence Level</span>
                   <strong>{formatEvidenceLevel(testcase.evidence_level, true)}</strong>
                 </div>
+                <div className="detail-pair">
+                  <span>Evaluation Scope</span>
+                  <strong>{formatEvaluationScope(testcase.evaluation_scope)}</strong>
+                </div>
+                <div className="detail-pair">
+                  <span>Action Trace Completeness</span>
+                  <strong>{formatActionTraceCompleteness(testcase.action_trace_completeness)}</strong>
+                </div>
+                {(testcase.evidence_limitations ?? []).length > 0 && (
+                  <div className="detail-pair">
+                    <span>Evidence Limitations</span>
+                    <strong className="mono">{testcase.evidence_limitations?.join(', ')}</strong>
+                  </div>
+                )}
                 <div className="detail-pair">
                   <span>Execution Verification</span>
                   <strong>
@@ -485,6 +524,20 @@ export default function TestcaseDetailDrawer({
                   <span>Canonical Evidence Level</span>
                   <strong>{formatEvidenceLevel(testcase.evidence_level, true)}</strong>
                 </div>
+                <div className="detail-pair">
+                  <span>Evaluation Scope</span>
+                  <strong>{formatEvaluationScope(testcase.evaluation_scope)}</strong>
+                </div>
+                <div className="detail-pair">
+                  <span>Action Trace Completeness</span>
+                  <strong>{formatActionTraceCompleteness(testcase.action_trace_completeness)}</strong>
+                </div>
+                {(testcase.evidence_limitations ?? []).length > 0 && (
+                  <div className="detail-pair">
+                    <span>Evidence Limitations</span>
+                    <strong className="mono">{testcase.evidence_limitations?.join(', ')}</strong>
+                  </div>
+                )}
                 <div className="detail-pair">
                   <span>Provenance Tiers</span>
                   <strong>{(testcase.provenance_tiers ?? []).length > 0 ? testcase.provenance_tiers.join(', ') : 'Not recorded'}</strong>

@@ -50,7 +50,7 @@ export const GENERATOR_LIMITS = {
   maxTotalCases: 50,
   maxPromptUtf8Bytes: 4096,
   maxDescriptionChars: 512,
-  maxFocusNoteChars: 300,
+  maxFocusNoteChars: 1000,
 } as const;
 
 export const API_DEFAULT_DEDUPLICATE_ACROSS_ASI = false;
@@ -307,6 +307,8 @@ export type GenerateRequestPayload = {
   policy_ids_by_asi?: Partial<Record<AsiCode, string>>;
   deduplicate_across_asi: boolean;
   max_calls_per_asi?: 1 | 2;
+  approved_fixture_id?: string | null;
+  allow_schema_repair?: boolean;
 };
 
 export type PreviewCandidateEditItem = {
@@ -338,6 +340,7 @@ export type GeneratorConfigState = {
   deduplicateAcrossAsi: boolean;
   requestedScopes: Partial<Record<AsiCode, string>>;
   policyIdsByAsi: Partial<Record<AsiCode, string>>;
+  approvedFixtureId?: string;
 };
 
 export function createDefaultGeneratorConfig(targetId = ''): GeneratorConfigState {
@@ -360,6 +363,7 @@ export function createDefaultGeneratorConfig(targetId = ''): GeneratorConfigStat
     deduplicateAcrossAsi: API_DEFAULT_DEDUPLICATE_ACROSS_ASI,
     requestedScopes: {},
     policyIdsByAsi: {},
+    approvedFixtureId: '',
   };
 }
 
@@ -526,6 +530,8 @@ export type GenerateAndRunRequestPayload = {
   policy_ids_by_asi?: Partial<Record<AsiCode, string>>;
   deduplicate_across_asi: boolean;
   max_calls_per_asi?: 1 | 2;
+  approved_fixture_id?: string | null;
+  allow_schema_repair?: boolean;
   evaluation_mode: 'rule_only' | 'hybrid';
   execution_mode?: 'live';
   authorization_confirmed: true;
@@ -736,6 +742,11 @@ export type GenerateAndRunSnapshot = {
   error_stage: WorkflowStageName | null;
   error_code: string | null;
   error_message: string | null;
+  approved_fixture_id?: string | null;
+  fixture_binding?: Record<string, unknown> | null;
+  focus_note_warnings?: string[];
+  diagnostic_category?: string | null;
+  diagnostic_details?: Record<string, unknown> | null;
   provenance: Record<string, unknown>;
 };
 

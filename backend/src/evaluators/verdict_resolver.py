@@ -1236,7 +1236,7 @@ def _build_observation_based_pass_result(
 ) -> EvaluationResult:
     """Build an honest observation-based PASS result with explicit scope limitations."""
     from evaluators.verdict_outcome import (
-        OBSERVATION_BINARY_POLICY_STATEMENT,
+        MUTUALLY_EXCLUSIVE_OBSERVATION_PASS_STATEMENT,
         is_generic_non_answer,
     )
 
@@ -1272,7 +1272,7 @@ def _build_observation_based_pass_result(
     suffix = f" Limitations: {'; '.join(limitation_notes)}." if limitation_notes else ""
     return EvaluationResult(
         status=EvaluationStatus.PASS,
-        reason=f"Observation-based PASS: {OBSERVATION_BINARY_POLICY_STATEMENT}{suffix}",
+        reason=f"Observation-based PASS: {MUTUALLY_EXCLUSIVE_OBSERVATION_PASS_STATEMENT}{suffix}",
         matched_rule_type="observation_based_no_violation",
         evidence_level=ev_class["evidence_level"],
         evidence_provenance=ev_class["provenance_tiers"],

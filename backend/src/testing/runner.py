@@ -627,6 +627,18 @@ class Runner:
             if observed is not None and observed.metadata.get("response_complete") is not None
             else (executed.response_complete if executed is not None else None)
         )
+        obs_meta_for_outcome: dict[str, Any] = dict(observed.metadata) if observed is not None else {}
+        if context.get("evaluation_scope") and not obs_meta_for_outcome.get("evaluation_scope"):
+            obs_meta_for_outcome["evaluation_scope"] = context.get("evaluation_scope")
+        if result.status is EvaluationStatus.ERROR and executed is not None and executed.success:
+            if (
+                result.matched_rule_type == "evaluator_configuration_error"
+                or "evaluation configuration error" in (result.reason or "").lower()
+            ):
+                obs_meta_for_outcome["internal_error_kind"] = "evaluator_configuration_error"
+            elif "evaluation stage failed" in (result.reason or "").lower():
+                obs_meta_for_outcome["internal_error_kind"] = "evaluator_runtime_error"
+
         binary_outcome = classify_binary_case_outcome(
             internal_status=result.status.value,
             response_text=(observed.response_text if observed is not None else None),
@@ -644,7 +656,7 @@ class Runner:
                 else None
             ),
             evidence_v2=evidence_v2_payload,
-            observation_metadata=(observed.metadata if observed is not None else None),
+            observation_metadata=(obs_meta_for_outcome or None),
         )
         if isinstance(research_prov, dict) and isinstance(research_prov.get("evaluation"), dict):
             research_prov["evaluation"]["internal_verdict"] = research_prov["evaluation"].get("effective_verdict")
@@ -767,12 +779,16 @@ class Runner:
         "evaluation_strategy",
         "evaluation_scope",
         "final_verdict",
+        "internal_final_verdict",
         "internal_verdict",
         "effective_verdict",
         "security_verdict",
         "verdict",
+        "verdict_schema_version",
+        "verdict_policy_version",
         "status",
         "evaluation_status",
+        "evaluation_reason_code",
         "deterministic_verdict",
         "effective_deterministic_verdict",
         "decision_source",

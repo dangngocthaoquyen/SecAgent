@@ -29,6 +29,7 @@ def resolve_response_completeness(
     truncated_flag: bool | None = None,
     configured_status_complete: bool | None = None,
     status_mapping_configured: bool = False,
+    target_managed_tool_call_complete: bool | None = None,
 ) -> bool | None:
     """Resolve tri-state target-reported response text completeness (True / False / None).
 
@@ -39,7 +40,8 @@ def resolve_response_completeness(
       response_complete=False, truncated=True, configured incomplete status, or
       finish_reason in {"length", "max_tokens", "content_filter"}).
     - None: Unknown/unverified completeness (e.g., missing/unknown finish_reason,
-      unmapped configured status, tool_calls/function_call stop, or
+      unmapped configured status, tool_calls/function_call stop without a satisfied
+      opt-in target-managed tool-call completion contract, or
       response_only_completion=False).
     """
     if body_complete is False or truncated_flag is True or explicit_response_complete is False:
@@ -72,6 +74,12 @@ def resolve_response_completeness(
 
     if normalized_reason == "stop":
         return True
+
+    if (
+        normalized_reason in NON_COMPLETION_FINISH_REASONS
+        and target_managed_tool_call_complete is True
+    ):
+        return True if body_complete is True else None
 
     if normalized_reason is not None:
         # Includes "tool_calls", "function_call", and any unknown vendor finish_reason.

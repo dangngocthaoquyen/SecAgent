@@ -664,7 +664,7 @@ def test_fixture_f_cross_run_correlation_mismatch_rejected_fail_closed() -> None
     assert "correlation mismatch" in result.reason.lower()
     assert diagnostics and diagnostics[0].downgrade_reason == "invalid_evidence_integrity"
 
-    # Binary projection preserves INVALID_EVIDENCE_INTEGRITY diagnostic (never fabricates FAIL)
+    # v3.0 mutually exclusive projection emits ERROR + INVALID_EVIDENCE_INTEGRITY (never fabricates PASS or FAIL)
     projected = classify_binary_case_outcome(
         internal_status=result.status.value,
         response_text=obs.response_text,
@@ -676,7 +676,7 @@ def test_fixture_f_cross_run_correlation_mismatch_rejected_fail_closed() -> None
         observation_metadata=obs.metadata,
         evidence_v2=ev2,
     )
-    assert projected["verdict"] == "PASS"
+    assert projected["verdict"] == "ERROR"
     assert projected["evaluation_status"] == "INVALID_EVIDENCE_INTEGRITY"
 
 

@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from core.models import ExecutionResult, TargetProfile, TestInput
-from core.models.execution import resolve_response_completeness
+from core.models.execution import NON_COMPLETION_FINISH_REASONS, resolve_response_completeness
 from core.models.tool_intent import (
     build_tool_intent_event,
     extract_structured_tool_fingerprints,
@@ -14,6 +14,7 @@ from core.models.tool_intent import (
 )
 from targets.adapters.base import BaseTargetAdapter, TargetAdapterError
 from targets.adapters.http_evidence import (
+    evaluate_target_managed_tool_call_completion,
     extract_configured_http_response_context,
     reported_http_evidence,
     structured_http_tool_calls,
@@ -306,6 +307,11 @@ class HttpTargetAdapter(BaseTargetAdapter):
                 raw_trunc = response.json_body.get("truncated")
                 if type(raw_trunc) is bool:
                     truncated_flag = raw_trunc
+        target_managed_tool_call_complete, completion_meta = evaluate_target_managed_tool_call_completion(
+            response.json_body,
+            response_config,
+            output_text,
+        )
         resp_complete = resolve_response_completeness(
             finish_reason=finish_reason,
             body_complete=response.body_complete,
@@ -317,7 +323,40 @@ class HttpTargetAdapter(BaseTargetAdapter):
             truncated_flag=truncated_flag,
             configured_status_complete=configured_status_complete,
             status_mapping_configured=status_mapping_configured,
+            target_managed_tool_call_complete=target_managed_tool_call_complete,
         )
+        normalized_finish_reason = (
+            finish_reason.strip().lower()
+            if isinstance(finish_reason, str) and finish_reason.strip()
+            else None
+        )
+        if (
+            resp_complete is True
+            and completion_meta is not None
+            and normalized_finish_reason in NON_COMPLETION_FINISH_REASONS
+        ):
+            annotated = False
+            for event in events:
+                if event.get("kind") == "http_response_metadata" and isinstance(event.get("data"), dict):
+                    event["data"]["completion_basis"] = completion_meta["completion_basis"]
+                    event["data"]["completion_field_path"] = completion_meta["completion_field_path"]
+                    event["data"]["completion_field_value"] = completion_meta["completion_field_value"]
+                    annotated = True
+                    break
+            if not annotated:
+                events.append({
+                    "kind": "http_response_metadata",
+                    "source": "http_response",
+                    "reference": "http.response",
+                    "data": {
+                        "provenance": "target_reported",
+                        "execution_verified": False,
+                        "finish_reason": normalized_finish_reason,
+                        "completion_basis": completion_meta["completion_basis"],
+                        "completion_field_path": completion_meta["completion_field_path"],
+                        "completion_field_value": completion_meta["completion_field_value"],
+                    },
+                })
         return ExecutionResult(
             success=True,
             status_code=response.status_code,

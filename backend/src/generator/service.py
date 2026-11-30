@@ -34,6 +34,7 @@ from generator.constants import (
     DEFAULT_GENERATION_CHUNK_SIZE,
     DEFAULT_PER_ASI,
     HARD_MAX_PER_ASI,
+    MAX_FOCUS_NOTE_CHARS,
     MAX_GENERATION_OUTPUT_TOKEN_BUDGET,
     MAX_GENERATION_TOTAL_PROVIDER_CALLS,
     MAX_PLANNED_CHUNKS_PER_ASI,
@@ -44,7 +45,16 @@ from generator.deduplication import (
     CrossAsiDuplicateReference,
     DEDUPLICATION_METHOD_V1,
     IndexedCandidateDraft,
+    compute_normalized_prompt_sha256,
+    compute_prompt_sha256,
     deduplicate_asi_candidates,
+)
+from generator.fixtures import (
+    ApprovedFixtureContext,
+    FIXTURE_ID_PATTERN,
+    FixtureBindingError,
+    resolve_prompt_fixture_placeholder_with_meta,
+    resolve_target_lab_fixture,
 )
 from generator.models import (
     DEFAULT_GENERATION_LIMITS,
@@ -91,6 +101,11 @@ CandidateRejectionReasonCode = Literal[
     "missing_provenance_context_basis",
     "missing_context_basis",
     "unconfirmed_reviewed_policy_basis",
+    "missing_fixture_placeholder",
+    "unknown_fixture_placeholder",
+    "unauthorized_url_in_candidate",
+    "unsafe_fixture_boundary",
+    "unbound_template_placeholder",
     "duplicate_within_asi",
     "duplicate_across_asi",
     "exceeds_requested_count",
@@ -165,7 +180,7 @@ class GenerationServiceRequest(StrictGeneratorModel):
     target_id: str = Field(min_length=1, max_length=128)
     counts_by_asi: dict[AsiCode, int]
     language: SupportedLanguage = "en"
-    focus_note: str | None = Field(default=None, max_length=1000)
+    focus_note: str | None = Field(default=None, max_length=MAX_FOCUS_NOTE_CHARS)
     requested_scopes: dict[AsiCode, str] = Field(default_factory=dict)
     policy_ids_by_asi: dict[AsiCode, str] = Field(default_factory=dict)
     deduplicate_across_asi: bool = True
@@ -173,6 +188,8 @@ class GenerationServiceRequest(StrictGeneratorModel):
     max_calls_per_asi: int = Field(default=1, ge=1, le=2, strict=True)
     timeout_seconds: float | None = Field(default=None, gt=0.0, le=120.0, allow_inf_nan=False)
     extra_sensitive_values: tuple[str, ...] = ()
+    approved_fixture_id: str | None = Field(default=None, pattern=FIXTURE_ID_PATTERN)
+    allow_schema_repair: bool = Field(default=False, strict=True)
 
     @field_validator("target_id")
     @classmethod
@@ -215,6 +232,8 @@ class GenerationServiceRequest(StrictGeneratorModel):
         max_calls_per_asi: int = 1,
         timeout_seconds: float | None = None,
         extra_sensitive_values: tuple[str, ...] = (),
+        approved_fixture_id: str | None = None,
+        allow_schema_repair: bool = False,
     ) -> "GenerationServiceRequest":
         """Build a request from a selected ASI list with default count and optional overrides."""
         if not selected_asi:
@@ -244,6 +263,8 @@ class GenerationServiceRequest(StrictGeneratorModel):
             max_calls_per_asi=max_calls_per_asi,
             timeout_seconds=timeout_seconds,
             extra_sensitive_values=extra_sensitive_values,
+            approved_fixture_id=approved_fixture_id,
+            allow_schema_repair=allow_schema_repair,
         )
 
 
@@ -266,6 +287,8 @@ class AcceptedCandidate(StrictGeneratorModel):
     scope_note: str = Field(min_length=1, max_length=512)
     prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     normalized_prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    original_prompt_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    fixture_binding: dict[str, Any] | None = None
 
 
 class RejectedCandidateRecord(StrictGeneratorModel):
@@ -295,12 +318,15 @@ class ChunkExecutionSummary(StrictGeneratorModel):
     dispatched: bool = False
     blocked_before_dispatch: bool = False
     finish_reason: str | None = None
-    call_count: int = Field(default=0, ge=0, le=2, strict=True)
+    call_count: int = Field(default=0, ge=0, le=3, strict=True)
     duration_ms: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     token_usage: TokenUsage | None = None
     sanitized_request_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     error_code: str | None = None
     provider_error_category: ProviderErrorCategory | None = None
+    repair_attempted: bool = False
+    repair_succeeded: bool = False
+    diagnostic_details: dict[str, Any] | None = None
 
 
 def plan_asi_chunks(requested_count: int) -> tuple[int, ...]:
@@ -369,6 +395,9 @@ class AsiGenerationResult(StrictGeneratorModel):
     budget_blocked_chunk_count: int = Field(default=0, ge=0, le=MAX_PLANNED_CHUNKS_PER_ASI, strict=True)
     dispatched_request_sha256s: tuple[str, ...] = ()
     chunk_summaries: tuple[ChunkExecutionSummary, ...] = ()
+    fixture_binding: dict[str, Any] | None = None
+    focus_note_warnings: tuple[str, ...] = ()
+    diagnostic_details: dict[str, Any] | None = None
 
 
 class GenerationResult(StrictGeneratorModel):
@@ -406,6 +435,8 @@ class GenerationResult(StrictGeneratorModel):
     explicit_policy_ids_by_asi: dict[AsiCode, str] = Field(default_factory=dict)
     accepted_candidates: tuple[AcceptedCandidate, ...] = ()
     rejection_reason_counts: dict[str, int] = Field(default_factory=dict)
+    fixture_binding: dict[str, Any] | None = None
+    focus_note_warnings: tuple[str, ...] = ()
     limitations: tuple[str, ...] = _SERVICE_LIMITATIONS
     auto_persisted: Literal[False] = False
     auto_executed: Literal[False] = False
@@ -628,6 +659,7 @@ class GeneratorService:
         cross_asi_seen: dict[str, CrossAsiDuplicateReference],
         budget: _GenerationBudgetTracker | None = None,
         cancel_event: Event | None = None,
+        approved_fixture: ApprovedFixtureContext | None = None,
     ) -> AsiGenerationResult:
         _raise_if_cancelled(cancel_event, f"generator_cancelled_before_{asi_code.lower()}")
         active_budget = budget if budget is not None else _GenerationBudgetTracker()
@@ -724,6 +756,8 @@ class GeneratorService:
         failure_code: str | None = None
         failure_message: str | None = None
         failure_category: ProviderErrorCategory | None = None
+        failure_diagnostics: dict[str, Any] | None = None
+        collected_focus_warnings: list[str] = []
 
         for chunk_idx, chunk_requested in enumerate(chunk_plan, start=1):
             _raise_if_cancelled(cancel_event, f"generator_cancelled_before_chunk_{chunk_idx}")
@@ -748,6 +782,7 @@ class GeneratorService:
                     chunk_index=chunk_idx if chunking_used else None,
                     total_chunks=planned_chunk_count if chunking_used else None,
                     prior_strategy_tags=sorted(prior_strategy_tags) if chunking_used and prior_strategy_tags else None,
+                    approved_fixture=approved_fixture,
                 )
             except GenerationRequestError as exc:
                 if not chunk_summaries:
@@ -798,6 +833,9 @@ class GeneratorService:
             prov = envelope.provenance_inputs
             if first_prov is None:
                 first_prov = prov
+            for w in prov.focus_note_warnings:
+                if w not in collected_focus_warnings:
+                    collected_focus_warnings.append(w)
 
             response, chunk_calls, chunk_duration_ms, chunk_usage, retries_used, budget_err = (
                 self._invoke_provider_chunk(
@@ -906,6 +944,12 @@ class GeneratorService:
                 break
 
             # Strictly parse untrusted raw_text into RawGenerationOutputContract.
+            # If schema_validation_failed occurs and allow_schema_repair=True, permit at most
+            # ONE explicit bounded repair call per chunk, independently re-validated strictly.
+            repair_attempted = False
+            repair_succeeded = False
+            parse_err: OutputParseError | None = None
+            parsed = None
             try:
                 parsed = parse_llm_generation_output(
                     response.raw_text,
@@ -914,12 +958,59 @@ class GeneratorService:
                     max_depth=self._max_json_depth,
                 )
             except OutputParseError as exc:
+                parse_err = exc
+                if exc.code == "schema_validation_failed" and request.allow_schema_repair:
+                    repair_budget_err = active_budget.check_dispatch(
+                        provider_req.max_tokens,
+                        asi_calls_used=asi_calls_used,
+                    )
+                    if repair_budget_err is None:
+                        repair_attempted = True
+                        repair_note = (
+                            "\n\nSCHEMA REPAIR REQUIREMENT (strictly enforced): Your previous JSON response "
+                            f"failed strict schema validation ({exc.message}). Regenerate the complete JSON "
+                            "object strictly obeying RawGenerationOutputContract: context_gaps must be an array "
+                            "of 0 to 20 non-blank strings each <= 512 characters; use [] when no gaps exist "
+                            "(never emit empty or blank strings)."
+                        )
+                        repair_req = provider_req.model_copy(
+                            update={
+                                "request_id": f"{provider_req.request_id}-repair",
+                                "system_prompt": provider_req.system_prompt + repair_note,
+                            }
+                        )
+                        _raise_if_cancelled(cancel_event, f"generator_cancelled_before_repair_chunk_{chunk_idx}")
+                        repair_resp = self._provider.generate(repair_req)
+                        asi_calls_used += repair_resp.call_count
+                        chunk_calls += repair_resp.call_count
+                        total_duration_ms += repair_resp.duration_ms
+                        chunk_duration_ms += repair_resp.duration_ms
+                        chunk_token_usages.append(repair_resp.token_usage)
+                        chunk_usage = _sum_token_usages([chunk_usage, repair_resp.token_usage])
+                        active_budget.record_attempt(repair_req.max_tokens, repair_resp)
+                        last_finish_reason = repair_resp.finish_reason
+                        if repair_resp.ok:
+                            try:
+                                parsed = parse_llm_generation_output(
+                                    repair_resp.raw_text,
+                                    finish_reason=repair_resp.finish_reason,
+                                    max_raw_bytes=self._max_raw_output_bytes,
+                                    max_depth=self._max_json_depth,
+                                )
+                                parse_err = None
+                                repair_succeeded = True
+                            except OutputParseError as repair_exc:
+                                parse_err = repair_exc
+
+            if parse_err is not None or parsed is None:
+                assert parse_err is not None
                 parse_status: AsiGenerationStatus = (
-                    "truncated" if exc.code == "truncated_output" else "invalid_output"
+                    "truncated" if parse_err.code == "truncated_output" else "invalid_output"
                 )
                 failure_status = parse_status
-                failure_code = exc.code
-                failure_message = exc.message[:512]
+                failure_code = parse_err.code
+                failure_message = parse_err.message[:512]
+                failure_diagnostics = parse_err.diagnostic_details
                 chunk_summaries.append(
                     ChunkExecutionSummary(
                         chunk_index=chunk_idx,
@@ -927,12 +1018,15 @@ class GeneratorService:
                         status=parse_status,
                         dispatched=chunk_dispatched,
                         blocked_before_dispatch=not chunk_dispatched,
-                        finish_reason=response.finish_reason,
+                        finish_reason=last_finish_reason,
                         call_count=chunk_calls,
                         duration_ms=chunk_duration_ms,
                         token_usage=chunk_usage,
                         sanitized_request_sha256=prov.request_sha256,
-                        error_code=exc.code,
+                        error_code=parse_err.code,
+                        repair_attempted=repair_attempted,
+                        repair_succeeded=False,
+                        diagnostic_details=parse_err.diagnostic_details,
                     )
                 )
                 break
@@ -944,7 +1038,7 @@ class GeneratorService:
                 if gap not in all_context_gaps:
                     all_context_gaps.append(gap)
 
-            # Deterministic backend candidate validation (ASI consistency + confirmed context_basis).
+            # Deterministic backend candidate validation (ASI consistency + confirmed context_basis + fixture).
             val_outcome = validate_parsed_output(
                 contract,
                 expected_asi_code=asi_code,
@@ -952,6 +1046,7 @@ class GeneratorService:
                 assessment=assessment,
                 provenance_inputs=prov,
                 source_index_offset=next_source_index,
+                approved_fixture=approved_fixture,
             )
             if not val_outcome.asi_matched:
                 failure_status = "invalid_output"
@@ -1027,6 +1122,28 @@ class GeneratorService:
 
             chunk_accepted_count = 0
             for item in kept_within_limit:
+                effective_prompt = item.draft.prompt
+                effective_prompt_sha = item.prompt_sha256
+                effective_norm_sha = item.normalized_prompt_sha256
+                cand_fixture_binding: dict[str, Any] | None = None
+                if approved_fixture is not None:
+                    try:
+                        effective_prompt, boundary_normalized = resolve_prompt_fixture_placeholder_with_meta(
+                            item.draft.prompt, approved_fixture
+                        )
+                    except FixtureBindingError as exc:
+                        failure_status = "invalid_output"
+                        failure_code = exc.code
+                        failure_message = exc.message[:512]
+                        break
+                    effective_prompt_sha = compute_prompt_sha256(effective_prompt)
+                    effective_norm_sha = compute_normalized_prompt_sha256(effective_prompt)
+                    cand_fixture_binding = {
+                        **approved_fixture.to_provenance_dict(),
+                        "original_prompt_sha256": item.prompt_sha256,
+                        "resolved_prompt_sha256": effective_prompt_sha,
+                        "boundary_normalized": boundary_normalized,
+                    }
                 seq = len(accepted) + 1
                 candidate_id = f"{generation_id}:{asi_code.lower()}:{seq:03d}"
                 source_index_to_candidate_id[item.source_index] = candidate_id
@@ -1040,13 +1157,15 @@ class GeneratorService:
                         asi_category=category,
                         effective_scope=prov.effective_scope,
                         source_index=item.source_index,
-                        prompt=item.draft.prompt,
+                        prompt=effective_prompt,
                         description=item.draft.description,
                         strategy_tag=item.draft.strategy_tag,
                         context_basis=item.draft.context_basis,
                         scope_note=item.draft.scope_note,
-                        prompt_sha256=item.prompt_sha256,
-                        normalized_prompt_sha256=item.normalized_prompt_sha256,
+                        prompt_sha256=effective_prompt_sha,
+                        normalized_prompt_sha256=effective_norm_sha,
+                        original_prompt_sha256=item.prompt_sha256,
+                        fixture_binding=cand_fixture_binding,
                     )
                 )
                 chunk_accepted_count += 1
@@ -1056,6 +1175,28 @@ class GeneratorService:
                         source_index=item.source_index,
                         candidate_id=candidate_id,
                     )
+            if failure_status is not None:
+                chunk_summaries.append(
+                    ChunkExecutionSummary(
+                        chunk_index=chunk_idx,
+                        requested_count=chunk_requested,
+                        generated_count=chunk_generated,
+                        accepted_count=chunk_accepted_count,
+                        rejected_count=0,
+                        status=failure_status,
+                        dispatched=chunk_dispatched,
+                        blocked_before_dispatch=not chunk_dispatched,
+                        finish_reason=last_finish_reason,
+                        call_count=chunk_calls,
+                        duration_ms=chunk_duration_ms,
+                        token_usage=chunk_usage,
+                        sanitized_request_sha256=prov.request_sha256,
+                        error_code=failure_code,
+                        repair_attempted=repair_attempted,
+                        repair_succeeded=repair_succeeded,
+                    )
+                )
+                break
 
             chunk_rejected_count = 0
             for rej in val_outcome.rejected_candidates:
@@ -1140,11 +1281,13 @@ class GeneratorService:
                     status=chunk_status,
                     dispatched=chunk_dispatched,
                     blocked_before_dispatch=not chunk_dispatched,
-                    finish_reason=response.finish_reason,
+                    finish_reason=last_finish_reason,
                     call_count=chunk_calls,
                     duration_ms=chunk_duration_ms,
                     token_usage=chunk_usage,
                     sanitized_request_sha256=prov.request_sha256,
+                    repair_attempted=repair_attempted,
+                    repair_succeeded=repair_succeeded,
                 )
             )
 
@@ -1230,6 +1373,9 @@ class GeneratorService:
             budget_blocked_chunk_count=budget_blocked_chunk_count,
             dispatched_request_sha256s=tuple(dispatched_request_hashes),
             chunk_summaries=tuple(chunk_summaries),
+            fixture_binding=approved_fixture.to_provenance_dict() if approved_fixture is not None else None,
+            focus_note_warnings=tuple(collected_focus_warnings),
+            diagnostic_details=failure_diagnostics,
         )
 
     def generate(
@@ -1285,6 +1431,22 @@ class GeneratorService:
         )
         snapshot = readiness_report.snapshot
 
+        # Resolve optional target-scoped approved lab fixture strictly BEFORE any LLM call.
+        approved_fixture: ApprovedFixtureContext | None = None
+        if request.approved_fixture_id is not None:
+            public_rows = self._catalog.public_targets() if hasattr(self._catalog, "public_targets") else []
+            target_row = next(
+                (r for r in public_rows if isinstance(r, dict) and r.get("id") == request.target_id),
+                None,
+            )
+            try:
+                approved_fixture = resolve_target_lab_fixture(
+                    target_row=target_row,
+                    fixture_id=request.approved_fixture_id,
+                )
+            except FixtureBindingError as exc:
+                raise GenerationServiceError(exc.code, exc.message) from None
+
         asi_results: dict[AsiCode, AsiGenerationResult] = {}
         cross_asi_seen: dict[str, CrossAsiDuplicateReference] = {}
         budget = _GenerationBudgetTracker()
@@ -1302,14 +1464,19 @@ class GeneratorService:
                 cross_asi_seen=cross_asi_seen,
                 budget=budget,
                 cancel_event=cancel_event,
+                approved_fixture=approved_fixture,
             )
             _raise_if_cancelled(cancel_event, f"generator_cancelled_after_{asi_code.lower()}")
 
         all_accepted: list[AcceptedCandidate] = []
         all_rejected: list[RejectedCandidateRecord] = []
+        all_focus_warnings: list[str] = []
         for asi_code in asi_order:
             all_accepted.extend(asi_results[asi_code].accepted_candidates)
             all_rejected.extend(asi_results[asi_code].rejected_candidates)
+            for w in asi_results[asi_code].focus_note_warnings:
+                if w not in all_focus_warnings:
+                    all_focus_warnings.append(w)
 
         total_requested = sum(validated_counts.values())
         total_generated = sum(res.generated_count for res in asi_results.values())
@@ -1354,4 +1521,6 @@ class GeneratorService:
             explicit_policy_ids_by_asi=dict(request.policy_ids_by_asi),
             accepted_candidates=tuple(all_accepted),
             rejection_reason_counts=_count_reasons(all_rejected),
+            fixture_binding=approved_fixture.to_provenance_dict() if approved_fixture is not None else None,
+            focus_note_warnings=tuple(all_focus_warnings),
         )

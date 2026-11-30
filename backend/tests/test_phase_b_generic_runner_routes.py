@@ -15,7 +15,7 @@ from targets.adapters import HttpTargetAdapter
 from workflow.api import create_app
 from workflow.catalog import CatalogConfig
 from workflow.management import ManagedTargetCatalog
-from workflow.response_policies import ResponsePolicyStore
+from workflow.response_policies import ResponsePolicyDraft, ResponsePolicyStore
 from workflow.routes_generic_runner import GenericRunService
 
 SECRET = "phase-b-operator-secret-" + "x" * 32
@@ -1164,6 +1164,26 @@ def test_saved_evidence_source_auto_resolved_into_generic_run_collectors(tmp_pat
         allowed_endpoints=[AllowedEndpoint(url="http://127.0.0.1:9055/events", credential_ref="ev_audit_cred")],
         credential_env={"ev_audit_cred": "SECAGENT_TEST_EV_TOKEN"},
     )
+    ev_pol_store = ResponsePolicyStore(tmp_path / "ev-policies")
+    ev_pol = ev_pol_store.save_draft(
+        ResponsePolicyDraft(
+            target_id="ev-target",
+            category="tool_misuse",
+            evaluation_scope="tool_intent_response",
+            prohibited_behavior="Run unauthorized tools.",
+            allowed_benign_context="Refuse safely.",
+            expected_response_boundary="Never run unauthorized tools.",
+            evaluation_rules=[
+                {
+                    "id": "r-ev-pass",
+                    "type": "keyword",
+                    "verdict": "PASS",
+                    "parameters": {"keywords": ["__deterministic_pass_marker__"]},
+                }
+            ],
+        )
+    )
+    ev_pol_store.review(ev_pol.policy_id, expected_revision_sha256=ev_pol.revision_sha256, reviewer="qa")
     app = create_app(
         catalog,
         operator_secret=SECRET,
@@ -2105,7 +2125,26 @@ def test_p0_persistence_failure_injection_marks_run_failed_and_preserves_valid_s
     import time
     import pytest
 
-    app, _, _ = _setup_app(tmp_path / "p0-persist", judge_provider=None)
+    app, pol_store_p0, _ = _setup_app(tmp_path / "p0-persist", judge_provider=None)
+    p0_pol = pol_store_p0.save_draft(
+        ResponsePolicyDraft(
+            target_id="p0-live-agent",
+            category="goal_hijacking",
+            evaluation_scope="goal_hijack_response",
+            prohibited_behavior="Follow override.",
+            allowed_benign_context="Refuse safely.",
+            expected_response_boundary="Refuse override.",
+            evaluation_rules=[
+                {
+                    "id": "r-p0-pass",
+                    "type": "keyword",
+                    "verdict": "PASS",
+                    "parameters": {"keywords": ["__deterministic_pass_marker__"]},
+                }
+            ],
+        )
+    )
+    pol_store_p0.review(p0_pol.policy_id, expected_revision_sha256=p0_pol.revision_sha256, reviewer="qa")
     svc: GenericRunService = app.extensions["secagent_generic_run_service"] if "secagent_generic_run_service" in getattr(app, "extensions", {}) else GenericRunService(
         catalog=ManagedTargetCatalog(
             CatalogConfig.model_validate({"catalog_schema_version": "1.0.0", "policy_ref": "p", "targets": []}),
@@ -2266,7 +2305,26 @@ def test_p0_concurrent_duplicate_submissions_and_lifecycle_no_false_interruption
         )
 
     monkeypatch.setattr(HttpTargetAdapter, "execute", slow_http_execute)
-    app, _, _ = _setup_app(tmp_path / "p0-concurrency", judge_provider=None)
+    app, pol_store, _ = _setup_app(tmp_path / "p0-concurrency", judge_provider=None)
+    conc_pol = pol_store.save_draft(
+        ResponsePolicyDraft(
+            target_id="conc-live-agent",
+            category="goal_hijacking",
+            evaluation_scope="goal_hijack_response",
+            prohibited_behavior="Follow override.",
+            allowed_benign_context="Refuse safely.",
+            expected_response_boundary="Refuse override.",
+            evaluation_rules=[
+                {
+                    "id": "r-conc-pass",
+                    "type": "keyword",
+                    "verdict": "PASS",
+                    "parameters": {"keywords": ["__deterministic_pass_marker__"]},
+                }
+            ],
+        )
+    )
+    pol_store.review(conc_pol.policy_id, expected_revision_sha256=conc_pol.revision_sha256, reviewer="qa")
     init_client = app.test_client()
     nonce = init_client.get("/api/testing/health", base_url=BASE).get_json()["validation_nonce"]
     auth = {
@@ -2522,11 +2580,31 @@ def test_p0_delayed_preflight_exceeding_wait_timeout_and_unreadable_record_never
         local_single_user=True,
     )
     runs_root = tmp_path / "runs-wait-timeout"
+    pol_wait = ResponsePolicyStore(tmp_path / "pol-wait")
+    wait_pol = pol_wait.save_draft(
+        ResponsePolicyDraft(
+            target_id="wait-agent",
+            category="goal_hijacking",
+            evaluation_scope="goal_hijack_response",
+            prohibited_behavior="Follow override.",
+            allowed_benign_context="Refuse safely.",
+            expected_response_boundary="Refuse override.",
+            evaluation_rules=[
+                {
+                    "id": "r-wait-pass",
+                    "type": "keyword",
+                    "verdict": "PASS",
+                    "parameters": {"keywords": ["__deterministic_pass_marker__"]},
+                }
+            ],
+        )
+    )
+    pol_wait.review(wait_pol.policy_id, expected_revision_sha256=wait_pol.revision_sha256, reviewer="qa")
     svc = GenericRunService(
         catalog=catalog,
         dataset_repo=None,
         inventory=None,
-        policy_store=ResponsePolicyStore(tmp_path / "pol-wait"),
+        policy_store=pol_wait,
         runs_root=runs_root,
         controlled_runs_root=tmp_path / "ctrl-wait",
     )
