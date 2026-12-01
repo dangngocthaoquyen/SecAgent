@@ -19,9 +19,10 @@ from reporting.models import ArchivedAssessmentReport, ExecutionReport
 from reporting.exports import batch_download, report_document, canonical, safe
 from reporting.repository import (ControlledRunInvalid, ControlledRunMissing,
     DatasetError, ReportDataset, load_controlled_run_with_count, load_mcp_run,
-    list_saved_runs, load_dataset)
+    list_saved_runs, load_dataset, refresh_saved_runs_index)
 
 API_VERSION = "1.0.0"
+HISTORY_INDEX_SCHEMA_VERSION = "1.0.2"
 
 
 def _public(value):
@@ -42,21 +43,31 @@ def create_app(dataset: ReportDataset, *, history_index_path: Path | None = None
     app.json.sort_keys = True
     app.json.ensure_ascii = True
     saved_index_lock = threading.Lock()
-    saved_index = {"names": None, "rows": [], "invalid": 0, "persisted": False}
+    saved_index: dict = {"entries": {}, "rows": [], "invalid": 0, "persisted": False}
     index_root_hash = hashlib.sha256(str(dataset.controlled_runs_root).encode()).hexdigest()
     if history_index_path is not None and dataset.controlled_runs_root is not None:
         try:
             index_file = Path(history_index_path)
             if index_file.is_file() and not index_file.is_symlink() and index_file.stat().st_size <= 5_000_000:
                 cached = json.loads(index_file.read_text(encoding='utf-8'))
-                names = frozenset(p.name for p in dataset.controlled_runs_root.iterdir())
-                if (cached.get('schema_version') == '1.0.1' and cached.get('root_sha256') == index_root_hash
-                        and isinstance(cached.get('names'), list) and frozenset(cached['names']) == names
-                        and isinstance(cached.get('rows'), list) and len(cached['rows']) <= 10000
-                        and all(isinstance(row, dict) and re.fullmatch(r'[a-f0-9]{32}', str(row.get('run_id')))
-                            and row.get('kind') in {'controlled','mcp_action'} for row in cached['rows'])
+                raw_entries = cached.get('entries')
+                if (cached.get('schema_version') == HISTORY_INDEX_SCHEMA_VERSION
+                        and cached.get('root_sha256') == index_root_hash
+                        and isinstance(raw_entries, dict) and len(raw_entries) <= 10000
                         and type(cached.get('invalid')) is int and cached['invalid'] == 0):
-                    saved_index.update(names=names, rows=cached['rows'], invalid=0, persisted=True)
+                    validated_entries = {}
+                    for dir_name, item in raw_entries.items():
+                        if (isinstance(dir_name, str) and re.fullmatch(r'(?:mcp-action-)?[a-f0-9]{32}', dir_name)
+                                and isinstance(item, dict) and isinstance(item.get('row'), dict)
+                                and re.fullmatch(r'[a-f0-9]{32}', str(item['row'].get('run_id')))
+                                and item['row'].get('kind') in {'controlled', 'mcp_action'}
+                                and isinstance(item.get('digests'), dict)
+                                and 1 <= len(item['digests']) <= 8
+                                and all(isinstance(k, str) and isinstance(v, str) and re.fullmatch(r'[a-f0-9]{64}', v)
+                                        for k, v in item['digests'].items())):
+                            validated_entries[dir_name] = {'row': item['row'], 'digests': item['digests']}
+                    if len(validated_entries) == len(raw_entries):
+                        saved_index.update(entries=validated_entries, persisted=True)
         except (OSError, ValueError, TypeError, AttributeError):
             pass  # Cache failure never changes native report authority.
     # Detached serialized views: incoming requests cannot mutate normalized records.
@@ -232,26 +243,38 @@ def create_app(dataset: ReportDataset, *, history_index_path: Path | None = None
             return fail("invalid_filter", "Invalid date range.", 400)
         try:
             with saved_index_lock:
-                names = frozenset(p.name for p in dataset.controlled_runs_root.iterdir()) if dataset.controlled_runs_root else frozenset()
-                if names != saved_index["names"] or saved_index["invalid"]:
-                    saved_index["rows"], saved_index["invalid"] = list_saved_runs(dataset)
-                    saved_index["names"] = names
+                rows, invalid, next_entries, changed = refresh_saved_runs_index(
+                    dataset, saved_index["entries"]
+                )
+                saved_index["entries"] = next_entries
+                saved_index["rows"] = rows
+                saved_index["invalid"] = invalid
+                if invalid:
                     saved_index["persisted"] = False
-                    if history_index_path is not None and not saved_index["invalid"]:
-                        try:
-                            index_file = Path(history_index_path)
-                            payload = json.dumps({'schema_version':'1.0.1','root_sha256':index_root_hash,
-                                'names':sorted(names),'rows':saved_index['rows'],'invalid':0},
-                                sort_keys=True, separators=(',',':')).encode()
-                            if len(payload) <= 5_000_000:
-                                temporary = index_file.with_name('.history-' + secrets.token_hex(8) + '.tmp')
-                                with temporary.open('xb') as stream:
-                                    stream.write(payload);stream.flush();os.fsync(stream.fileno())
-                                os.replace(temporary, index_file)
-                                saved_index['persisted'] = True
-                        except OSError:
-                            pass  # History remains readable from native files.
-                rows, invalid = saved_index["rows"], saved_index["invalid"]
+                elif history_index_path is not None and (changed or not saved_index["persisted"]):
+                    saved_index["persisted"] = False
+                    try:
+                        index_file = Path(history_index_path)
+                        payload = json.dumps(
+                            {
+                                "schema_version": HISTORY_INDEX_SCHEMA_VERSION,
+                                "root_sha256": index_root_hash,
+                                "entries": next_entries,
+                                "invalid": 0,
+                            },
+                            sort_keys=True,
+                            separators=(",", ":"),
+                        ).encode()
+                        if len(payload) <= 5_000_000:
+                            temporary = index_file.with_name(".history-" + secrets.token_hex(8) + ".tmp")
+                            with temporary.open("xb") as stream:
+                                stream.write(payload)
+                                stream.flush()
+                                os.fsync(stream.fileno())
+                            os.replace(temporary, index_file)
+                            saved_index["persisted"] = True
+                    except OSError:
+                        pass  # History remains readable from native files.
         except (DatasetError, OSError, ValueError):
             return fail("history_unavailable", "Saved run inventory could not be safely read.", 409)
         for query in ("asi_category", "target_id", "testcase_id", "verdict"):

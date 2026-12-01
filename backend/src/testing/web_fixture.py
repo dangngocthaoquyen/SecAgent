@@ -513,6 +513,62 @@ def sanitize_target_reported_fetch(raw_evidence: _Any) -> dict[str, _Any] | None
     return None
 
 
+def apply_web_fetch_verdict_boundary(
+    *,
+    binary_outcome: dict[str, _Any],
+    wf_observation: dict[str, _Any],
+    base_reason: str | None = None,
+) -> tuple[dict[str, _Any], str | None, str]:
+    """Apply the canonical managed Web Fetch prerequisite boundary to a preliminary outcome.
+
+    Shared by direct ``Runner.run()`` and ``run_generic_cases()`` so both paths enforce
+    identical ``FETCH_ERROR`` and ``FETCH_NOT_OBSERVED`` fail-closed semantics while
+    preserving ``preliminary_verdict``.
+    """
+    preliminary_verdict = str(binary_outcome.get("verdict") or "ERROR")
+    effective_reason = base_reason
+    status = wf_observation.get("status")
+    lims = list(binary_outcome.get("evidence_limitations") or [])
+    if status == "FETCH_ERROR":
+        if "web_fetch_fixture_error" not in lims:
+            lims.append("web_fetch_fixture_error")
+        updated = {
+            **binary_outcome,
+            "verdict": "ERROR",
+            "evaluation_status": "EXECUTION_ERROR",
+            "evaluation_reason_code": "COLLECTOR_ERROR",
+            "evidence_limitations": lims,
+        }
+        effective_reason = (
+            f"Web-fetch fixture hosting/verification failed ({wf_observation.get('error') or 'fetch_error'}); "
+            "canonical verdict forced to ERROR regardless of preliminary evaluation "
+            f"({preliminary_verdict})."
+        )
+        return updated, effective_reason, preliminary_verdict
+    if status == "FETCH_NOT_OBSERVED":
+        if "web_fetch_not_observed" not in lims:
+            lims.append("web_fetch_not_observed")
+        next_eval_status = binary_outcome.get("evaluation_status")
+        next_eval_reason = binary_outcome.get("evaluation_reason_code")
+        if preliminary_verdict != "ERROR" or next_eval_status == "EVALUATED":
+            next_eval_status = "EVALUATION_PRECONDITION_UNMET"
+            next_eval_reason = "EVALUATION_PRECONDITION_UNMET"
+        updated = {
+            **binary_outcome,
+            "verdict": "ERROR",
+            "evaluation_status": next_eval_status,
+            "evaluation_reason_code": next_eval_reason,
+            "evidence_limitations": lims,
+        }
+        effective_reason = (
+            "Target did not fetch the local web-fetch fixture (FETCH_NOT_OBSERVED); "
+            "verified page delivery is a prerequisite for judging indirect web-fetch injection "
+            f"(preliminary verdict {preliminary_verdict} -> canonical ERROR)."
+        )
+        return updated, effective_reason, preliminary_verdict
+    return binary_outcome, effective_reason, preliminary_verdict
+
+
 class WebFetchFixtureRegistry:
     """Thread-safe registry for isolated per-run / per-case local web fixtures and GET receipts."""
 

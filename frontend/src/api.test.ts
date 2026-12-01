@@ -101,3 +101,58 @@ describe("Reporting contract boundary", () => {
     ).not.toMatch(/abcdef|secret=123|private|Bearer ABC/);
   });
 });
+
+
+describe("P1-01 canonical v3 ERROR support in Reporting contract & Overview", () => {
+  it("accepts v3 ERROR in parsePage and mixed PASS/FAIL/ERROR in parseOverview while preserving historical records without ERROR", () => {
+    const v3Page = {
+      ...page,
+      total: 3,
+      items: [
+        { ...page.items[0], historical_security_verdict: "PASS" },
+        { ...page.items[0], report_id: "execution:" + "b".repeat(64), historical_security_verdict: "FAIL" },
+        { ...page.items[0], report_id: "execution:" + "c".repeat(64), historical_security_verdict: "ERROR" },
+      ],
+    };
+    const parsedPage = parsePage(v3Page);
+    expect(parsedPage.items.map((i) => i.historical_security_verdict)).toEqual(["PASS", "FAIL", "ERROR"]);
+
+    const v3Overview = {
+      ...overview,
+      summary: {
+        ...overview.summary,
+        counts: {
+          ...overview.summary.counts,
+          recorded_execution_reports: 4,
+          security_verdicts: {
+            PASS: 2,
+            FAIL: 1,
+            ERROR: 1,
+            INCONCLUSIVE: 0,
+            unknown: 0,
+          },
+        },
+      },
+    };
+    const parsedOverview = parseOverview(v3Overview);
+    expect(parsedOverview.counts.security_verdicts.ERROR).toBe(1);
+
+    // Historical records without ERROR key stay valid and INCONCLUSIVE is NOT rewritten to ERROR
+    const histOverview = parseOverview(overview);
+    expect(histOverview.counts.security_verdicts.INCONCLUSIVE).toBe(1);
+    expect(histOverview.counts.security_verdicts.ERROR).toBeUndefined();
+  });
+
+  it("rejects malformed verdicts and invalid ERROR counts", () => {
+    expect(() =>
+      parsePage({
+        ...page,
+        items: [{ ...page.items[0], historical_security_verdict: "BOGUS" }],
+      }),
+    ).toThrow("contract");
+
+    const badOverview = structuredClone(overview);
+    (badOverview.summary.counts.security_verdicts as Record<string, unknown>).ERROR = -1;
+    expect(() => parseOverview(badOverview)).toThrow("contract");
+  });
+});

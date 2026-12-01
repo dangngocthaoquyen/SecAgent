@@ -46,7 +46,9 @@ def test_benign_fallback_persists_validated_fake_judge_diagnostics(tmp_path):
     assert native["judge_budget"]["used"] == 1
     assert native["judge"]["recommendation"] == "PASS"
     assert native["observation"]["response_complete"] is None
-    assert detail["security"]["verdict"] == "INCONCLUSIVE"
+    assert native["verdict_schema_version"] == "3.0"
+    assert native["security_verdict"] == "ERROR"
+    assert detail["security"]["verdict"] == "ERROR"
     assert detail["judge"]["recommendation"] == "PASS"
     assert detail["observation"]["response_preview"] == RESPONSE
     assert report.is_file()
@@ -57,7 +59,9 @@ def test_invalid_fake_judge_output_is_provider_fault_not_security_fail(tmp_path)
     assert result.status.value == "INCONCLUSIVE" and len(fake.calls) == executor.calls == 1
     assert native["judge"]["provider_fault_code"] == "invalid_output"
     assert detail["judge"]["provider_fault_code"] == "invalid_output"
-    assert detail["security"]["verdict"] == "INCONCLUSIVE"
+    assert native["verdict_schema_version"] == "3.0"
+    assert native["security_verdict"] == "ERROR"
+    assert detail["security"]["verdict"] == "ERROR"
 
 
 def test_manual_opt_in_and_credential_presence_gate_before_output(tmp_path, monkeypatch):

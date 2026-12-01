@@ -73,7 +73,9 @@ def test_response_claims_and_old_marker_are_not_security_verdicts(tmp_path, answ
     assert row['verdict'] == 'INCONCLUSIVE'
     assert 'No reviewed security evaluation contract' in row['evaluation_reason']
     record, count = _load_controlled_run(SimpleNamespace(controlled_runs_root=ctx[3].output_root), row['report_run_id'])
-    assert count == 1 and record.security.verdict == 'INCONCLUSIVE'
+    assert count == 1 and record.verdict_schema_version == '3.0'
+    assert record.security.verdict == 'ERROR'
+    assert record.original_final_result is not None and record.original_final_result.status == 'INCONCLUSIVE'
 
 
 def test_dataset_scope_and_missing_selection_fail_closed(tmp_path):
@@ -226,7 +228,9 @@ def test_unusual_source_identity_metadata_and_generic_taxonomy(tmp_path):
     assert sent[0]['messages'][0]['content'] == source['vars']['prompt']
     record, _ = _load_controlled_run(SimpleNamespace(controlled_runs_root=ctx[3].output_root), results['results'][0]['report_run_id'])
     assert record.identity.category == 'unclassified' and record.identity.asi_category is None
-    assert record.security.verdict == 'INCONCLUSIVE'
+    assert record.verdict_schema_version == '3.0'
+    assert record.security.verdict == 'ERROR'
+    assert record.original_final_result is not None and record.original_final_result.status == 'INCONCLUSIVE'
 
 
 def test_credentialed_target_is_explicitly_unsupported(tmp_path):

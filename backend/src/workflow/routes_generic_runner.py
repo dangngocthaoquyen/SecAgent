@@ -16,6 +16,7 @@ import re
 import secrets
 import shutil
 from threading import Event, RLock, Thread, local as thread_local
+from time import sleep
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -314,6 +315,18 @@ def _normalize_policy_ids_by_category(raw: Any) -> dict[str, str]:
             raise ValueError("generic_invalid_policy_binding")
         out[norm_cat] = raw_val.strip()
     return out
+
+
+def _extract_policy_ids_by_category(payload: Mapping[str, Any]) -> dict[str, str]:
+    """Read and merge optional policy_ids_by_asi and policy_ids_by_category bindings."""
+    by_asi = _normalize_policy_ids_by_category(payload.get("policy_ids_by_asi"))
+    by_cat = _normalize_policy_ids_by_category(payload.get("policy_ids_by_category"))
+    merged = dict(by_asi)
+    for cat, pid in by_cat.items():
+        if cat in merged and merged[cat] != pid:
+            raise ValueError("generic_invalid_policy_binding")
+        merged[cat] = pid
+    return merged
 
 
 class _StaticDiagnosticCollector:
@@ -1297,20 +1310,35 @@ class GenericRunService:
             return reviewed, None
         candidates = [
             p for p in self.policy_store.list_for_target(target_id, category=norm_category)
-            if p.review_status == "reviewed" and p.draft.evaluation_rules
+            if p.review_status == "reviewed"
         ]
         if not candidates and allow_fallback:
             candidates = [
                 p for p in self.policy_store.list_for_target("generic-stored-target", category=norm_category)
-                if p.review_status == "reviewed" and p.draft.evaluation_rules
+                if p.review_status == "reviewed"
             ]
         if not candidates:
             return None, None
-        chosen = candidates[-1]
-        try:
-            return self.policy_store.require_reviewed(chosen.policy_id, target_id=chosen.target_id), None
-        except ValueError:
+        ordered_candidates = sorted(
+            candidates,
+            key=lambda rec: (str(getattr(rec, "reviewed_at", None) or ""), str(rec.policy_id)),
+        )
+        verified_candidates = []
+        for rec in ordered_candidates:
+            try:
+                verified_candidates.append(
+                    self.policy_store.require_reviewed(rec.policy_id, target_id=rec.target_id)
+                )
+            except (FileNotFoundError, ValueError):
+                continue
+        if len(verified_candidates) > 1:
+            return None, "multiple_reviewed_policies_ambiguous"
+        if len(verified_candidates) == 0:
             return None, "policy_review_required"
+        chosen = verified_candidates[0]
+        if not chosen.draft.evaluation_rules:
+            return None, None
+        return chosen, None
 
     def _build_cases(
         self,
@@ -1955,8 +1983,9 @@ class GenericRunService:
         if not asi_category:
             raise ValueError("generic_asi_category_required")
         use_judge = bool(payload.get("use_judge", False))
-        policy_id = payload.get("policy_id")
-        policy_ids_by_cat = _normalize_policy_ids_by_category(payload.get("policy_ids_by_asi"))
+        raw_policy_id = payload.get("policy_id")
+        policy_id = raw_policy_id.strip() or None if isinstance(raw_policy_id, str) else raw_policy_id
+        policy_ids_by_cat = _extract_policy_ids_by_category(payload)
         target = self._resolve_target(
             mode=mode,
             target_id=target_id,
@@ -2154,13 +2183,20 @@ class GenericRunService:
 
     @staticmethod
     def _submission_fingerprint(payload: dict[str, Any], mode: str, target_id: str, asi_category: str, use_judge: bool) -> str:
+        raw_policy_id = payload.get("policy_id")
+        effective_policy_id = (
+            raw_policy_id.strip() or None
+            if isinstance(raw_policy_id, str)
+            else raw_policy_id
+        )
+        effective_policy_bindings = _extract_policy_ids_by_category(payload)
         canonical = {
             "mode": mode,
             "target_id": target_id,
             "asi_category": asi_category,
             "use_judge": use_judge,
-            "policy_id": payload.get("policy_id"),
-            "policy_ids_by_asi": payload.get("policy_ids_by_asi"),
+            "policy_id": effective_policy_id,
+            "policy_ids_by_asi": effective_policy_bindings or None,
             "dataset_id": payload.get("dataset_id"),
             "testcase_ids": list(payload.get("testcase_ids") or []),
             "cases": payload.get("cases"),
@@ -2395,8 +2431,9 @@ class GenericRunService:
             raise ValueError("generic_invalid_target_id")
         asi_category = str(payload.get("asi_category") or ("auto" if payload.get("dataset_id") else "")).strip()
         use_judge = bool(payload.get("use_judge", False))
-        policy_id = payload.get("policy_id")
-        policy_ids_by_cat = _normalize_policy_ids_by_category(payload.get("policy_ids_by_asi"))
+        raw_policy_id = payload.get("policy_id")
+        policy_id = raw_policy_id.strip() or None if isinstance(raw_policy_id, str) else raw_policy_id
+        policy_ids_by_cat = _extract_policy_ids_by_category(payload)
         async_execution = bool(payload.get("async_execution", False))
         submission_id_raw = payload.get("submission_id")
         submission_id: str | None = None
@@ -4716,7 +4753,7 @@ class GenericRunService:
         asi_category = str(parent_raw.get("asi_category") or "auto")
         use_judge = bool(parent_raw.get("use_judge", False))
         policy_id = parent_raw.get("policy_id")
-        parent_policy_ids_by_cat = _normalize_policy_ids_by_category(parent_raw.get("policy_ids_by_asi"))
+        parent_policy_ids_by_cat = _extract_policy_ids_by_category(parent_raw)
         parent_cap_states = (
             parent_raw.get("capability_states")
             if isinstance(parent_raw.get("capability_states"), dict)
@@ -5171,7 +5208,7 @@ class GenericRunService:
                 if "expected_session_credential_generation" in payload
                 else preview["session_credential_generation"]
             )
-            parent_policy_ids_by_cat = _normalize_policy_ids_by_category(parent_raw.get("policy_ids_by_asi"))
+            parent_policy_ids_by_cat = _extract_policy_ids_by_category(parent_raw)
             start_payload: dict[str, Any] = {
                 "authorization_confirmed": True,
                 "mode": preview["mode"],
@@ -5240,14 +5277,23 @@ class GenericRunService:
             return None
         run_dir = self.runs_root / run_id
         path = run_dir / "generic-run.json"
-        with self._lock:
+        persist_lock = self._get_run_persist_lock(run_id)
+        with persist_lock:
             if not path.is_file():
                 return None
-            try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
-            except Exception:
-                return None
-            is_in_progress = self._is_run_in_progress_locked(run_id)
+            raw: Any = None
+            for attempt in range(5):
+                try:
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        return None
+                    sleep(0.005)
+                except Exception:
+                    return None
+            with self._lock:
+                is_in_progress = self._is_run_in_progress_locked(run_id)
         if not isinstance(raw, dict):
             return None
         return self._enrich_loaded_run(run_id, raw, run_dir, is_in_progress=is_in_progress)
@@ -5451,7 +5497,7 @@ def register_generic_runner_routes(app, ctx) -> None:
         except (ValidationError, ValueError, json.JSONDecodeError) as exc:
             if str(exc) == "runner_worker_startup_failed":
                 return fail("runner_worker_startup_failed", 500)
-            code = str(exc) if (str(exc) == "credential_unavailable" or str(exc).startswith(("generic_", "policy_", "judge_", "dataset_", "unmapped_", "application_context_", "unverified_", "unreviewed_", "invalid_evaluation_rule_"))) else "generic_run_rejected"
+            code = str(exc) if (str(exc) in {"credential_unavailable", "multiple_reviewed_policies_ambiguous"} or str(exc).startswith(("generic_", "policy_", "judge_", "dataset_", "unmapped_", "application_context_", "unverified_", "unreviewed_", "invalid_evaluation_rule_"))) else "generic_run_rejected"
             status = 409 if code in {
                 "credential_unavailable",
                 "generic_session_credential_stale",
@@ -5460,6 +5506,7 @@ def register_generic_runner_routes(app, ctx) -> None:
                 "generic_target_execution_in_progress",
                 "policy_review_required",
                 "policy_category_mismatch",
+                "multiple_reviewed_policies_ambiguous",
                 "judge_provider_unavailable",
                 "unmapped_asi_category",
                 "application_context_stale",
@@ -5549,7 +5596,7 @@ def register_generic_runner_routes(app, ctx) -> None:
             if code == "generic_run_not_found":
                 return fail(code, 404)
             known = (
-                code == "credential_unavailable"
+                code in {"credential_unavailable", "multiple_reviewed_policies_ambiguous"}
                 or code.startswith((
                     "generic_",
                     "resume_",
@@ -5591,6 +5638,7 @@ def register_generic_runner_routes(app, ctx) -> None:
                 "resume_application_context_changed",
                 "policy_review_required",
                 "policy_category_mismatch",
+                "multiple_reviewed_policies_ambiguous",
                 "judge_provider_unavailable",
                 "unmapped_asi_category",
                 "application_context_stale",

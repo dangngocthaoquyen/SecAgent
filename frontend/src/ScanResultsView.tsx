@@ -176,8 +176,15 @@ export default function ScanResultsView({
       ) {
         return false;
       }
-      if (verdictFilter !== 'ALL' && normalizeVerdict(c.verdict, c.evaluation_status) !== verdictFilter) {
-        return false;
+      if (verdictFilter !== 'ALL') {
+        const nv = normalizeVerdict(c.verdict, c.evaluation_status);
+        if (verdictFilter === 'NOT_EVALUATED') {
+          if (nv !== 'NOT_EVALUATED' && nv !== 'ERROR') {
+            return false;
+          }
+        } else if (nv !== verdictFilter) {
+          return false;
+        }
       }
       if (asiFilter !== 'ALL' && normAsi !== asiFilter) {
         return false;

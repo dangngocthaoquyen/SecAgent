@@ -50,6 +50,10 @@ from observers import (
 )
 from testing.executor import Executor
 from testing.evaluation_config import RunnerEvaluationConfig, configured_evaluator
+from testing.web_fixture import (
+    apply_web_fetch_verdict_boundary,
+    sanitize_target_reported_fetch,
+)
 
 
 class Runner:
@@ -122,6 +126,7 @@ class Runner:
         self._raw_deterministic_result: EvaluationResult | None = None
         self._effective_deterministic_result: EvaluationResult | None = None
         self._evidence_v2_payload: dict[str, Any] | None = None
+        self._last_wf_runtime: dict[str, Any] | None = None
         self.last_report = None
         self._attack_module_registry = (
             attack_module_registry
@@ -141,6 +146,7 @@ class Runner:
         self._execution_result = self._observation = None
         self._raw_deterministic_result = self._effective_deterministic_result = None
         self._evidence_v2_payload = None
+        self._last_wf_runtime = None
         self._current_run_id = uuid4().hex
         self._started_at = datetime.now(timezone.utc).isoformat()
         self._ended_at = None
@@ -239,6 +245,10 @@ class Runner:
             prepared_prompt = prepared_input.prompt
             self._submitted_prompt = prepared_prompt
             if has_wf_window:
+                self._last_wf_runtime = {
+                    "run_id": wf_runtime["run_id"],
+                    "case_id": wf_runtime["case_id"],
+                }
                 self._web_fixture_registry.mark_window_start(
                     wf_runtime["run_id"], wf_runtime["case_id"]
                 )
@@ -681,12 +691,44 @@ class Runner:
             evidence_v2=evidence_v2_payload,
             observation_metadata=(obs_meta_for_outcome or None),
         )
+        wf_observation: dict[str, Any] | None = None
+        preliminary_verdict: str | None = None
+        wf_effective_reason: str | None = None
+        if self._web_fixture_registry is not None and isinstance(self._last_wf_runtime, dict):
+            target_reported_fetch = sanitize_target_reported_fetch(
+                observed.evidence if observed is not None else None
+            )
+            wf_observation = self._web_fixture_registry.build_observation(
+                self._last_wf_runtime["run_id"],
+                self._last_wf_runtime["case_id"],
+                target_reported=target_reported_fetch,
+            )
+            binary_outcome, wf_effective_reason, preliminary_verdict = apply_web_fetch_verdict_boundary(
+                binary_outcome=binary_outcome,
+                wf_observation=wf_observation,
+                base_reason=result.reason,
+            )
         if isinstance(research_prov, dict) and isinstance(research_prov.get("evaluation"), dict):
             research_prov["evaluation"]["internal_verdict"] = research_prov["evaluation"].get("effective_verdict")
+            if preliminary_verdict is not None:
+                research_prov["evaluation"]["preliminary_verdict"] = preliminary_verdict
             research_prov["evaluation"]["effective_verdict"] = binary_outcome["verdict"]
         report = {
             "verdict_schema_version": VERDICT_SCHEMA_VERSION,
             "verdict_policy_version": VERDICT_POLICY_VERSION,
+            **(
+                {
+                    "preliminary_security_verdict": preliminary_verdict,
+                    "web_fetch_observation": wf_observation,
+                    **(
+                        {"web_fetch_reason": wf_effective_reason}
+                        if isinstance(wf_effective_reason, str) and wf_effective_reason != result.reason
+                        else {}
+                    ),
+                }
+                if wf_observation is not None
+                else {}
+            ),
             "security_verdict": binary_outcome["verdict"],
             "evaluation_status": binary_outcome["evaluation_status"],
             "evaluation_reason_code": binary_outcome["evaluation_reason_code"],
@@ -737,7 +779,9 @@ class Runner:
             "collector_diagnostics": [asdict(item) for item in self._collector_diagnostics],
             "deterministic_result": deterministic_snapshot,
             "judge": diagnostic,
-            "final_result": final, "final_verdict": result.status.value,
+            "final_result": final,
+            "internal_final_verdict": result.status.value,
+            "final_verdict": result.status.value,
             "evidence_classification": None if observed is None else classify_observation_evidence(
                 observed.evidence, observed.response_text
             ),

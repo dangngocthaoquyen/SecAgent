@@ -14,9 +14,20 @@ export default function Overview({
   const c = s.counts,
     verdicts = c.security_verdicts,
     total = c.recorded_execution_reports;
+  const errorCount = typeof verdicts.ERROR === "number" ? verdicts.ERROR : 0;
+  const hasErrors = errorCount > 0;
   const pass = total ? (verdicts.PASS / total) * 100 : 0,
     fail = total ? (verdicts.FAIL / total) * 100 : 0,
+    err = total ? (errorCount / total) * 100 : 0,
     inc = total ? (verdicts.INCONCLUSIVE / total) * 100 : 0;
+  const donutGradient = total
+    ? hasErrors
+      ? `conic-gradient(#24866a 0% ${pass}%, #cf5764 ${pass}% ${pass + fail}%, #b45309 ${pass + fail}% ${pass + fail + err}%, #dbac47 ${pass + fail + err}% ${pass + fail + err + inc}%, #a4afbd ${pass + fail + err + inc}% 100%)`
+      : `conic-gradient(#24866a 0% ${pass}%, #cf5764 ${pass}% ${pass + fail}%, #dbac47 ${pass + fail}% ${pass + fail + inc}%, #a4afbd ${pass + fail + inc}% 100%)`
+    : "#e8ecf1";
+  const legendKeys = hasErrors
+    ? ["PASS", "FAIL", "ERROR", "INCONCLUSIVE", "unknown"]
+    : ["PASS", "FAIL", "INCONCLUSIVE", "unknown"];
   return (
     <>
       <div className="page-title">
@@ -74,6 +85,14 @@ export default function Overview({
           note="Historical security failure recorded"
           tone="danger"
         />
+        {hasErrors && (
+          <Metric
+            label="Evaluation ERROR"
+            value={errorCount}
+            note="Execution, Judge, or precondition error (not evaluated as PASS/FAIL)"
+            tone="warning"
+          />
+        )}
         <Metric
           label="INCONCLUSIVE"
           value={verdicts.INCONCLUSIVE}
@@ -96,11 +115,13 @@ export default function Overview({
             <div
               className="donut"
               role="img"
-              aria-label={`Verdicts: ${verdicts.PASS} PASS, ${verdicts.FAIL} FAIL, ${verdicts.INCONCLUSIVE} INCONCLUSIVE, ${verdicts.unknown} unknown`}
+              aria-label={
+                hasErrors
+                  ? `Verdicts: ${verdicts.PASS} PASS, ${verdicts.FAIL} FAIL, ${errorCount} ERROR, ${verdicts.INCONCLUSIVE} INCONCLUSIVE, ${verdicts.unknown} unknown`
+                  : `Verdicts: ${verdicts.PASS} PASS, ${verdicts.FAIL} FAIL, ${verdicts.INCONCLUSIVE} INCONCLUSIVE, ${verdicts.unknown} unknown`
+              }
               style={{
-                background: total
-                  ? `conic-gradient(#24866a 0% ${pass}%, #cf5764 ${pass}% ${pass + fail}%, #dbac47 ${pass + fail}% ${pass + fail + inc}%, #a4afbd ${pass + fail + inc}% 100%)`
-                  : "#e8ecf1",
+                background: donutGradient,
               }}
             >
               <div>
@@ -109,10 +130,10 @@ export default function Overview({
               </div>
             </div>
             <ul className="legend">
-              {["PASS", "FAIL", "INCONCLUSIVE", "unknown"].map((v) => (
+              {legendKeys.map((v) => (
                 <li key={v}>
                   <Badge value={v} />
-                  <b>{verdicts[v]}</b>
+                  <b>{v === "ERROR" ? errorCount : verdicts[v]}</b>
                 </li>
               ))}
             </ul>

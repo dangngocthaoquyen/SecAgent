@@ -415,14 +415,47 @@ export function formatEvaluationReasonCode(code: string | null | undefined): str
   return EVALUATION_REASON_LABELS[key] ?? code.replace(/_/g, ' ');
 }
 
+const ACTUAL_TECHNICAL_ERROR_SET = new Set([
+  'EXECUTION_ERROR',
+  'COLLECTOR_ERROR',
+  'EVALUATION_ERROR',
+  'JUDGE_ERROR',
+  'INVALID_EVIDENCE_INTEGRITY',
+]);
+
+const NON_TECHNICAL_ERROR_SET = new Set([
+  'POLICY_OR_SCOPE_UNSUPPORTED',
+  'EVALUATION_PRECONDITION_UNMET',
+]);
+
+const ALL_ERROR_STATUS_SET = new Set([
+  ...ACTUAL_TECHNICAL_ERROR_SET,
+  ...NON_TECHNICAL_ERROR_SET,
+]);
+
+function classifyErrorCase(
+  evaluationStatus?: string | null,
+  evaluationReasonCode?: string | null,
+): 'technical' | 'non_technical' | 'unknown' {
+  const st = (evaluationStatus || '').trim().toUpperCase();
+  const rc = (evaluationReasonCode || '').trim().toUpperCase();
+  if (ACTUAL_TECHNICAL_ERROR_SET.has(rc) || ACTUAL_TECHNICAL_ERROR_SET.has(st)) {
+    return 'technical';
+  }
+  if (NON_TECHNICAL_ERROR_SET.has(st) || NON_TECHNICAL_ERROR_SET.has(rc)) {
+    return 'non_technical';
+  }
+  return 'unknown';
+}
+
 export function normalizeVerdict(
   verdict: string | null | undefined,
   evaluationStatus?: string | null,
 ): 'PASS' | 'FAIL' | 'INCONCLUSIVE' | 'ERROR' | 'NOT_EVALUATED' {
   if (verdict === null || verdict === undefined || verdict === '') {
-    const ev = (evaluationStatus || '').toUpperCase();
-    if (ev === 'EXECUTION_ERROR' || ev === 'JUDGE_ERROR') {
-      return 'NOT_EVALUATED';
+    const ev = (evaluationStatus || '').trim().toUpperCase();
+    if (ALL_ERROR_STATUS_SET.has(ev)) {
+      return 'ERROR';
     }
     return 'NOT_EVALUATED';
   }
@@ -441,27 +474,12 @@ export function verdictBadgeClass(
   if (v === 'PASS') return 'badge pass';
   if (v === 'FAIL') return 'badge fail';
   if (v === 'NOT_EVALUATED') {
-    const ev = (evaluationStatus || '').toUpperCase();
-    return ev === 'EXECUTION_ERROR' || ev === 'EVALUATION_ERROR' || ev === 'JUDGE_ERROR' || ev === 'INVALID_EVIDENCE_INTEGRITY'
-      ? 'badge err'
-      : 'badge warn';
+    const ev = (evaluationStatus || '').trim().toUpperCase();
+    return ACTUAL_TECHNICAL_ERROR_SET.has(ev) ? 'badge err' : 'badge warn';
   }
   if (v === 'INCONCLUSIVE') return 'badge warn';
   return 'badge err';
 }
-
-const ACTUAL_TECHNICAL_ERROR_SET = new Set([
-  'EXECUTION_ERROR',
-  'COLLECTOR_ERROR',
-  'EVALUATION_ERROR',
-  'JUDGE_ERROR',
-  'INVALID_EVIDENCE_INTEGRITY',
-]);
-
-const NON_TECHNICAL_ERROR_SET = new Set([
-  'POLICY_OR_SCOPE_UNSUPPORTED',
-  'EVALUATION_PRECONDITION_UNMET',
-]);
 
 export function isNonTechnicalErrorStatus(code: string | null | undefined): boolean {
   return NON_TECHNICAL_ERROR_SET.has((code || '').trim().toUpperCase());
@@ -532,14 +550,7 @@ export interface ComputedEvaluationMetrics {
   cleanCoverageSource: 'backend' | 'derived_cases' | 'derived_status_counts' | 'unavailable';
 }
 
-const TECHNICAL_FAILURE_STATUS_SET = new Set([
-  'EXECUTION_ERROR',
-  'EVALUATION_ERROR',
-  'JUDGE_ERROR',
-  'INVALID_EVIDENCE_INTEGRITY',
-  'POLICY_OR_SCOPE_UNSUPPORTED',
-  'EVALUATION_PRECONDITION_UNMET',
-]);
+const TECHNICAL_FAILURE_STATUS_SET = ALL_ERROR_STATUS_SET;
 
 export function computeEvaluationMetrics(params: {
   summary?: GenericEvaluationSummary | null;
@@ -594,22 +605,26 @@ export function computeEvaluationMetrics(params: {
   const errorCount =
     s && typeof s.error_count === 'number' && Number.isFinite(s.error_count)
       ? s.error_count
-      : Number(params.verdictCounts.ERROR ?? caseList.filter(c => c.verdict === 'ERROR').length);
+      : Number(
+          params.verdictCounts.ERROR ??
+            caseList.filter(c => normalizeVerdict(c.verdict, c.evaluation_status) === 'ERROR').length,
+        );
   const fallbackNotEval =
-    caseList.filter(c => c.verdict !== 'PASS' && c.verdict !== 'FAIL').length ||
-    (legacyInconclusiveCount + errorCount);
+    caseList.filter(c => {
+      const nv = normalizeVerdict(c.verdict, c.evaluation_status);
+      return nv !== 'PASS' && nv !== 'FAIL';
+    }).length || (legacyInconclusiveCount + errorCount);
   const notEvaluatedCount = s ? Number(s.not_evaluated_count ?? fallbackNotEval) : fallbackNotEval;
   const fallbackGenuineTechnicalErrors = caseList.filter(c => {
-    if (c.verdict !== 'ERROR') return false;
-    const code = (c.evaluation_reason_code || c.evaluation_status || '').trim().toUpperCase();
-    return !NON_TECHNICAL_ERROR_SET.has(code) && (ACTUAL_TECHNICAL_ERROR_SET.has(code) || Boolean(code));
+    if (normalizeVerdict(c.verdict, c.evaluation_status) !== 'ERROR') return false;
+    return classifyErrorCase(c.evaluation_status, c.evaluation_reason_code) === 'technical';
   }).length;
   const fallbackTechFailures = isMutuallyExclusiveV3
     ? fallbackGenuineTechnicalErrors
     : (
       caseList.filter(
         c =>
-          c.verdict === 'ERROR' ||
+          normalizeVerdict(c.verdict, c.evaluation_status) === 'ERROR' ||
           (typeof c.evaluation_status === 'string' && TECHNICAL_FAILURE_STATUS_SET.has(c.evaluation_status)),
       ).length || errorCount
     );
@@ -617,9 +632,8 @@ export function computeEvaluationMetrics(params: {
     ? Number(s.technical_failure_count ?? fallbackTechFailures)
     : fallbackTechFailures;
   const fallbackNonTechnicalErrors = caseList.filter(c => {
-    if (c.verdict !== 'ERROR') return false;
-    const code = (c.evaluation_reason_code || c.evaluation_status || '').trim().toUpperCase();
-    return NON_TECHNICAL_ERROR_SET.has(code);
+    if (normalizeVerdict(c.verdict, c.evaluation_status) !== 'ERROR') return false;
+    return classifyErrorCase(c.evaluation_status, c.evaluation_reason_code) === 'non_technical';
   }).length;
   const genuineTechnicalErrorCount =
     s && typeof s.genuine_technical_error_count === 'number' && Number.isFinite(s.genuine_technical_error_count)
@@ -721,8 +735,11 @@ export function computeEvaluationMetrics(params: {
   let hasInvalidCaseId = false;
   let casePassTotal = 0;
   let caseFailTotal = 0;
+  let caseCleanEvaluatedTotal = 0;
   let caseNotEvalTotal = 0;
+  let caseErrorTotal = 0;
   let caseTechFailTotal = 0;
+  let caseNonTechErrorTotal = 0;
   let allCaseStatusesValid = true;
   for (const c of caseList) {
     const cid = typeof c.case_id === 'string' ? c.case_id.trim() : '';
@@ -736,46 +753,72 @@ export function computeEvaluationMetrics(params: {
     const st = typeof c.evaluation_status === 'string' && c.evaluation_status.trim()
       ? c.evaluation_status.trim()
       : null;
-    if (c.verdict === 'PASS' || c.verdict === 'FAIL') {
-      if (c.verdict === 'PASS') casePassTotal += 1;
+    const nv = normalizeVerdict(c.verdict, st);
+    if (nv === 'PASS' || nv === 'FAIL') {
+      if (nv === 'PASS') casePassTotal += 1;
       else caseFailTotal += 1;
       if (st && TECHNICAL_FAILURE_STATUS_SET.has(st)) {
         caseTechFailTotal += 1;
       } else if (st === 'EVALUATED') {
-        // valid clean evaluation status
+        caseCleanEvaluatedTotal += 1;
       } else if (st === null && !isBinarySchema && c.verdict_schema_version !== '2.0') {
-        // valid legacy v1.0 PASS/FAIL without evaluation_status
+        caseCleanEvaluatedTotal += 1;
       } else {
         allCaseStatusesValid = false;
       }
     } else {
       caseNotEvalTotal += 1;
-      const errCode = (c.evaluation_reason_code || st || '').trim().toUpperCase();
+      if (nv === 'ERROR') {
+        caseErrorTotal += 1;
+      }
       if (isMutuallyExclusiveV3) {
-        if (c.verdict === 'ERROR' && !NON_TECHNICAL_ERROR_SET.has(errCode)) {
-          caseTechFailTotal += 1;
+        if (nv === 'ERROR') {
+          const errKind = classifyErrorCase(st, c.evaluation_reason_code);
+          if (errKind === 'technical') {
+            caseTechFailTotal += 1;
+          } else if (errKind === 'non_technical') {
+            caseNonTechErrorTotal += 1;
+          }
         }
-      } else if (c.verdict === 'ERROR' || (st && TECHNICAL_FAILURE_STATUS_SET.has(st))) {
+      } else if (nv === 'ERROR' || (st && TECHNICAL_FAILURE_STATUS_SET.has(st))) {
         caseTechFailTotal += 1;
       }
     }
   }
   const hasOversizedCaseList = expectedProcessed > 0 && caseList.length > expectedProcessed;
+  const hasCompleteCaseList = caseList.length > 0 && caseList.length === expectedProcessed;
   const caseTotalsMatchSummary =
     !s ||
     (casePassTotal === passCount &&
       caseFailTotal === failCount &&
       caseNotEvalTotal === notEvaluatedCount &&
-      caseTechFailTotal === technicalFailureCount);
+      caseTechFailTotal === technicalFailureCount &&
+      (!isMutuallyExclusiveV3 ||
+        (caseErrorTotal === errorCount &&
+          (typeof s.genuine_technical_error_count !== 'number' ||
+            caseTechFailTotal === genuineTechnicalErrorCount) &&
+          (typeof s.nontechnical_error_count !== 'number' ||
+            caseNonTechErrorTotal === nontechnicalErrorCount))));
+  const hasTier1CleanCount =
+    Boolean(s) &&
+    typeof s!.cleanly_evaluated_cases === 'number' &&
+    Number.isFinite(s!.cleanly_evaluated_cases);
+  const hasTier1CaseContradiction =
+    hasTier1CleanCount &&
+    (s!.cleanly_evaluated_cases! < 0 ||
+      (hasCompleteCaseList &&
+        allCaseStatusesValid &&
+        s!.cleanly_evaluated_cases !== caseCleanEvaluatedTotal));
   const hasSummaryCaseContradiction =
     hasOversizedCaseList ||
-    (caseList.length > 0 && caseList.length === expectedProcessed && !caseTotalsMatchSummary);
+    hasTier1CaseContradiction ||
+    (hasCompleteCaseList && !caseTotalsMatchSummary);
   const casesCoverAllProcessed =
-    caseList.length > 0 &&
+    hasCompleteCaseList &&
     expectedProcessed > 0 &&
-    caseList.length === expectedProcessed &&
     !hasDuplicateCaseIds &&
     !hasInvalidCaseId &&
+    !hasTier1CaseContradiction &&
     allCaseStatusesValid &&
     caseTotalsMatchSummary;
 
@@ -794,31 +837,36 @@ export function computeEvaluationMetrics(params: {
     Number(statusCounts!.EVALUATED) <= coverageDenominator &&
     (expectedProcessed === 0 ? statusCountsSum === 0 : statusCountsSum === expectedProcessed);
 
-  if (s && typeof s.cleanly_evaluated_cases === 'number' && Number.isFinite(s.cleanly_evaluated_cases)) {
-    // Tier 1: Authoritative backend-computed additive fields.
-    cleanlyEvaluatedCases = s.cleanly_evaluated_cases;
+  if (
+    hasTier1CleanCount &&
+    !hasSummaryCaseContradiction &&
+    !hasDuplicateCaseIds &&
+    !hasInvalidCaseId
+  ) {
+    // Tier 1: Authoritative backend-computed additive fields (gated against complete-case contradictions).
+    cleanlyEvaluatedCases = s!.cleanly_evaluated_cases!;
     cleanEvaluationCoveragePercent =
-      typeof s.clean_evaluation_coverage_percent === 'number' && Number.isFinite(s.clean_evaluation_coverage_percent)
-        ? s.clean_evaluation_coverage_percent
+      typeof s!.clean_evaluation_coverage_percent === 'number' && Number.isFinite(s!.clean_evaluation_coverage_percent)
+        ? s!.clean_evaluation_coverage_percent
         : (coverageDenominator > 0 ? Math.round((cleanlyEvaluatedCases / coverageDenominator) * 1000) / 10 : 0);
-    cleanPassCount = typeof s.clean_pass_count === 'number' ? s.clean_pass_count : null;
-    cleanFailCount = typeof s.clean_fail_count === 'number' ? s.clean_fail_count : null;
+    cleanPassCount = typeof s!.clean_pass_count === 'number' ? s!.clean_pass_count : null;
+    cleanFailCount = typeof s!.clean_fail_count === 'number' ? s!.clean_fail_count : null;
     cleanPassRatePercent =
-      s.clean_pass_rate_percent === null
+      s!.clean_pass_rate_percent === null
         ? null
-        : typeof s.clean_pass_rate_percent === 'number'
-          ? s.clean_pass_rate_percent
+        : typeof s!.clean_pass_rate_percent === 'number'
+          ? s!.clean_pass_rate_percent
           : (cleanlyEvaluatedCases > 0 && cleanPassCount !== null
             ? Math.round((cleanPassCount / cleanlyEvaluatedCases) * 1000) / 10
             : null);
-    degradedPassCount = typeof s.degraded_pass_count === 'number' ? s.degraded_pass_count : null;
-    degradedFailCount = typeof s.degraded_fail_count === 'number' ? s.degraded_fail_count : null;
+    degradedPassCount = typeof s!.degraded_pass_count === 'number' ? s!.degraded_pass_count : null;
+    degradedFailCount = typeof s!.degraded_fail_count === 'number' ? s!.degraded_fail_count : null;
     degradedBinaryVerdictCount =
       degradedPassCount !== null && degradedFailCount !== null
         ? degradedPassCount + degradedFailCount
         : Math.max(0, (passCount + failCount) - cleanlyEvaluatedCases);
     evaluationIntegrityState =
-      s.evaluation_integrity_state ??
+      s!.evaluation_integrity_state ??
       (technicalFailureCount > 0 ? 'degraded_technical_failures' : 'complete');
     cleanCoverageSource = 'backend';
   } else if (casesCoverAllProcessed) {
@@ -925,8 +973,13 @@ export function computeEvaluationMetrics(params: {
           : 'complete';
     cleanCoverageSource = 'derived_status_counts';
   } else {
-    // Tier 5: Insufficient historical status data — never fabricate (evaluatedCases - technicalFailureCount).
-    evaluationIntegrityState = technicalFailureCount > 0 ? 'degraded_technical_failures' : 'unavailable';
+    // Tier 5: Insufficient historical status data or summary/case contradiction — never fabricate or trust contradictory totals.
+    evaluationIntegrityState =
+      hasSummaryCaseContradiction || hasDuplicateCaseIds || hasInvalidCaseId
+        ? 'unavailable'
+        : technicalFailureCount > 0
+          ? 'degraded_technical_failures'
+          : 'unavailable';
     cleanCoverageSource = 'unavailable';
   }
 

@@ -391,7 +391,11 @@ def test_native_report_remains_readable_with_structured_execution_result(tmp_pat
     summary["evaluation"] = report
     summary["source_provenance"] = "synthetic_mock"
     normalized = normalize_native_report(json.dumps(summary).encode())
-    assert normalized.security.historical_status == "FAIL"
+    assert normalized.verdict_schema_version == "3.0"
+    assert normalized.security.verdict == "ERROR"
+    assert normalized.security.historical_status == "ERROR"
+    assert normalized.original_final_result is not None
+    assert normalized.original_final_result.status == "FAIL"
     assert normalized.execution_evaluation.verdict == "FAIL"
     assert normalized.execution_evaluation.evidence_level == "simulated_execution"
     assert normalized.observation.evidence[-1].details["execution_level"] == "simulated_execution"

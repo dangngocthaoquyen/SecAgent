@@ -339,17 +339,36 @@ def _native(document, source, r):
     is_v3_canonical_envelope = doc_verdict_schema == "3.0" or (
         verdict_schema_version == "3.0"
         and e.get("security_verdict") is not None
-        and e.get("final_verdict") == e.get("security_verdict")
-        and document.get("evaluation_status") in {None, e.get("security_verdict")}
     )
     if is_v3_canonical_envelope:
         # v3.0 mutually exclusive reports carry canonical PASS/FAIL/ERROR in security_verdict;
-        # raw final_result.status preserves internal multi-stage evaluator signals (e.g. INCONCLUSIVE).
-        v3_candidates = [
+        # raw Runner / report_builder / batch v3 reports may retain internal INCONCLUSIVE in
+        # final_verdict / document.evaluation_status while security_verdict is canonical ERROR.
+        canonical_candidates = [
             _status(v)
-            for v in (e.get("security_verdict"), document.get("security_verdict"), e.get("final_verdict"), document.get("evaluation_status"))
+            for v in (e.get("security_verdict"), document.get("security_verdict"))
             if v is not None
         ]
+        if len(set(canonical_candidates)) > 1:
+            raise NormalizationError("Conflicting v3.0 canonical verdicts.")
+        canonical_status = canonical_candidates[0] if canonical_candidates else None
+        internal_status = (
+            _status(e.get("internal_final_verdict"))
+            if e.get("internal_final_verdict") is not None
+            else (final.status if final is not None else None)
+        )
+        internal_projected_to_error = (
+            canonical_status == "ERROR"
+            and internal_status in {"PASS", "FAIL", "INCONCLUSIVE"}
+        )
+        v3_candidates = list(canonical_candidates)
+        for mirror in (e.get("final_verdict"), document.get("evaluation_status")):
+            if mirror is None:
+                continue
+            mirror_status = _status(mirror)
+            if internal_projected_to_error and mirror_status == internal_status:
+                continue
+            v3_candidates.append(mirror_status)
         if len(set(v3_candidates)) > 1:
             raise NormalizationError("Conflicting v3.0 canonical verdicts.")
         status = v3_candidates[0] if v3_candidates else None

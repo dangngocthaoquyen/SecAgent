@@ -1310,7 +1310,7 @@ class WebFetchFixtureCollector:
                     CollectorDiagnostic(
                         self.collector_id,
                         self.collector_kind,
-                        "no_match",
+                        "empty",
                         reason="no_registered_web_fixture_for_case",
                     )
                 ]
@@ -1335,7 +1335,7 @@ class WebFetchFixtureCollector:
                     CollectorDiagnostic(
                         self.collector_id,
                         self.collector_kind,
-                        "no_match",
+                        "uncorrelated" if rejected_count > 0 else "empty",
                         matched_count=0,
                         uncorrelated_count=rejected_count,
                         reason="web_fixture_get_not_observed",
@@ -1383,7 +1383,7 @@ class WebFetchFixtureCollector:
                 CollectorDiagnostic(
                     self.collector_id,
                     self.collector_kind,
-                    "matched",
+                    "collected",
                     matched_count=len(accepted_gets),
                     uncorrelated_count=rejected_count,
                     reason="verified_web_fixture_get_observed",

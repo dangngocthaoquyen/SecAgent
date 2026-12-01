@@ -190,7 +190,18 @@ def persist_batch_case_report(
 
     filename = f"native-{testcase_id}-{run_id}.secagent.json"
     report = run_dir / filename
-    _write_exclusive_sorted_json(report, summary)
+    persisted_summary = dict(summary)
+    eval_block = persisted_summary.get("evaluation")
+    if (
+        isinstance(eval_block, dict)
+        and eval_block.get("verdict_schema_version") == "3.0"
+        and eval_block.get("security_verdict") in {"PASS", "FAIL", "ERROR"}
+    ):
+        persisted_summary.setdefault("verdict_schema_version", eval_block["verdict_schema_version"])
+        if eval_block.get("verdict_policy_version"):
+            persisted_summary.setdefault("verdict_policy_version", eval_block["verdict_policy_version"])
+        persisted_summary.setdefault("security_verdict", eval_block["security_verdict"])
+    _write_exclusive_sorted_json(report, persisted_summary)
     report_hash = sha256(report.read_bytes()).hexdigest()
     summary_row: dict[str, Any] = {
         "workflow_schema_version": "1.0.0",

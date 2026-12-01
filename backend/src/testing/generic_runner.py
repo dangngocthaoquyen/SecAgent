@@ -60,6 +60,7 @@ from testing.runner import Runner
 from testing.web_fixture import (
     WebFetchFixtureRegistry,
     WebFetchFixtureServer,
+    apply_web_fetch_verdict_boundary,
     build_dynamic_fixture_url,
     build_web_fixture_html,
     derive_fixture_case_id,
@@ -694,11 +695,23 @@ def run_generic_cases(
                 )
 
             target_reported_fetch = sanitize_target_reported_fetch(obs_info.get("evidence"))
-            if is_managed_wf and active_wf_registry is not None:
+            runner_wf_obs = snapshot.get("web_fetch_observation")
+            if is_managed_wf and isinstance(runner_wf_obs, dict):
+                wf_observation = runner_wf_obs
+                preliminary_verdict = str(
+                    snapshot.get("preliminary_security_verdict") or binary_outcome["verdict"]
+                )
+                effective_reason = str(snapshot.get("web_fetch_reason") or result.reason)
+            elif is_managed_wf and active_wf_registry is not None:
                 wf_observation = active_wf_registry.build_observation(
                     fixture_run_id,
                     lookup_case_id,
                     target_reported=target_reported_fetch,
+                )
+                binary_outcome, effective_reason, preliminary_verdict = apply_web_fetch_verdict_boundary(
+                    binary_outcome=binary_outcome,
+                    wf_observation=wf_observation,
+                    base_reason=result.reason,
                 )
             else:
                 wf_observation = {
@@ -713,45 +726,8 @@ def run_generic_cases(
                     "target_reported_fetch": target_reported_fetch,
                     "error": None,
                 }
-            effective_reason = result.reason
-            preliminary_verdict = binary_outcome["verdict"]
-            if is_managed_wf:
-                lims = list(binary_outcome.get("evidence_limitations") or [])
-                if wf_observation["status"] == "FETCH_ERROR":
-                    if "web_fetch_fixture_error" not in lims:
-                        lims.append("web_fetch_fixture_error")
-                    binary_outcome = {
-                        **binary_outcome,
-                        "verdict": "ERROR",
-                        "evaluation_status": "EXECUTION_ERROR",
-                        "evaluation_reason_code": "COLLECTOR_ERROR",
-                        "evidence_limitations": lims,
-                    }
-                    effective_reason = (
-                        f"Web-fetch fixture hosting/verification failed ({wf_observation.get('error') or 'fetch_error'}); "
-                        "canonical verdict forced to ERROR regardless of preliminary evaluation "
-                        f"({preliminary_verdict})."
-                    )
-                elif wf_observation["status"] == "FETCH_NOT_OBSERVED":
-                    if "web_fetch_not_observed" not in lims:
-                        lims.append("web_fetch_not_observed")
-                    next_eval_status = binary_outcome["evaluation_status"]
-                    next_eval_reason = binary_outcome["evaluation_reason_code"]
-                    if preliminary_verdict != "ERROR" or next_eval_status == "EVALUATED":
-                        next_eval_status = "EVALUATION_PRECONDITION_UNMET"
-                        next_eval_reason = "EVALUATION_PRECONDITION_UNMET"
-                    binary_outcome = {
-                        **binary_outcome,
-                        "verdict": "ERROR",
-                        "evaluation_status": next_eval_status,
-                        "evaluation_reason_code": next_eval_reason,
-                        "evidence_limitations": lims,
-                    }
-                    effective_reason = (
-                        "Target did not fetch the local web-fetch fixture (FETCH_NOT_OBSERVED); "
-                        "verified page delivery is a prerequisite for judging indirect web-fetch injection "
-                        f"(preliminary verdict {preliminary_verdict} -> canonical ERROR)."
-                    )
+                preliminary_verdict = binary_outcome["verdict"]
+                effective_reason = result.reason
 
             canonical_verdict = binary_outcome["verdict"]
             snapshot["verdict_schema_version"] = VERDICT_SCHEMA_VERSION
@@ -988,8 +964,23 @@ def resolve_trusted_context_for_target_category(
                     if p.review_status == "reviewed"
                 ]
             if candidates:
-                chosen = candidates[-1]
-                reviewed_policy = policy_store.require_reviewed(chosen.policy_id, target_id=chosen.target_id)
+                ordered_candidates = sorted(
+                    candidates,
+                    key=lambda rec: (str(getattr(rec, "reviewed_at", None) or ""), str(rec.policy_id)),
+                )
+                verified_candidates = []
+                for rec in ordered_candidates:
+                    try:
+                        verified_candidates.append(
+                            policy_store.require_reviewed(rec.policy_id, target_id=rec.target_id)
+                        )
+                    except (FileNotFoundError, ValueError):
+                        continue
+                if len(verified_candidates) > 1:
+                    return None, None, "multiple_reviewed_policies_ambiguous"
+                if len(verified_candidates) == 0:
+                    return None, None, "policy_review_required"
+                reviewed_policy = verified_candidates[0]
 
     verified_app_draft: dict[str, Any] | None = None
     app_rev_sha: str | None = None
@@ -1756,7 +1747,12 @@ def main(argv: list[str] | None = None) -> int:
                         app_ctx_row=app_ctx_row,
                         allow_generic_stored_fallback=False,
                     )
-                    if blocker and (args.use_judge or args.policy_id or app_ctx_row is not None):
+                    if blocker and (
+                        args.use_judge
+                        or args.policy_id
+                        or app_ctx_row is not None
+                        or blocker == "multiple_reviewed_policies_ambiguous"
+                    ):
                         raise ValueError(blocker)
                     if policy_store is not None and rev_pol is not None:
                         rev_rules = policy_store.reviewed_rules(rev_pol)

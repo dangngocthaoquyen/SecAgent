@@ -1,5 +1,5 @@
-export type Verdict = "PASS" | "FAIL" | "INCONCLUSIVE" | null;
-export type SavedRunVerdict = Verdict | "ERROR";
+export type Verdict = "PASS" | "FAIL" | "ERROR" | "INCONCLUSIVE" | null;
+export type SavedRunVerdict = Verdict;
 export type Rate = {
   numerator: number | null;
   denominator: number;
@@ -129,6 +129,8 @@ function counts(v: unknown) {
   const verdicts = object(c.security_verdicts);
   for (const k of ["PASS", "FAIL", "INCONCLUSIVE", "unknown"])
     count(verdicts[k]);
+  if ("ERROR" in verdicts && verdicts.ERROR !== undefined)
+    count(verdicts.ERROR);
   const scope = object(c.confirmed_target_invocations);
   count(scope.reported_true);
   count(scope.unknown);
@@ -228,6 +230,7 @@ export function parsePage(v: unknown): Page {
     oneOf(r.historical_security_verdict, [
       "PASS",
       "FAIL",
+      "ERROR",
       "INCONCLUSIVE",
       null,
     ]);

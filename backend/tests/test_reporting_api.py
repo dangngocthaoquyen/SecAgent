@@ -514,3 +514,120 @@ def test_saved_runs_date_filtering_unknown_asi_error_mcp_and_corruption(tmp_path
 
     # /api/reports/executions must continue rejecting date_from/date_to as before.
     assert api.get("/api/reports/executions?date_from=2026-11-18").status_code == 400
+
+
+
+def test_a01_saved_runs_cache_invalidates_on_in_place_mutations_and_restart(tmp_path):
+    """A-01: Warm/persisted saved-run cache must never disagree with detail after in-place file mutations."""
+    import os
+
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+    index_path = tmp_path / "history-index.json"
+
+    def write_controlled(run_id, *, verdict="PASS", started_at="2026-11-20T10:00:00+00:00", atomic_replace=False):
+        d = runs_dir / run_id
+        d.mkdir(exist_ok=True)
+        row = native(
+            verdict,
+            run=f"exec-{run_id}",
+            testcase=f"TC-{run_id[:4]}",
+            target="target-1",
+            category="goal_hijacking",
+        )
+        row["evaluation"]["execution"]["started_at"] = started_at
+        raw = json.dumps(row).encode("utf-8")
+        digest = hashlib.sha256(raw).hexdigest()
+        fname = f"native-{run_id}.secagent.json"
+        summary_raw = json.dumps({
+            "run_id": run_id,
+            "report_persisted": True,
+            "report_file": fname,
+            "report_sha256": digest,
+            "native_execution_id": f"exec-{run_id}",
+            "testcase_id": f"TC-{run_id[:4]}",
+            "target_id": "target-1",
+            "target_request_count": 1,
+        }).encode("utf-8")
+        if atomic_replace:
+            tmp_rep = d / f".{fname}.tmp"
+            tmp_rep.write_bytes(raw)
+            os.replace(tmp_rep, d / fname)
+            tmp_sum = d / ".run-summary.tmp"
+            tmp_sum.write_bytes(summary_raw)
+            os.replace(tmp_sum, d / "run-summary.json")
+        else:
+            (d / fname).write_bytes(raw)
+            (d / "run-summary.json").write_bytes(summary_raw)
+        return d / fname, d / "run-summary.json", digest
+
+    r1 = "a" * 32
+    r2 = "b" * 32
+    rep1, sum1, dig1 = write_controlled(r1, verdict="PASS", started_at="2026-11-20T10:00:00+00:00")
+    write_controlled(r2, verdict="PASS", started_at="2026-11-20T11:00:00+00:00")
+
+    manifest_path = manifest(tmp_path)
+    change_manifest(manifest_path, lambda m: m.update(allowed_roots={"controlled": "runs"}, controlled_runs_root="controlled"))
+    dataset = load_dataset(manifest_path)
+    api = create_app(dataset, history_index_path=index_path).test_client()
+
+    # 1. Warm in-memory & persisted cache
+    warm = api.get("/api/reports/saved-runs").get_json()
+    assert warm["total"] == 2
+    assert warm["invalid_artifact_count"] == 0
+    assert warm["index_persisted"] is True
+    assert index_path.is_file()
+
+    # 2. Tamper report bytes in-place (same filename, same directory set) -> list & detail must BOTH reject
+    rep1.write_bytes(rep1.read_bytes() + b" ")
+    detail_tampered = api.get(f"/api/reports/runs/{r1}")
+    assert detail_tampered.status_code == 409
+    after_tamper = api.get("/api/reports/saved-runs").get_json()
+    assert after_tamper["total"] == 1
+    assert after_tamper["invalid_artifact_count"] == 1
+    assert [it["run_id"] for it in after_tamper["items"]] == [r2]
+
+    # 3. Same-name atomic replacement updating r1 from PASS -> FAIL (both report & summary validly updated)
+    _, _, dig1_fail = write_controlled(r1, verdict="FAIL", started_at="2026-11-20T10:00:00+00:00", atomic_replace=True)
+    after_replace = api.get("/api/reports/saved-runs").get_json()
+    assert after_replace["total"] == 2
+    assert after_replace["invalid_artifact_count"] == 0
+    by_id = {it["run_id"]: it for it in after_replace["items"]}
+    assert by_id[r1]["verdict"] == "FAIL"
+    assert by_id[r1]["report_sha256"] == dig1_fail
+    assert dig1_fail != dig1
+    detail_fail = api.get(f"/api/reports/runs/{r1}")
+    assert detail_fail.status_code == 200
+    assert detail_fail.get_json()["execution"]["security"]["verdict"] == "FAIL"
+    # Verdict filter & pagination reflect updated FAIL immediately
+    fail_only = api.get("/api/reports/saved-runs?verdict=FAIL&page=1&page_size=1").get_json()
+    assert fail_only["total"] == 1 and fail_only["items"][0]["run_id"] == r1
+    pass_only = api.get("/api/reports/saved-runs?verdict=PASS").get_json()
+    assert pass_only["total"] == 1 and pass_only["items"][0]["run_id"] == r2
+
+    # 4. Mutate only run-summary.json in-place (corrupted/partial JSON) -> list & detail both reject
+    sum1.write_text("{partial", encoding="utf-8")
+    assert api.get(f"/api/reports/runs/{r1}").status_code == 409
+    after_sum_corrupt = api.get("/api/reports/saved-runs").get_json()
+    assert after_sum_corrupt["total"] == 1
+    assert after_sum_corrupt["invalid_artifact_count"] == 1
+
+    # 5. Restore valid r1, warm & persist cache, then simulate restart + mutation while offline
+    write_controlled(r1, verdict="PASS", started_at="2026-11-20T10:00:00+00:00", atomic_replace=True)
+    re_warm = api.get("/api/reports/saved-runs").get_json()
+    assert re_warm["total"] == 2 and re_warm["invalid_artifact_count"] == 0 and re_warm["index_persisted"] is True
+
+    # Mutate r1 on disk before restarting a new Reporting API instance pointing at the same history_index_path
+    _, _, dig1_restart = write_controlled(r1, verdict="FAIL", started_at="2026-11-20T10:00:00+00:00", atomic_replace=True)
+    restarted_api = create_app(load_dataset(manifest_path), history_index_path=index_path).test_client()
+    after_restart = restarted_api.get("/api/reports/saved-runs").get_json()
+    assert after_restart["total"] == 2 and after_restart["invalid_artifact_count"] == 0
+    restarted_by_id = {it["run_id"]: it for it in after_restart["items"]}
+    assert restarted_by_id[r1]["verdict"] == "FAIL"
+    assert restarted_by_id[r1]["report_sha256"] == dig1_restart
+
+    # 6. Corrupted history-index.json on disk fails safely and rebuilds from native files
+    index_path.write_text("{corrupt-index", encoding="utf-8")
+    recovered_api = create_app(load_dataset(manifest_path), history_index_path=index_path).test_client()
+    recovered = recovered_api.get("/api/reports/saved-runs").get_json()
+    assert recovered["total"] == 2 and recovered["invalid_artifact_count"] == 0

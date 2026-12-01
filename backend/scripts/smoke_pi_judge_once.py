@@ -170,11 +170,16 @@ def main(argv=None) -> int:
         fault = fault.value
     valid = (budget.get("used") == 1 and judge.get("json_validation_status") == "valid"
              and fault is None and recommendation is not None)
+    expected_security_verdict = (
+        runner.last_report.get("security_verdict")
+        if isinstance(runner.last_report, dict) and runner.last_report.get("verdict_schema_version") == "3.0"
+        else result.status.value
+    )
     try:
         integrity = (detail is not None
                      and detail["source"]["file_byte_sha256"] == handoff["report_sha256"]
                      and detail["source"]["reported_provenance"] == "synthetic_mock"
-                     and detail["security"]["verdict"] == result.status.value
+                     and detail["security"]["verdict"] == expected_security_verdict
                      and detail["observation"]["response_preview"] == RESPONSE
                      and detail["judge"]["recommendation"] == recommendation
                      and detail["judge"]["provider_fault_code"] == fault

@@ -178,6 +178,15 @@ def run_native_report(
         testcase, target, evaluation, recording_executor.last_result, run_time
     )
     summary["evaluation"] = runner.last_report
+    if (
+        isinstance(runner.last_report, dict)
+        and runner.last_report.get("verdict_schema_version") == "3.0"
+        and runner.last_report.get("security_verdict") in {"PASS", "FAIL", "ERROR"}
+    ):
+        summary["verdict_schema_version"] = runner.last_report["verdict_schema_version"]
+        if runner.last_report.get("verdict_policy_version"):
+            summary["verdict_policy_version"] = runner.last_report["verdict_policy_version"]
+        summary["security_verdict"] = runner.last_report["security_verdict"]
     if source_provenance is not None:
         if source_provenance != "synthetic_mock":
             raise ValueError("Unsupported source provenance marker.")
