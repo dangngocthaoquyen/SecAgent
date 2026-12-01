@@ -1269,3 +1269,124 @@ def collect_target_evidence(
                 )
             )
     return combined
+
+
+class WebFetchFixtureCollector:
+    """Collector querying SecAgent's local WebFetchFixtureRegistry for verified GET receipts."""
+
+    collector_id = "web-fetch-fixture-collector"
+    collector_kind = "web_fetch_fixture"
+
+    def __init__(
+        self,
+        registry: Any,
+        *,
+        fixture_run_id: str | None = None,
+    ) -> None:
+        self._registry = registry
+        self._fixture_run_id = fixture_run_id
+
+    def collect(self, context: CollectorContext) -> CollectedEvidenceOutput:
+        if self._registry is None:
+            return CollectedEvidenceOutput(
+                diagnostics=[
+                    CollectorDiagnostic(
+                        self.collector_id,
+                        self.collector_kind,
+                        "error",
+                        reason="web_fixture_registry_unavailable",
+                    )
+                ]
+            )
+        run_id = self._fixture_run_id or context.run_id
+        entry = self._registry.get_entry(run_id, context.case_id)
+        if entry is None and self._fixture_run_id and context.run_id != self._fixture_run_id:
+            entry = self._registry.get_entry(context.run_id, context.case_id)
+            if entry is not None:
+                run_id = context.run_id
+        if entry is None:
+            return CollectedEvidenceOutput(
+                diagnostics=[
+                    CollectorDiagnostic(
+                        self.collector_id,
+                        self.collector_kind,
+                        "no_match",
+                        reason="no_registered_web_fixture_for_case",
+                    )
+                ]
+            )
+        if entry.error:
+            return CollectedEvidenceOutput(
+                diagnostics=[
+                    CollectorDiagnostic(
+                        self.collector_id,
+                        self.collector_kind,
+                        "error",
+                        uncorrelated_count=len(entry.rejected_events),
+                        reason=entry.error,
+                    )
+                ]
+            )
+        accepted_gets = [ev for ev in entry.get_events if ev.get("accepted") is True]
+        rejected_count = len(entry.rejected_events)
+        if not accepted_gets:
+            return CollectedEvidenceOutput(
+                diagnostics=[
+                    CollectorDiagnostic(
+                        self.collector_id,
+                        self.collector_kind,
+                        "no_match",
+                        matched_count=0,
+                        uncorrelated_count=rejected_count,
+                        reason="web_fixture_get_not_observed",
+                    )
+                ]
+            )
+        first_get = accepted_gets[0]
+        import hashlib as _hashlib
+
+        fp_digest = _hashlib.sha256(
+            f"{run_id}:{context.case_id}:{entry.token}:get".encode("utf-8")
+        ).hexdigest()[:16]
+        ev = Evidence(
+            kind="collector_receipt",
+            source="local_collector",
+            name="web_fetch_fixture_get",
+            reference=f"web-fixture:{run_id}:{context.case_id}",
+            data={
+                "provenance": "independent_local_collector",
+                "execution_verified": True,
+                "correlation_valid": True,
+                "correlation_status": "matched",
+                "correlation_strength": "strong",
+                "page_served": True,
+                "scope": "web_fetch",
+                "execution_semantics": "verified_runtime_effect",
+                "run_id": context.run_id,
+                "case_id": context.case_id,
+                "fixture_case_id": entry.case_id,
+                "execution_id": context.execution_id,
+                "fixture_run_id": run_id,
+                "target_id": entry.target_id,
+                "requested_url": entry.requested_url,
+                "observed_get": True,
+                "observed_at": first_get.get("received_at"),
+                "get_count": len(accepted_gets),
+                "source_peer": first_get.get("peer_ip"),
+                "payload_sha256": entry.payload_sha256,
+                "event_fingerprint": f"wf-fp-{fp_digest}",
+            },
+        )
+        return CollectedEvidenceOutput(
+            evidence=[ev],
+            diagnostics=[
+                CollectorDiagnostic(
+                    self.collector_id,
+                    self.collector_kind,
+                    "matched",
+                    matched_count=len(accepted_gets),
+                    uncorrelated_count=rejected_count,
+                    reason="verified_web_fixture_get_observed",
+                )
+            ],
+        )

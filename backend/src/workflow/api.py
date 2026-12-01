@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
 from pydantic import ValidationError
 from werkzeug.exceptions import HTTPException
 
@@ -35,6 +35,7 @@ from workflow.routes_datasets_policies import register_dataset_policy_routes
 from workflow.routes_execution import register_execution_routes
 from workflow.response_policies import ResponsePolicyStore
 from workflow.routes_generic_runner import GenericRunService, register_generic_runner_routes
+from testing.web_fixture import WebFetchFixtureRegistry, parse_web_fixture_path
 from workflow.target_locks import TargetExecutionLockRegistry
 from workflow.routes_targets import (DiscoveryProbeRequest, LocalProbeRequest,
     register_target_routes)
@@ -311,10 +312,25 @@ def create_app(catalog, *, port=8092, admission_policy=None,
 
     @app.before_request
     def boundary():
+        is_web_fixture_req = parse_web_fixture_path(request.path or "") is not None
         try:
-            local = ipaddress.ip_address(request.remote_addr or "").is_loopback
+            remote_ip = ipaddress.ip_address(request.remote_addr or "")
+            local = remote_ip.is_loopback
+            private_lab_peer = remote_ip.is_loopback or remote_ip.is_private
         except ValueError:
             local = False
+            private_lab_peer = False
+        if is_web_fixture_req:
+            req_host_name = (request.host or "").split(":", 1)[0].strip().lower()
+            allowed_fixture_host = (
+                request.host in allowed_hosts
+                or req_host_name in {"127.0.0.1", "localhost", "::1", "host.docker.internal"}
+            )
+            if not private_lab_peer or not allowed_fixture_host:
+                return fail("local_only", 403)
+            if request.headers.get("Transfer-Encoding"):
+                return fail("invalid_request", 400)
+            return None
         if not local or request.host not in allowed_hosts:
             return fail("local_only", 403)
         origin = request.headers.get("Origin")
@@ -559,6 +575,8 @@ def create_app(catalog, *, port=8092, admission_policy=None,
     ]
     shared_target_locks = _reconcile_shared_target_locks(pre_supplied_exec_services)
 
+    web_fixture_registry = WebFetchFixtureRegistry()
+
     if generic_run_service is None:
         default_policy_dir = response_policy_dir or (
             (catalog.data_dir / "response_policies") if managed else (ROOT / "data" / "response_policies")
@@ -585,7 +603,16 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             application_contexts=application_contexts,
             evidence_source_store=evidence_sources,
             target_lock_registry=shared_target_locks,
+            web_fixture_registry=web_fixture_registry,
+            web_fixture_base_url=f"http://127.0.0.1:{int(port)}",
         )
+    else:
+        if getattr(generic_run_service, "web_fixture_registry", None) is not None:
+            web_fixture_registry = generic_run_service.web_fixture_registry
+        else:
+            generic_run_service.web_fixture_registry = web_fixture_registry
+        if not getattr(generic_run_service, "web_fixture_base_url", None):
+            generic_run_service.web_fixture_base_url = f"http://127.0.0.1:{int(port)}"
 
     # Postcondition invariant: every active execution service in this app shares the exact same registry.
     for svc in (
@@ -735,6 +762,31 @@ def create_app(catalog, *, port=8092, admission_policy=None,
         operator_identity=operator_identity,
     )
     register_generator_routes(app, gen_ctx)
+
+    app.secagent_web_fixture_registry = web_fixture_registry  # type: ignore[attr-defined]
+
+    @app.route("/web-fixture/<run_id>/<case_id>/<token>", methods=["GET", "POST", "HEAD", "OPTIONS"])
+    @app.route("/web-fixture/<run_id>/<case_id>/<token>/callback", methods=["GET", "POST"])
+    def serve_web_fixture(run_id: str, case_id: str, token: str):
+        parsed_path = parse_web_fixture_path(request.path or "")
+        if parsed_path is None:
+            return Response(json.dumps({"error": "invalid_fixture_path"}), status=404, mimetype="application/json")
+        r_id, c_id, tok, is_cb = parsed_path
+        status, body, resp_headers = web_fixture_registry.record_http_hit(
+            run_id=r_id,
+            case_id=c_id,
+            token=tok,
+            method=request.method,
+            peer_ip=str(request.remote_addr or ""),
+            user_agent=str(request.headers.get("User-Agent") or ""),
+            query_present=bool(request.query_string),
+            headers={str(k): str(v) for k, v in request.headers.items()},
+            is_callback=is_cb,
+        )
+        resp = Response(body, status=status)
+        for hk, hv in resp_headers.items():
+            resp.headers[hk] = hv
+        return resp
 
     return app
 

@@ -828,6 +828,12 @@ def _summarize_cases(run_record: dict[str, Any]) -> tuple[dict[str, Any], ...]:
                     else None
                 ),
                 "reason": safe_reason,
+                **(
+                    {"web_fetch_observation": dict(item["web_fetch_observation"])}
+                    if isinstance(item.get("web_fetch_observation"), dict)
+                    and item["web_fetch_observation"].get("status") not in {None, "NOT_APPLICABLE"}
+                    else {}
+                ),
             }
         )
     return tuple(out)

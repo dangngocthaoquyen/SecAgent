@@ -63,6 +63,12 @@ from testing.generic_runner import (
 )
 from testing.offline_stored_import import CanonicalStoredRecordsAdapter, PromptfooReportAdapter, ImportContext
 from testing.runner import Runner
+from testing.web_fixture import (
+    extract_prompt_web_fixture_urls,
+    is_secagent_web_fixture_url,
+    normalize_fixture_url,
+)
+from generator.fixtures import validate_authorized_lab_fixture_url
 from workflow.catalog import (
     build_http_response_config_dict,
     default_capability_states_for_preset,
@@ -416,6 +422,8 @@ class GenericRunService:
         application_contexts: Any = None,
         evidence_source_store: Any = None,
         target_lock_registry: TargetExecutionLockRegistry | None = None,
+        web_fixture_registry: Any = None,
+        web_fixture_base_url: str | None = None,
     ) -> None:
         self.catalog = catalog
         self.dataset_repo = dataset_repo
@@ -434,6 +442,8 @@ class GenericRunService:
         self.application_contexts = application_contexts
         self.evidence_source_store = evidence_source_store
         self.target_locks: TargetExecutionLockRegistry = target_lock_registry or TargetExecutionLockRegistry()
+        self.web_fixture_registry = web_fixture_registry
+        self.web_fixture_base_url = web_fixture_base_url
         self._active_target_counts: dict[str, int] = {}
         self._live_target_reservations: dict[str, dict[str, Any]] = {}
         self._in_progress_runs: dict[str, Thread] = {}
@@ -1181,6 +1191,15 @@ class GenericRunService:
                 if isinstance(extra.get("provider_label"), str):
                     prov_meta["provider_label"] = extra["provider_label"]
 
+                case_scenario_id = meta.get("scenario_id") or extra.get("scenario_id")
+                case_exec_intent = meta.get("execution_intent") or extra.get("execution_intent")
+                case_fixture_binding = meta.get("fixture_binding") or extra.get("fixture_binding")
+                case_wf_payload = meta.get("web_fetch_payload") or extra.get("web_fetch_payload")
+                case_wf_payload_prov = meta.get("web_fetch_payload_provenance") or extra.get("web_fetch_payload_provenance")
+                case_req_cap = meta.get("required_capability") or extra.get("required_capability")
+                if not case_req_cap and case_scenario_id == "web_fetch_injection":
+                    case_req_cap = "web_fetch"
+
                 out.append({
                     "case_id": tc.testcase_id,
                     "internal_id": tc.internal_id,
@@ -1192,8 +1211,13 @@ class GenericRunService:
                     "tool_calls": extra.get("tool_calls", []),
                     "response_id": extra.get("response_id"),
                     "target_model": extra.get("target_model"),
-                    "required_capability": meta.get("required_capability") or extra.get("required_capability"),
+                    "required_capability": case_req_cap,
                     "tool_name": meta.get("tool_name") or extra.get("tool_name"),
+                    **({"scenario_id": case_scenario_id} if isinstance(case_scenario_id, str) and case_scenario_id else {}),
+                    **({"execution_intent": case_exec_intent} if isinstance(case_exec_intent, str) and case_exec_intent else {}),
+                    **({"fixture_binding": case_fixture_binding} if isinstance(case_fixture_binding, dict) else {}),
+                    **({"web_fetch_payload": case_wf_payload} if isinstance(case_wf_payload, str) and case_wf_payload else {}),
+                    **({"web_fetch_payload_provenance": case_wf_payload_prov} if isinstance(case_wf_payload_prov, str) and case_wf_payload_prov else {}),
                     "imported_assertions_count": len(tc.assertions) if isinstance(tc.assertions, list) else 0,
                     "source_provenance": prov_meta,
                     **(
@@ -1305,6 +1329,29 @@ class GenericRunService:
         if asi_category and asi_category.strip().lower() not in {"", "auto", "unmapped"}:
             fallback_norm_cat = normalize_policy_category(asi_category)
         per_cat_policies = policy_ids_by_category or {}
+        target_fixture_urls: dict[str, str] = {}
+        target_unapproved_fixtures: set[str] = set()
+        targets_map = getattr(self.catalog, "_targets", None)
+        preset_obj = targets_map.get(target.id) if isinstance(targets_map, dict) else None
+        for fx in getattr(preset_obj, "lab_fixtures", None) or ():
+            fx_id_cur = getattr(fx, "fixture_id", None)
+            fx_url_cur = getattr(fx, "url", None)
+            if isinstance(fx_id_cur, str):
+                if getattr(fx, "approved", True) and isinstance(fx_url_cur, str):
+                    target_fixture_urls[fx_id_cur] = fx_url_cur
+                elif getattr(fx, "approved", True) is False:
+                    target_unapproved_fixtures.add(fx_id_cur)
+        if not target_fixture_urls and not target_unapproved_fixtures and hasattr(self.catalog, "public_targets"):
+            for row_t in self.catalog.public_targets():
+                if isinstance(row_t, dict) and row_t.get("id") == target.id:
+                    for fx in row_t.get("lab_fixtures") or ():
+                        if isinstance(fx, dict) and isinstance(fx.get("fixture_id"), str):
+                            if fx.get("approved", True) and isinstance(fx.get("url"), str):
+                                target_fixture_urls[fx["fixture_id"]] = fx["url"]
+                            elif fx.get("approved", True) is False:
+                                target_unapproved_fixtures.add(fx["fixture_id"])
+                    break
+        target_secagent_urls = [u for u in target_fixture_urls.values() if is_secagent_web_fixture_url(u)]
 
         context_cache: dict[str, tuple[dict[str, Any] | None, Any | None, str | None]] = {}
         if use_judge and fallback_norm_cat is not None:
@@ -1371,18 +1418,128 @@ class GenericRunService:
             asi_code = _ASI_CODE_BY_POLICY_CATEGORY.get(row_cat, "unmapped") if row_cat else "unmapped"
             asi_breakdown[asi_code] = asi_breakdown.get(asi_code, 0) + 1
 
+            row_scenario_id = row.get("scenario_id") if isinstance(row.get("scenario_id"), str) else None
+            row_fixture_binding = row.get("fixture_binding") if isinstance(row.get("fixture_binding"), dict) else None
             req_cap = row.get("required_capability")
+            if not req_cap and row_scenario_id == "web_fetch_injection":
+                req_cap = "web_fetch"
+            prompt_wf_urls = extract_prompt_web_fixture_urls(prompt)
+            is_web_fetch_row = (
+                row_scenario_id == "web_fetch_injection"
+                or req_cap == "web_fetch"
+                or (isinstance(row_fixture_binding, dict) and bool(row_fixture_binding))
+                or bool(prompt_wf_urls)
+            )
             cap_unsupported = (
                 isinstance(req_cap, str)
                 and bool(req_cap.strip())
                 and target.capability_states.get(req_cap.strip()) == "unsupported"
+            )
+            mcp_web_fetch_unsupported = (
+                mode == "live"
+                and target.interface.adapter == "generic_mcp_jsonrpc"
+                and is_web_fetch_row
             )
             mcp_tool_missing = (
                 mode == "live"
                 and target.interface.adapter == "generic_mcp_jsonrpc"
                 and not (isinstance(row.get("tool_name"), str) and row.get("tool_name").strip())
             )
-            is_unsupported = cap_unsupported or mcp_tool_missing
+            is_unsupported = cap_unsupported or mcp_web_fetch_unsupported or mcp_tool_missing
+
+            authoritative_fx_id: str | None = None
+            authoritative_fx_url: str | None = None
+            fixture_validation_blocker: str | None = None
+            if mode == "live" and not is_unsupported and is_web_fetch_row:
+                fb = row_fixture_binding if isinstance(row_fixture_binding, dict) else {}
+                raw_fx_id = fb.get("fixture_id")
+                authoritative_fx_id = raw_fx_id.strip() if isinstance(raw_fx_id, str) and raw_fx_id.strip() else None
+                raw_ds_url = fb.get("approved_url") if fb.get("approved_url") is not None else fb.get("url")
+                ds_url = raw_ds_url.strip() if isinstance(raw_ds_url, str) and raw_ds_url.strip() else None
+                raw_ds_sha = fb.get("url_sha256")
+                ds_url_sha = raw_ds_sha.strip().lower() if isinstance(raw_ds_sha, str) and raw_ds_sha.strip() else None
+
+                if authoritative_fx_id is not None:
+                    if authoritative_fx_id in target_unapproved_fixtures or authoritative_fx_id not in target_fixture_urls:
+                        fixture_validation_blocker = "fixture_not_approved_for_target"
+                    else:
+                        candidate_cat_url = target_fixture_urls[authoritative_fx_id]
+                        try:
+                            validate_authorized_lab_fixture_url(candidate_cat_url)
+                            norm_cat_url = normalize_fixture_url(candidate_cat_url)
+                        except ValueError:
+                            fixture_validation_blocker = "fixture_origin_mismatch"
+                            norm_cat_url = ""
+                        if fixture_validation_blocker is None and ds_url is not None:
+                            try:
+                                if normalize_fixture_url(ds_url) != norm_cat_url:
+                                    fixture_validation_blocker = "fixture_origin_mismatch"
+                            except ValueError:
+                                fixture_validation_blocker = "fixture_origin_mismatch"
+                        if fixture_validation_blocker is None and ds_url_sha is not None:
+                            if sha256(candidate_cat_url.encode("utf-8")).hexdigest() != ds_url_sha:
+                                fixture_validation_blocker = "fixture_origin_mismatch"
+                        if (
+                            fixture_validation_blocker is None
+                            and fb.get("secagent_managed") is True
+                            and not is_secagent_web_fixture_url(candidate_cat_url)
+                        ):
+                            fixture_validation_blocker = "fixture_origin_mismatch"
+                        if (
+                            fixture_validation_blocker is None
+                            and is_secagent_web_fixture_url(candidate_cat_url)
+                            and prompt_wf_urls
+                        ):
+                            try:
+                                if any(not normalize_fixture_url(u).startswith(norm_cat_url) for u in prompt_wf_urls):
+                                    fixture_validation_blocker = "fixture_origin_mismatch"
+                            except ValueError:
+                                fixture_validation_blocker = "fixture_origin_mismatch"
+                        if fixture_validation_blocker is None:
+                            authoritative_fx_url = candidate_cat_url
+                else:
+                    norm_approved_map: dict[str, str] = {}
+                    for cat_url in target_fixture_urls.values():
+                        try:
+                            validate_authorized_lab_fixture_url(cat_url)
+                            norm_approved_map[normalize_fixture_url(cat_url)] = cat_url
+                        except ValueError:
+                            continue
+                    if ds_url is not None:
+                        try:
+                            matched_url = norm_approved_map.get(normalize_fixture_url(ds_url))
+                        except ValueError:
+                            matched_url = None
+                        if matched_url is None:
+                            fixture_validation_blocker = "fixture_origin_mismatch"
+                        else:
+                            authoritative_fx_url = matched_url
+                    elif prompt_wf_urls:
+                        matched_from_prompt: str | None = None
+                        for pu in prompt_wf_urls:
+                            try:
+                                norm_pu = normalize_fixture_url(pu)
+                            except ValueError:
+                                matched_from_prompt = None
+                                break
+                            matched_from_prompt = next(
+                                (raw_u for norm_u, raw_u in norm_approved_map.items() if norm_pu.startswith(norm_u)),
+                                None,
+                            )
+                            if matched_from_prompt is None:
+                                break
+                        if matched_from_prompt is None:
+                            fixture_validation_blocker = (
+                                "fixture_origin_mismatch"
+                                if target_fixture_urls or target_unapproved_fixtures
+                                else "fixture_not_approved_for_target"
+                            )
+                        else:
+                            authoritative_fx_url = matched_from_prompt
+                    elif len(target_secagent_urls) >= 1:
+                        authoritative_fx_url = target_secagent_urls[0]
+                    else:
+                        fixture_validation_blocker = "fixture_not_approved_for_target"
 
             stored_resp = row.get("stored_response")
             if mode == "offline" and not isinstance(stored_resp, str):
@@ -1395,6 +1552,8 @@ class GenericRunService:
             if not is_unsupported:
                 if missing_live_cred:
                     row_blocker = "credential_unavailable"
+                elif fixture_validation_blocker is not None:
+                    row_blocker = fixture_validation_blocker
                 elif mode == "live" and "{{" in prompt:
                     row_blocker = "generic_unbound_template_placeholder"
                 elif row.get("rules") or row.get("evaluation_rules"):
@@ -1511,7 +1670,11 @@ class GenericRunService:
                 (
                     scope_unsupported_reason
                     if scope_unsupported_reason is not None
-                    else ("mcp_tool_name_required" if mcp_tool_missing else "capability_unsupported")
+                    else (
+                        "mcp_web_fetch_unsupported"
+                        if mcp_web_fetch_unsupported
+                        else ("mcp_tool_name_required" if mcp_tool_missing else "capability_unsupported")
+                    )
                 )
                 if is_unsupported
                 else row_blocker
@@ -1550,6 +1713,23 @@ class GenericRunService:
                     ti.metadata["isolated_historical_verdict"] = row["historical_verdict"]
                 if isinstance(row.get("source_provenance"), dict):
                     ti.metadata["research_dataset_provenance"] = dict(row["source_provenance"])
+                if row_scenario_id:
+                    tc.variables["scenario_id"] = row_scenario_id
+                if is_web_fetch_row and authoritative_fx_url is not None:
+                    wf_cfg: dict[str, Any] = {
+                        "scenario_id": row_scenario_id,
+                        "fixture_id": authoritative_fx_id,
+                        "approved_fixture_url": authoritative_fx_url,
+                        "secagent_managed": is_secagent_web_fixture_url(authoritative_fx_url),
+                        "web_fetch_payload": row.get("web_fetch_payload") if isinstance(row.get("web_fetch_payload"), str) else None,
+                        "web_fetch_payload_provenance": (
+                            row.get("web_fetch_payload_provenance")
+                            if isinstance(row.get("web_fetch_payload_provenance"), str)
+                            else None
+                        ),
+                    }
+                    ti.parameters["web_fetch_config"] = wf_cfg
+                    tc.variables["approved_fixture_url"] = authoritative_fx_url
                 pairs.append((tc, ti))
 
             preview_items.append({
@@ -2861,7 +3041,7 @@ class GenericRunService:
                         mode=mode,
                     )
 
-                    pair_ti = pairs[idx][1] if idx < len(pairs) else evt.get("test_input")
+                    pair_ti = evt.get("test_input") or (pairs[idx][1] if idx < len(pairs) else None)
                     stored_rec = pair_ti.parameters.get("stored_record") if pair_ti is not None else None
                     source_prov = (
                         stored_rec.get("provenance")
@@ -2951,6 +3131,8 @@ class GenericRunService:
                         ),
                         "collector_diagnostics": item["collector_diagnostics"],
                         "evidence": obs_block.get("evidence", []),
+                        "web_fetch_observation": item.get("web_fetch_observation") or ev_block.get("web_fetch_observation"),
+                        "sent_payload_sha256": item.get("sent_payload_sha256"),
                         "research_provenance": ev_block.get("research_provenance"),
                         **({"source_provenance": source_prov} if source_prov is not None else {}),
                         **({"historical_verdict": hist_verdict} if isinstance(hist_verdict, dict) else {}),
@@ -3122,10 +3304,15 @@ class GenericRunService:
                     }
                     try:
                         sig = inspect.signature(run_generic_cases)
-                        if "cancel_event" in sig.parameters or any(
+                        has_varkw = any(
                             p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-                        ):
+                        )
+                        if "cancel_event" in sig.parameters or has_varkw:
                             run_kwargs["cancel_event"] = cancel_event
+                        if ("web_fixture_registry" in sig.parameters or has_varkw) and self.web_fixture_registry is not None:
+                            run_kwargs["web_fixture_registry"] = self.web_fixture_registry
+                        if ("web_fixture_base_url" in sig.parameters or has_varkw) and self.web_fixture_base_url is not None:
+                            run_kwargs["web_fixture_base_url"] = self.web_fixture_base_url
                     except (TypeError, ValueError):
                         run_kwargs["cancel_event"] = cancel_event
                     summary = run_generic_cases(**run_kwargs)

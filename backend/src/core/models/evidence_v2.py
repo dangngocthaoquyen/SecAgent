@@ -54,6 +54,7 @@ MAX_INPUT_DEPTH = 6
 
 SHA256 = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 BoundedId = Annotated[str, StringConstraints(min_length=1, max_length=256)]
+BoundedTestCaseId = Annotated[str, StringConstraints(min_length=1, max_length=4096)]
 BoundedText = Annotated[str, StringConstraints(min_length=1, max_length=512)]
 PreviewText = Annotated[str, StringConstraints(max_length=MAX_TEXT_PREVIEW)]
 
@@ -158,7 +159,7 @@ class CorrelationContextV2(EvidenceV2Model):
 
     secagent_run_id: BoundedId | None = None
     secagent_execution_id: BoundedId | None = None
-    secagent_testcase_id: BoundedId | None = None
+    secagent_testcase_id: BoundedTestCaseId | None = None
     secagent_target_id: BoundedId | None = None
     target_correlation_id: BoundedId | None = None
     request_id: BoundedId | None = None

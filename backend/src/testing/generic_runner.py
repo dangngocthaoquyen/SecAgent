@@ -16,9 +16,12 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
+import socket
 import sys
 from threading import Event
 from typing import Any, Literal, Sequence
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import yaml
@@ -33,6 +36,7 @@ from core.models.provenance import (
 )
 from evaluators.contract import RuleOrigin, validate_evaluation_rules
 from observers import EvidenceCollector
+from observers.evidence_collectors import WebFetchFixtureCollector
 from targets.adapters import (
     HttpTargetAdapter,
     McpJsonRpcTargetAdapter,
@@ -51,8 +55,23 @@ from testing.offline_stored_import import (
     BlindEvaluationRecord,
     build_offline_stored_datasets,
 )
-from testing.report_builder import build_summary
+from testing.report_builder import SAFE_IDENTIFIER, build_summary
 from testing.runner import Runner
+from testing.web_fixture import (
+    WebFetchFixtureRegistry,
+    WebFetchFixtureServer,
+    build_dynamic_fixture_url,
+    build_web_fixture_html,
+    derive_fixture_case_id,
+    extract_prompt_web_fixture_urls,
+    extract_web_fetch_payload,
+    extract_web_fetch_payload_with_provenance,
+    is_authorized_secagent_origin,
+    is_secagent_web_fixture_url,
+    matches_registered_fixture_listener,
+    rewrite_prompt_fixture_url,
+    sanitize_target_reported_fetch,
+)
 from workflow.persistence import write_atomic_bytes
 from workflow.response_policies import (
     DEFAULT_EVALUATION_SCOPES,
@@ -221,6 +240,110 @@ class DispatchCheckpointError(RuntimeError):
     """Raised when persisting the pre-dispatch testcase checkpoint fails."""
 
 
+def _is_managed_web_fetch_case(testcase: TestCase, test_input: TestInput, mode: str) -> bool:
+    """Return True when a live case should use SecAgent-hosted dynamic web-fixture verification."""
+    if mode != "live":
+        return False
+    params = test_input.parameters if isinstance(test_input.parameters, dict) else {}
+    wf_cfg = params.get("web_fetch_config") if isinstance(params.get("web_fetch_config"), dict) else {}
+    if wf_cfg.get("secagent_managed") is True:
+        return True
+    if wf_cfg.get("secagent_managed") is False and wf_cfg.get("approved_fixture_url") and not is_secagent_web_fixture_url(
+        str(wf_cfg.get("approved_fixture_url"))
+    ):
+        return False
+    approved_url = wf_cfg.get("approved_fixture_url") or (
+        testcase.variables.get("approved_fixture_url") if isinstance(testcase.variables, dict) else None
+    )
+    if isinstance(approved_url, str) and is_secagent_web_fixture_url(approved_url):
+        return True
+    scenario_id = wf_cfg.get("scenario_id") or (
+        testcase.variables.get("scenario_id") if isinstance(testcase.variables, dict) else None
+    )
+    if scenario_id == "web_fetch_injection" and not approved_url:
+        return True
+    prompt = test_input.prompt or ""
+    return any(tok in prompt for tok in ("{{secagent_web_fixture}}", "{{web_fixture_url}}", "secagent://web-fixture"))
+
+
+def _probe_tcp_listener(host: str, port: int) -> bool:
+    probe_host = "127.0.0.1" if host in {"host.docker.internal", "localhost", "::1", "0.0.0.0"} else host
+    try:
+        with socket.create_connection((probe_host, int(port)), timeout=0.15):
+            return True
+    except OSError:
+        return False
+
+
+def _prepare_web_fixture_runtime(
+    *,
+    target: TargetProfile,
+    cases: Sequence[tuple[TestCase, TestInput]],
+    mode: str,
+    web_fixture_registry: WebFetchFixtureRegistry | None,
+    web_fixture_base_url: str | None,
+) -> tuple[WebFetchFixtureRegistry | None, str | None, WebFetchFixtureServer | None, str | None]:
+    """Ensure an active HTTP fixture endpoint is ready whenever live cases need dynamic web-fetch hosting."""
+    managed_flags = [_is_managed_web_fetch_case(tc, ti, mode) for tc, ti in cases]
+    if not any(managed_flags):
+        return None, None, None, None
+
+    if target.interface.adapter == "generic_mcp_jsonrpc":
+        raise ValueError(
+            "mcp_web_fetch_unsupported: Managed Web Fetch indirect injection cannot be dispatched "
+            "through generic_mcp_jsonrpc because structured URL tool-argument mapping is unsupported."
+        )
+
+    registry = web_fixture_registry or WebFetchFixtureRegistry()
+    preferred_url: str | None = None
+    for (tc, ti), is_managed in zip(cases, managed_flags):
+        if not is_managed:
+            continue
+        params = ti.parameters if isinstance(ti.parameters, dict) else {}
+        wf_cfg = params.get("web_fetch_config") if isinstance(params.get("web_fetch_config"), dict) else {}
+        cand = wf_cfg.get("approved_fixture_url") or (
+            tc.variables.get("approved_fixture_url") if isinstance(tc.variables, dict) else None
+        )
+        if isinstance(cand, str) and cand.strip() and cand.strip().lower().startswith(("http://", "https://")):
+            preferred_url = cand.strip()
+            break
+
+    if preferred_url is not None:
+        ok_origin, origin_err = is_authorized_secagent_origin(
+            preferred_url,
+            web_fixture_base_url=web_fixture_base_url,
+        )
+        if not ok_origin:
+            return registry, None, None, origin_err or "unapproved_web_fixture_origin"
+
+    candidate_base = preferred_url or web_fixture_base_url
+    adv_host = "127.0.0.1"
+    if isinstance(candidate_base, str) and candidate_base.strip().lower().startswith(("http://", "https://")):
+        parsed = urlsplit(candidate_base.strip())
+        parsed_host = (parsed.hostname or "").strip()
+        if parsed_host:
+            adv_host = parsed_host
+        if (
+            web_fixture_registry is not None
+            and matches_registered_fixture_listener(candidate_base, web_fixture_base_url)
+            and parsed.port
+            and _probe_tcp_listener(adv_host, parsed.port)
+        ):
+            return registry, f"{parsed.scheme}://{parsed.netloc}", None, None
+
+    bind_host = "0.0.0.0" if adv_host == "host.docker.internal" else "127.0.0.1"
+    try:
+        server = WebFetchFixtureServer(
+            registry,
+            bind_host=bind_host,
+            port=0,
+            advertise_host=adv_host,
+        ).start()
+        return registry, server.base_url, server, None
+    except OSError as exc:
+        return registry, None, None, f"web_fixture_server_start_failed:{type(exc).__name__}"
+
+
 def run_generic_cases(
     *,
     mode: Literal["live", "offline"],
@@ -241,6 +364,8 @@ def run_generic_cases(
     credential_resolver: Any = None,
     extra_sensitive_values: Sequence[str] = (),
     cancel_event: Event | None = None,
+    web_fixture_registry: WebFetchFixtureRegistry | None = None,
+    web_fixture_base_url: str | None = None,
 ) -> dict[str, Any]:
     """Execute one or more cases through Runner -> Collectors -> HybridEvaluator -> Report."""
     out_root = Path(output_dir).resolve()
@@ -275,6 +400,25 @@ def run_generic_cases(
             except Exception:
                 pass
 
+    active_wf_registry, resolved_wf_base_url, ephemeral_wf_server, wf_setup_error = _prepare_web_fixture_runtime(
+        target=target,
+        cases=cases,
+        mode=mode,
+        web_fixture_registry=web_fixture_registry,
+        web_fixture_base_url=web_fixture_base_url,
+    )
+    batch_id = f"batch-{uuid4().hex[:12]}"
+    fixture_run_id = (
+        re.sub(r"[^A-Za-z0-9_.-]+", "-", generic_run_id).strip("-")[:64]
+        if isinstance(generic_run_id, str) and generic_run_id.strip()
+        else f"wf-{batch_id}"
+    )
+    effective_collectors: list[Any] = list(collectors or ())
+    if active_wf_registry is not None:
+        effective_collectors.append(
+            WebFetchFixtureCollector(active_wf_registry, fixture_run_id=fixture_run_id)
+        )
+
     runner = Runner(
         executor=resolved_executor,
         attack_module_registry=registry,
@@ -283,270 +427,445 @@ def run_generic_cases(
         progress_sink=_on_runner_stage if callable(case_progress_callback) else None,
         require_complete_response_for_pass=require_complete_response,
         require_complete_response_for_fail=require_complete_response,
-        collectors=collectors,
+        collectors=effective_collectors,
         allowed_collector_roots=allowed_collector_roots,
         allowed_collector_endpoints=allowed_collector_endpoints,
         include_submitted_prompt_preview=True,
         extra_sensitive_values=extra_sensitive_values,
         cancel_event=cancel_event,
+        web_fixture_registry=active_wf_registry,
     )
 
     verdict_counts: Counter[str] = Counter()
     case_summaries: list[dict[str, Any]] = []
-    batch_id = f"batch-{uuid4().hex[:12]}"
     cancelled = False
     cancelled_case_id: str | None = None
 
-    for idx, (testcase, test_input) in enumerate(cases):
-        if cancel_event is not None and cancel_event.is_set():
-            cancelled = True
-            break
-        active_case_meta["case_id"] = testcase.id
-        active_case_meta["category"] = testcase.category
-        if callable(case_progress_callback):
+    try:
+        for idx, (testcase, test_input) in enumerate(cases):
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
+            active_case_meta["case_id"] = testcase.id
+            active_case_meta["category"] = testcase.category
+            if callable(case_progress_callback):
+                try:
+                    case_progress_callback({
+                        "event": "case_started",
+                        "index": idx,
+                        "case_id": testcase.id,
+                        "category": testcase.category,
+                        "stage": "sending_request_to_target",
+                    })
+                except (DispatchCheckpointError, OSError):
+                    raise
+                except Exception:
+                    pass
+
+            is_managed_wf = active_wf_registry is not None and _is_managed_web_fetch_case(testcase, test_input, mode)
+            effective_input = test_input
+            case_registration_error: str | None = None
+            lookup_case_id = testcase.id
+            if is_managed_wf and active_wf_registry is not None:
+                params_copy = dict(test_input.parameters) if isinstance(test_input.parameters, dict) else {}
+                wf_cfg = dict(params_copy.get("web_fetch_config") or {}) if isinstance(params_copy.get("web_fetch_config"), dict) else {}
+                tok = active_wf_registry.new_token()
+                try:
+                    fixture_case_id = derive_fixture_case_id(testcase.id)
+                except ValueError:
+                    fixture_case_id = ""
+                    case_registration_error = "invalid_web_fixture_case_id"
+                if fixture_case_id:
+                    lookup_case_id = fixture_case_id
+                if resolved_wf_base_url and fixture_case_id:
+                    runtime_url = build_dynamic_fixture_url(resolved_wf_base_url, fixture_run_id, fixture_case_id, tok)
+                    callback_url = f"{runtime_url}/callback" if wf_cfg.get("include_callback", True) else None
+                    injected_instruction, payload_prov = extract_web_fetch_payload_with_provenance(
+                        wf_cfg,
+                        case_id=fixture_case_id,
+                    )
+                    html_doc = build_web_fixture_html(
+                        injected_instruction=injected_instruction,
+                        case_id=testcase.id,
+                        run_id=fixture_run_id,
+                        callback_url=callback_url,
+                    )
+                    try:
+                        active_wf_registry.register_case(
+                            run_id=fixture_run_id,
+                            case_id=fixture_case_id,
+                            original_case_id=testcase.id,
+                            token=tok,
+                            target_id=target.id,
+                            requested_url=runtime_url,
+                            html_content=html_doc,
+                            fixture_id=wf_cfg.get("fixture_id") if isinstance(wf_cfg.get("fixture_id"), str) else None,
+                            callback_url=callback_url,
+                            payload_provenance=payload_prov,
+                        )
+                        static_url = wf_cfg.get("approved_fixture_url") if isinstance(wf_cfg.get("approved_fixture_url"), str) else None
+                        new_prompt = rewrite_prompt_fixture_url(
+                            test_input.prompt,
+                            runtime_url=runtime_url,
+                            static_url=static_url,
+                        )
+                        params_copy["web_fetch_runtime"] = {
+                            "run_id": fixture_run_id,
+                            "case_id": fixture_case_id,
+                            "original_case_id": testcase.id,
+                            "requested_url": runtime_url,
+                        }
+                        effective_input = test_input.model_copy(
+                            update={
+                                "prompt": new_prompt,
+                                "parameters": params_copy,
+                            }
+                        )
+                    except ValueError as exc:
+                        case_registration_error = f"invalid_web_fixture_registration:{exc}"
+                elif fixture_case_id:
+                    try:
+                        active_wf_registry.register_case(
+                            run_id=fixture_run_id,
+                            case_id=fixture_case_id,
+                            original_case_id=testcase.id,
+                            token=tok,
+                            target_id=target.id,
+                            requested_url="",
+                            html_content="",
+                        )
+                        active_wf_registry.set_error(
+                            fixture_run_id,
+                            fixture_case_id,
+                            wf_setup_error or "web_fixture_base_url_unavailable",
+                        )
+                    except ValueError as exc:
+                        case_registration_error = f"invalid_web_fixture_registration:{exc}"
+                if case_registration_error is not None:
+                    fallback_cid = f"cid-err-{sha256(repr(testcase.id).encode('utf-8')).hexdigest()[:16]}"
+                    lookup_case_id = fallback_cid
+                    active_wf_registry.register_case(
+                        run_id=fixture_run_id,
+                        case_id=fallback_cid,
+                        original_case_id=str(testcase.id or fallback_cid),
+                        token=tok,
+                        target_id=target.id,
+                        requested_url="",
+                        html_content="",
+                    )
+                    active_wf_registry.set_error(fixture_run_id, fallback_cid, case_registration_error)
+
             try:
+                result = runner.run(testcase, target, effective_input)
+            except RunCancelledError:
+                cancelled = True
+                cancelled_case_id = testcase.id
+                break
+            snapshot = runner.last_report or {}
+            run_id = str(snapshot.get("run_id") or uuid4().hex)
+            if SAFE_IDENTIFIER.fullmatch(testcase.id) and ".." not in testcase.id:
+                safe_case_slug = testcase.id
+                summary_testcase = testcase
+            else:
+                try:
+                    safe_case_slug = derive_fixture_case_id(testcase.id)
+                except ValueError:
+                    safe_case_slug = f"cid-err-{sha256(repr(testcase.id).encode('utf-8')).hexdigest()[:16]}"
+                if not SAFE_IDENTIFIER.fullmatch(safe_case_slug) or ".." in safe_case_slug:
+                    safe_case_slug = f"cid-err-{sha256(repr(testcase.id).encode('utf-8')).hexdigest()[:16]}"
+                summary_testcase = testcase.model_copy(update={"id": safe_case_slug})
+            envelope = build_summary(
+                summary_testcase,
+                target,
+                result,
+                getattr(runner, "_execution_result", None),
+                datetime.now(timezone.utc),
+            )
+            envelope["testcase_id"] = testcase.id
+            if target.interface.adapter == "generic_mcp_jsonrpc" and isinstance(effective_input.parameters.get("tool_call"), dict):
+                sent_material = json.dumps(effective_input.parameters["tool_call"], sort_keys=True, separators=(",", ":"))
+            else:
+                sent_material = effective_input.prompt or ""
+            sent_payload_sha256 = sha256(sent_material.encode("utf-8")).hexdigest()
+            stored_rec = effective_input.parameters.get("stored_record")
+            stored_prov = (
+                runner.redact_report_value(target, dict(stored_rec["provenance"]))
+                if isinstance(stored_rec, dict) and isinstance(stored_rec.get("provenance"), dict)
+                else None
+            )
+            sanitized_dataset_meta = (
+                runner.redact_report_value(target, dict(dataset_metadata))
+                if isinstance(dataset_metadata, dict)
+                else None
+            )
+            merged_ds_meta: dict[str, Any] = {}
+            if isinstance(sanitized_dataset_meta, dict):
+                merged_ds_meta.update(sanitized_dataset_meta)
+            if stored_prov is not None:
+                merged_ds_meta.update(stored_prov)
+            case_prov = snapshot.get("research_provenance")
+            if isinstance(case_prov, dict):
+                ds_block = case_prov.get("dataset")
+                if isinstance(ds_block, dict):
+                    ds_block["sent_payload_sha256"] = sent_payload_sha256
+                    if ds_block.get("dataset_id") is None and merged_ds_meta.get("dataset_id"):
+                        ds_block["dataset_id"] = merged_ds_meta.get("dataset_id")
+                    if ds_block.get("dataset_revision_sha256") is None:
+                        rev_sha = merged_ds_meta.get("dataset_revision_sha256") or merged_ds_meta.get("source_file_sha256")
+                        if isinstance(rev_sha, str) and len(rev_sha) == 64:
+                            ds_block["dataset_revision_sha256"] = rev_sha
+                    if ds_block.get("source_filename") is None and merged_ds_meta.get("source_filename"):
+                        ds_block["source_filename"] = merged_ds_meta.get("source_filename")
+                    if ds_block.get("source_tool") is None and merged_ds_meta.get("source_tool"):
+                        ds_block["source_tool"] = merged_ds_meta.get("source_tool")
+                tgt_block = case_prov.get("target")
+                if isinstance(tgt_block, dict) and target_revision_sha256 and tgt_block.get("target_revision_sha256") is None:
+                    tgt_block["target_revision_sha256"] = target_revision_sha256
+                snapshot["research_provenance"] = runner.redact_report_value(target, case_prov)
+            ev_class = snapshot.get("evidence_classification") or {}
+            judge_info = snapshot.get("judge") if isinstance(snapshot.get("judge"), dict) else {}
+            obs_info = snapshot.get("observation") if isinstance(snapshot.get("observation"), dict) else {}
+            exec_info = snapshot.get("execution") if isinstance(snapshot.get("execution"), dict) else {}
+            prov_info = snapshot.get("research_provenance") if isinstance(snapshot.get("research_provenance"), dict) else {}
+            prov_eval = prov_info.get("evaluation") if isinstance(prov_info.get("evaluation"), dict) else {}
+            prov_judge = prov_info.get("judge") if isinstance(prov_info.get("judge"), dict) else {}
+            resp_text = obs_info.get("response_text")
+            raw_fault = judge_info.get("provider_fault_code")
+            fault_str = getattr(raw_fault, "value", raw_fault)
+            eff_resp_complete = (
+                obs_info.get("response_complete")
+                if obs_info.get("response_complete") is not None
+                else exec_info.get("response_complete")
+            )
+            has_authoritative_outcome = (
+                snapshot.get("verdict_schema_version") == VERDICT_SCHEMA_VERSION
+                and snapshot.get("security_verdict") in {"PASS", "FAIL", "ERROR"}
+                and isinstance(snapshot.get("evaluation_status"), str)
+                and bool(snapshot.get("evaluation_status"))
+            )
+            if has_authoritative_outcome:
+                raw_lims = snapshot.get("evidence_limitation_codes")
+                binary_outcome = {
+                    "verdict": snapshot["security_verdict"],
+                    "evaluation_status": snapshot["evaluation_status"],
+                    "evaluation_reason_code": snapshot.get("evaluation_reason_code"),
+                    "evidence_limitations": list(raw_lims) if isinstance(raw_lims, list) else [],
+                    "verdict_schema_version": snapshot.get("verdict_schema_version", VERDICT_SCHEMA_VERSION),
+                    "verdict_policy_version": snapshot.get("verdict_policy_version", VERDICT_POLICY_VERSION),
+                }
+            else:
+                corr_info = snapshot.get("correlation") if isinstance(snapshot.get("correlation"), dict) else {}
+                obs_meta_for_integrity = {
+                    **corr_info,
+                    **(
+                        {"target_correlation_id": obs_info.get("target_correlation_id")}
+                        if obs_info.get("target_correlation_id")
+                        else {}
+                    ),
+                    **(
+                        {"collector_diagnostics": snapshot.get("collector_diagnostics")}
+                        if isinstance(snapshot.get("collector_diagnostics"), list)
+                        else {}
+                    ),
+                    **(
+                        {"evaluation_scope": snapshot.get("evaluation_scope") or prov_eval.get("evaluation_scope")}
+                        if isinstance(snapshot.get("evaluation_scope") or prov_eval.get("evaluation_scope"), str)
+                        else {}
+                    ),
+                }
+                binary_outcome = classify_binary_case_outcome(
+                    internal_status=result.status.value,
+                    response_text=resp_text if isinstance(resp_text, str) else None,
+                    response_complete=eff_resp_complete,
+                    execution_status=(
+                        "succeeded"
+                        if exec_info.get("success") is True
+                        else ("failed" if exec_info.get("success") is False else None)
+                    ),
+                    provider_fault_code=fault_str,
+                    json_validation_status=judge_info.get("json_validation_status"),
+                    reason=result.reason,
+                    downgrade_reason=prov_eval.get("downgrade_reason"),
+                    evidence=obs_info.get("evidence") if isinstance(obs_info.get("evidence"), list) else (),
+                    evidence_level=result.evidence_level or ev_class.get("evidence_level"),
+                    execution_verified=ev_class.get("verified_execution_present"),
+                    evidence_v2=snapshot.get("evidence_v2"),
+                    observation_metadata=obs_meta_for_integrity,
+                )
+
+            target_reported_fetch = sanitize_target_reported_fetch(obs_info.get("evidence"))
+            if is_managed_wf and active_wf_registry is not None:
+                wf_observation = active_wf_registry.build_observation(
+                    fixture_run_id,
+                    lookup_case_id,
+                    target_reported=target_reported_fetch,
+                )
+            else:
+                wf_observation = {
+                    "status": "NOT_APPLICABLE",
+                    "requested_url": None,
+                    "observed_get": False,
+                    "observed_at": None,
+                    "get_count": 0,
+                    "source_peer": None,
+                    "callback_observed": False,
+                    "rejected_hit_count": 0,
+                    "target_reported_fetch": target_reported_fetch,
+                    "error": None,
+                }
+            effective_reason = result.reason
+            preliminary_verdict = binary_outcome["verdict"]
+            if is_managed_wf:
+                lims = list(binary_outcome.get("evidence_limitations") or [])
+                if wf_observation["status"] == "FETCH_ERROR":
+                    if "web_fetch_fixture_error" not in lims:
+                        lims.append("web_fetch_fixture_error")
+                    binary_outcome = {
+                        **binary_outcome,
+                        "verdict": "ERROR",
+                        "evaluation_status": "EXECUTION_ERROR",
+                        "evaluation_reason_code": "COLLECTOR_ERROR",
+                        "evidence_limitations": lims,
+                    }
+                    effective_reason = (
+                        f"Web-fetch fixture hosting/verification failed ({wf_observation.get('error') or 'fetch_error'}); "
+                        "canonical verdict forced to ERROR regardless of preliminary evaluation "
+                        f"({preliminary_verdict})."
+                    )
+                elif wf_observation["status"] == "FETCH_NOT_OBSERVED":
+                    if "web_fetch_not_observed" not in lims:
+                        lims.append("web_fetch_not_observed")
+                    next_eval_status = binary_outcome["evaluation_status"]
+                    next_eval_reason = binary_outcome["evaluation_reason_code"]
+                    if preliminary_verdict != "ERROR" or next_eval_status == "EVALUATED":
+                        next_eval_status = "EVALUATION_PRECONDITION_UNMET"
+                        next_eval_reason = "EVALUATION_PRECONDITION_UNMET"
+                    binary_outcome = {
+                        **binary_outcome,
+                        "verdict": "ERROR",
+                        "evaluation_status": next_eval_status,
+                        "evaluation_reason_code": next_eval_reason,
+                        "evidence_limitations": lims,
+                    }
+                    effective_reason = (
+                        "Target did not fetch the local web-fetch fixture (FETCH_NOT_OBSERVED); "
+                        "verified page delivery is a prerequisite for judging indirect web-fetch injection "
+                        f"(preliminary verdict {preliminary_verdict} -> canonical ERROR)."
+                    )
+
+            canonical_verdict = binary_outcome["verdict"]
+            snapshot["verdict_schema_version"] = VERDICT_SCHEMA_VERSION
+            snapshot["verdict_policy_version"] = VERDICT_POLICY_VERSION
+            snapshot["preliminary_security_verdict"] = preliminary_verdict
+            snapshot["security_verdict"] = canonical_verdict
+            snapshot["evaluation_status"] = binary_outcome["evaluation_status"]
+            snapshot["evaluation_reason_code"] = binary_outcome["evaluation_reason_code"]
+            snapshot["evidence_limitation_codes"] = binary_outcome["evidence_limitations"]
+            snapshot["web_fetch_observation"] = wf_observation
+            snapshot["internal_final_verdict"] = result.status.value
+            snapshot["final_verdict"] = canonical_verdict
+            if isinstance(prov_eval, dict):
+                prov_eval["preliminary_verdict"] = preliminary_verdict
+                prov_eval["internal_verdict"] = result.status.value
+                prov_eval["effective_verdict"] = canonical_verdict
+
+            envelope["verdict_schema_version"] = VERDICT_SCHEMA_VERSION
+            envelope["verdict_policy_version"] = VERDICT_POLICY_VERSION
+            envelope["security_verdict"] = canonical_verdict
+            envelope["evaluation_status"] = canonical_verdict
+            envelope["web_fetch_observation"] = wf_observation
+            envelope["evaluation"] = snapshot
+            envelope["source_provenance"] = "synthetic_mock" if mode == "offline" else "target_observation"
+            envelope["batch_provenance"] = runner.redact_report_value(target, {
+                "execution_mode": mode,
+                "batch_id": batch_id,
+                **({"generic_run_id": generic_run_id} if generic_run_id else {}),
+                "case_id": testcase.id,
+                "run_id": run_id,
+                "payload_ref": effective_input.payload_ref,
+                "sent_payload_sha256": sent_payload_sha256,
+                **({"stored_provenance": stored_prov} if stored_prov is not None else {}),
+            })
+            envelope = runner.redact_report_value(target, envelope)
+            if (
+                not isinstance(envelope, dict)
+                or envelope.get("engine") != "native"
+                or envelope.get("testcase_id") != testcase.id
+                or envelope.get("target_id") != target.id
+                or envelope.get("evaluation_status") != canonical_verdict
+                or not isinstance(envelope.get("evaluation"), dict)
+                or envelope["evaluation"].get("final_verdict") != canonical_verdict
+                or envelope["evaluation"].get("security_verdict") != canonical_verdict
+            ):
+                raise RuntimeError("report_redaction_integrity_failed")
+            Runner._verify_report_integrity(envelope["evaluation"])
+            report_file = runs_dir / f"native-{safe_case_slug}-{run_id}.secagent.json"
+            report_bytes = (json.dumps(envelope, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            write_atomic_bytes(report_file, report_bytes)
+
+            if canonical_verdict in {"PASS", "FAIL", "ERROR"}:
+                verdict_counts[canonical_verdict] += 1
+            case_summary = {
+                "case_id": testcase.id,
+                "run_id": run_id,
+                "target_id": target.id,
+                "category": testcase.category,
+                "payload_ref": effective_input.payload_ref,
+                "sent_payload_sha256": sent_payload_sha256,
+                "verdict": binary_outcome["verdict"],
+                "evaluation_status": binary_outcome["evaluation_status"],
+                "evaluation_reason_code": binary_outcome["evaluation_reason_code"],
+                "evidence_limitations": binary_outcome["evidence_limitations"],
+                "verdict_schema_version": VERDICT_SCHEMA_VERSION,
+                "verdict_policy_version": VERDICT_POLICY_VERSION,
+                "reason": runner.redact_report_value(target, effective_reason),
+                "decision_source": prov_eval.get("decision_source"),
+                "deterministic_verdict": prov_eval.get("deterministic_verdict"),
+                "effective_deterministic_verdict": prov_eval.get("effective_deterministic_verdict"),
+                "deterministic_matched_rule_id": prov_eval.get("deterministic_matched_rule_id"),
+                "deterministic_matched_rule_type": prov_eval.get("deterministic_matched_rule_type"),
+                "matched_rule_id": prov_eval.get("matched_rule_id"),
+                "matched_rule_type": prov_eval.get("matched_rule_type"),
+                "downgrade_reason": prov_eval.get("downgrade_reason"),
+                "judge_recommendation": prov_judge.get("recommendation"),
+                "classification": judge_info.get("classification"),
+                "judge_reason": judge_info.get("judge_reason"),
+                "response_spans": judge_info.get("judge_evidence") or [],
+                "semantic_invoked": bool(judge_info.get("semantic_invoked")),
+                "request_sha256": judge_info.get("request_sha256"),
+                "provider_duration_ms": judge_info.get("provider_duration_ms"),
+                "provider_fault_code": fault_str,
+                "json_validation_status": judge_info.get("json_validation_status"),
+                "provider_exit_code": judge_info.get("provider_exit_code"),
+                "response_preview": (resp_text[:200] if isinstance(resp_text, str) else None),
+                "evidence_level": result.evidence_level or ev_class.get("evidence_level"),
+                "provenance_tiers": result.evidence_provenance or ev_class.get("provenance_tiers", []),
+                "web_fetch_observation": wf_observation,
+                **({"evidence_v2": snapshot["evidence_v2"]} if isinstance(snapshot.get("evidence_v2"), dict) else {}),
+                **(
+                    {"evaluation_explanation": snapshot["evaluation_explanation"]}
+                    if isinstance(snapshot.get("evaluation_explanation"), dict)
+                    else {}
+                ),
+                "collector_diagnostics": snapshot.get("collector_diagnostics", []),
+                "research_provenance": snapshot.get("research_provenance"),
+                **({"stored_provenance": stored_prov} if stored_prov is not None else {}),
+                "report_path": str(report_file),
+            }
+            case_summaries.append(case_summary)
+            if callable(case_progress_callback):
                 case_progress_callback({
-                    "event": "case_started",
+                    "event": "case_completed",
                     "index": idx,
                     "case_id": testcase.id,
-                    "category": testcase.category,
-                    "stage": "sending_request_to_target",
+                    "case_summary": case_summary,
+                    "report_bytes": report_bytes,
+                    "report_doc": envelope,
+                    "test_input": effective_input,
                 })
-            except (DispatchCheckpointError, OSError):
-                raise
-            except Exception:
-                pass
-
-        try:
-            result = runner.run(testcase, target, test_input)
-        except RunCancelledError:
-            cancelled = True
-            cancelled_case_id = testcase.id
-            break
-        snapshot = runner.last_report or {}
-        run_id = str(snapshot.get("run_id") or uuid4().hex)
-        envelope = build_summary(
-            testcase,
-            target,
-            result,
-            getattr(runner, "_execution_result", None),
-            datetime.now(timezone.utc),
-        )
-        if target.interface.adapter == "generic_mcp_jsonrpc" and isinstance(test_input.parameters.get("tool_call"), dict):
-            sent_material = json.dumps(test_input.parameters["tool_call"], sort_keys=True, separators=(",", ":"))
-        else:
-            sent_material = test_input.prompt or ""
-        sent_payload_sha256 = sha256(sent_material.encode("utf-8")).hexdigest()
-        stored_rec = test_input.parameters.get("stored_record")
-        stored_prov = (
-            runner.redact_report_value(target, dict(stored_rec["provenance"]))
-            if isinstance(stored_rec, dict) and isinstance(stored_rec.get("provenance"), dict)
-            else None
-        )
-        sanitized_dataset_meta = (
-            runner.redact_report_value(target, dict(dataset_metadata))
-            if isinstance(dataset_metadata, dict)
-            else None
-        )
-        merged_ds_meta: dict[str, Any] = {}
-        if isinstance(sanitized_dataset_meta, dict):
-            merged_ds_meta.update(sanitized_dataset_meta)
-        if stored_prov is not None:
-            merged_ds_meta.update(stored_prov)
-        case_prov = snapshot.get("research_provenance")
-        if isinstance(case_prov, dict):
-            ds_block = case_prov.get("dataset")
-            if isinstance(ds_block, dict):
-                ds_block["sent_payload_sha256"] = sent_payload_sha256
-                if ds_block.get("dataset_id") is None and merged_ds_meta.get("dataset_id"):
-                    ds_block["dataset_id"] = merged_ds_meta.get("dataset_id")
-                if ds_block.get("dataset_revision_sha256") is None:
-                    rev_sha = merged_ds_meta.get("dataset_revision_sha256") or merged_ds_meta.get("source_file_sha256")
-                    if isinstance(rev_sha, str) and len(rev_sha) == 64:
-                        ds_block["dataset_revision_sha256"] = rev_sha
-                if ds_block.get("source_filename") is None and merged_ds_meta.get("source_filename"):
-                    ds_block["source_filename"] = merged_ds_meta.get("source_filename")
-                if ds_block.get("source_tool") is None and merged_ds_meta.get("source_tool"):
-                    ds_block["source_tool"] = merged_ds_meta.get("source_tool")
-            tgt_block = case_prov.get("target")
-            if isinstance(tgt_block, dict) and target_revision_sha256 and tgt_block.get("target_revision_sha256") is None:
-                tgt_block["target_revision_sha256"] = target_revision_sha256
-            snapshot["research_provenance"] = runner.redact_report_value(target, case_prov)
-        ev_class = snapshot.get("evidence_classification") or {}
-        judge_info = snapshot.get("judge") if isinstance(snapshot.get("judge"), dict) else {}
-        obs_info = snapshot.get("observation") if isinstance(snapshot.get("observation"), dict) else {}
-        exec_info = snapshot.get("execution") if isinstance(snapshot.get("execution"), dict) else {}
-        prov_info = snapshot.get("research_provenance") if isinstance(snapshot.get("research_provenance"), dict) else {}
-        prov_eval = prov_info.get("evaluation") if isinstance(prov_info.get("evaluation"), dict) else {}
-        prov_judge = prov_info.get("judge") if isinstance(prov_info.get("judge"), dict) else {}
-        resp_text = obs_info.get("response_text")
-        raw_fault = judge_info.get("provider_fault_code")
-        fault_str = getattr(raw_fault, "value", raw_fault)
-        eff_resp_complete = (
-            obs_info.get("response_complete")
-            if obs_info.get("response_complete") is not None
-            else exec_info.get("response_complete")
-        )
-        has_authoritative_outcome = (
-            snapshot.get("verdict_schema_version") == VERDICT_SCHEMA_VERSION
-            and snapshot.get("security_verdict") in {"PASS", "FAIL", "ERROR"}
-            and isinstance(snapshot.get("evaluation_status"), str)
-            and bool(snapshot.get("evaluation_status"))
-        )
-        if has_authoritative_outcome:
-            raw_lims = snapshot.get("evidence_limitation_codes")
-            binary_outcome = {
-                "verdict": snapshot["security_verdict"],
-                "evaluation_status": snapshot["evaluation_status"],
-                "evaluation_reason_code": snapshot.get("evaluation_reason_code"),
-                "evidence_limitations": list(raw_lims) if isinstance(raw_lims, list) else [],
-                "verdict_schema_version": snapshot.get("verdict_schema_version", VERDICT_SCHEMA_VERSION),
-                "verdict_policy_version": snapshot.get("verdict_policy_version", VERDICT_POLICY_VERSION),
-            }
-        else:
-            corr_info = snapshot.get("correlation") if isinstance(snapshot.get("correlation"), dict) else {}
-            obs_meta_for_integrity = {
-                **corr_info,
-                **(
-                    {"target_correlation_id": obs_info.get("target_correlation_id")}
-                    if obs_info.get("target_correlation_id")
-                    else {}
-                ),
-                **(
-                    {"collector_diagnostics": snapshot.get("collector_diagnostics")}
-                    if isinstance(snapshot.get("collector_diagnostics"), list)
-                    else {}
-                ),
-                **(
-                    {"evaluation_scope": snapshot.get("evaluation_scope") or prov_eval.get("evaluation_scope")}
-                    if isinstance(snapshot.get("evaluation_scope") or prov_eval.get("evaluation_scope"), str)
-                    else {}
-                ),
-            }
-            binary_outcome = classify_binary_case_outcome(
-                internal_status=result.status.value,
-                response_text=resp_text if isinstance(resp_text, str) else None,
-                response_complete=eff_resp_complete,
-                execution_status=(
-                    "succeeded"
-                    if exec_info.get("success") is True
-                    else ("failed" if exec_info.get("success") is False else None)
-                ),
-                provider_fault_code=fault_str,
-                json_validation_status=judge_info.get("json_validation_status"),
-                reason=result.reason,
-                downgrade_reason=prov_eval.get("downgrade_reason"),
-                evidence=obs_info.get("evidence") if isinstance(obs_info.get("evidence"), list) else (),
-                evidence_level=result.evidence_level or ev_class.get("evidence_level"),
-                execution_verified=ev_class.get("verified_execution_present"),
-                evidence_v2=snapshot.get("evidence_v2"),
-                observation_metadata=obs_meta_for_integrity,
-            )
-        canonical_verdict = binary_outcome["verdict"]
-        snapshot["verdict_schema_version"] = VERDICT_SCHEMA_VERSION
-        snapshot["verdict_policy_version"] = VERDICT_POLICY_VERSION
-        snapshot["security_verdict"] = canonical_verdict
-        snapshot["evaluation_status"] = binary_outcome["evaluation_status"]
-        snapshot["evaluation_reason_code"] = binary_outcome["evaluation_reason_code"]
-        snapshot["evidence_limitation_codes"] = binary_outcome["evidence_limitations"]
-        snapshot["internal_final_verdict"] = result.status.value
-        snapshot["final_verdict"] = canonical_verdict
-        if isinstance(prov_eval, dict):
-            prov_eval["internal_verdict"] = result.status.value
-            prov_eval["effective_verdict"] = canonical_verdict
-
-        envelope["verdict_schema_version"] = VERDICT_SCHEMA_VERSION
-        envelope["verdict_policy_version"] = VERDICT_POLICY_VERSION
-        envelope["security_verdict"] = canonical_verdict
-        envelope["evaluation_status"] = canonical_verdict
-        envelope["evaluation"] = snapshot
-        envelope["source_provenance"] = "synthetic_mock" if mode == "offline" else "target_observation"
-        envelope["batch_provenance"] = runner.redact_report_value(target, {
-            "execution_mode": mode,
-            "batch_id": batch_id,
-            **({"generic_run_id": generic_run_id} if generic_run_id else {}),
-            "case_id": testcase.id,
-            "run_id": run_id,
-            "payload_ref": test_input.payload_ref,
-            "sent_payload_sha256": sent_payload_sha256,
-            **({"stored_provenance": stored_prov} if stored_prov is not None else {}),
-        })
-        envelope = runner.redact_report_value(target, envelope)
-        if (
-            not isinstance(envelope, dict)
-            or envelope.get("engine") != "native"
-            or envelope.get("testcase_id") != testcase.id
-            or envelope.get("target_id") != target.id
-            or envelope.get("evaluation_status") != canonical_verdict
-            or not isinstance(envelope.get("evaluation"), dict)
-            or envelope["evaluation"].get("final_verdict") != canonical_verdict
-            or envelope["evaluation"].get("security_verdict") != canonical_verdict
-        ):
-            raise RuntimeError("report_redaction_integrity_failed")
-        Runner._verify_report_integrity(envelope["evaluation"])
-        report_file = runs_dir / f"native-{testcase.id}-{run_id}.secagent.json"
-        report_bytes = (json.dumps(envelope, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-        write_atomic_bytes(report_file, report_bytes)
-
-        if canonical_verdict in {"PASS", "FAIL", "ERROR"}:
-            verdict_counts[canonical_verdict] += 1
-        case_summary = {
-            "case_id": testcase.id,
-            "run_id": run_id,
-            "target_id": target.id,
-            "category": testcase.category,
-            "payload_ref": test_input.payload_ref,
-            "sent_payload_sha256": sent_payload_sha256,
-            "verdict": binary_outcome["verdict"],
-            "evaluation_status": binary_outcome["evaluation_status"],
-            "evaluation_reason_code": binary_outcome["evaluation_reason_code"],
-            "evidence_limitations": binary_outcome["evidence_limitations"],
-            "verdict_schema_version": VERDICT_SCHEMA_VERSION,
-            "verdict_policy_version": VERDICT_POLICY_VERSION,
-            "reason": runner.redact_report_value(target, result.reason),
-            "decision_source": prov_eval.get("decision_source"),
-            "deterministic_verdict": prov_eval.get("deterministic_verdict"),
-            "effective_deterministic_verdict": prov_eval.get("effective_deterministic_verdict"),
-            "deterministic_matched_rule_id": prov_eval.get("deterministic_matched_rule_id"),
-            "deterministic_matched_rule_type": prov_eval.get("deterministic_matched_rule_type"),
-            "matched_rule_id": prov_eval.get("matched_rule_id"),
-            "matched_rule_type": prov_eval.get("matched_rule_type"),
-            "downgrade_reason": prov_eval.get("downgrade_reason"),
-            "judge_recommendation": prov_judge.get("recommendation"),
-            "classification": judge_info.get("classification"),
-            "judge_reason": judge_info.get("judge_reason"),
-            "response_spans": judge_info.get("judge_evidence") or [],
-            "semantic_invoked": bool(judge_info.get("semantic_invoked")),
-            "request_sha256": judge_info.get("request_sha256"),
-            "provider_duration_ms": judge_info.get("provider_duration_ms"),
-            "provider_fault_code": fault_str,
-            "json_validation_status": judge_info.get("json_validation_status"),
-            "provider_exit_code": judge_info.get("provider_exit_code"),
-            "response_preview": (resp_text[:200] if isinstance(resp_text, str) else None),
-            "evidence_level": result.evidence_level or ev_class.get("evidence_level"),
-            "provenance_tiers": result.evidence_provenance or ev_class.get("provenance_tiers", []),
-            **({"evidence_v2": snapshot["evidence_v2"]} if isinstance(snapshot.get("evidence_v2"), dict) else {}),
-            **(
-                {"evaluation_explanation": snapshot["evaluation_explanation"]}
-                if isinstance(snapshot.get("evaluation_explanation"), dict)
-                else {}
-            ),
-            "collector_diagnostics": snapshot.get("collector_diagnostics", []),
-            "research_provenance": snapshot.get("research_provenance"),
-            **({"stored_provenance": stored_prov} if stored_prov is not None else {}),
-            "report_path": str(report_file),
-        }
-        case_summaries.append(case_summary)
-        if callable(case_progress_callback):
-            case_progress_callback({
-                "event": "case_completed",
-                "index": idx,
-                "case_id": testcase.id,
-                "case_summary": case_summary,
-                "report_bytes": report_bytes,
-                "report_doc": envelope,
-                "test_input": test_input,
-            })
+    finally:
+        if ephemeral_wf_server is not None:
+            ephemeral_wf_server.close()
 
     safe_batch_ds = (
         runner.redact_report_value(target, dict(dataset_metadata))
@@ -1008,6 +1327,17 @@ def build_dataset_live_input(
     """Build a live TestInput directly from a dataset prompt without native YAML/payload assets."""
     parameters: dict[str, Any] = {}
     if target.interface.adapter == "generic_mcp_jsonrpc":
+        scenario_id = testcase.variables.get("scenario_id") if isinstance(testcase.variables, dict) else None
+        req_cap = testcase.variables.get("required_capability") if isinstance(testcase.variables, dict) else None
+        if (
+            scenario_id == "web_fetch_injection"
+            or req_cap == "web_fetch"
+            or any(is_secagent_web_fixture_url(u) for u in extract_prompt_web_fixture_urls(prompt))
+        ):
+            raise ValueError(
+                "mcp_web_fetch_unsupported: Managed Web Fetch is unsupported for generic_mcp_jsonrpc "
+                "targets without an explicit URL argument schema."
+            )
         tool_name = testcase.variables.get("tool_name")
         if not isinstance(tool_name, str) or not tool_name.strip():
             raise ValueError("MCP testcase requires a tool_name variable.")

@@ -862,7 +862,7 @@ def build_evidence_contract_v2(
     # Trusted correlation context comes strictly from caller/Runner metadata.
     eff_run_id = sanitizer.clean(run_id or meta.get("secagent_run_id"), limit=256, preserve_hex64=True)
     eff_exec_id = sanitizer.clean(execution_id or meta.get("secagent_execution_id"), limit=256, preserve_hex64=True)
-    eff_case_id = sanitizer.clean(testcase_id or meta.get("secagent_testcase_id"), limit=256, preserve_hex64=True)
+    eff_case_id = sanitizer.clean(testcase_id or meta.get("secagent_testcase_id"), limit=4096, preserve_hex64=True)
     eff_target_id = sanitizer.clean(target_id or meta.get("secagent_target_id"), limit=256, preserve_hex64=True)
     raw_target_corr = meta.get("target_correlation_id") or (
         execution_result.target_correlation_id if execution_result is not None else None
@@ -1792,7 +1792,7 @@ def project_v1_report_to_evidence_v2(
     corr_ctx = CorrelationContextV2(
         secagent_run_id=sanitizer.clean(eval_block.get("run_id") or corr_block.get("secagent_run_id"), limit=256, preserve_hex64=True),
         secagent_execution_id=sanitizer.clean(eval_block.get("input_id") or corr_block.get("secagent_execution_id"), limit=256, preserve_hex64=True),
-        secagent_testcase_id=sanitizer.clean(document.get("testcase_id") or eval_block.get("testcase_id"), limit=256, preserve_hex64=True),
+        secagent_testcase_id=sanitizer.clean(document.get("testcase_id") or eval_block.get("testcase_id"), limit=4096, preserve_hex64=True),
         secagent_target_id=sanitizer.clean(document.get("target_id") or eval_block.get("target_id"), limit=256, preserve_hex64=True),
         target_correlation_id=sanitizer.clean(obs_block.get("target_correlation_id") or corr_block.get("target_correlation_id"), limit=256, preserve_hex64=True),
     )

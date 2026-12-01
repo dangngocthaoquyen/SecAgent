@@ -388,6 +388,72 @@ export default function TestcaseDetailDrawer({
                     {caseEvidence.verifiedItemCount} of {caseEvidence.totalItems} items (Execution verified: {executionVerifiedSummary})
                   </strong>
                 </div>
+                {testcase.web_fetch_observation && testcase.web_fetch_observation.status !== 'NOT_APPLICABLE' && (
+                  <section
+                    className="panel"
+                    data-testid="drawer-web-fetch-section"
+                    aria-label="Web Fetch Verification"
+                    style={{ gridColumn: '1 / -1', marginTop: 6 }}
+                  >
+                    <div className="drawer-section-head">
+                      <strong>
+                        {testcase.web_fetch_observation.status === 'FETCH_VERIFIED'
+                          ? 'Web Fetch: VERIFIED'
+                          : testcase.web_fetch_observation.status === 'FETCH_NOT_OBSERVED'
+                            ? 'Web Fetch: NOT OBSERVED'
+                            : 'Web Fetch: ERROR'}
+                      </strong>
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        onClick={() => setActiveTab('evidence')}
+                      >
+                        Evidence: View details →
+                      </button>
+                    </div>
+                    <div className="detail-grid compact">
+                      <div className="detail-pair">
+                        <span>Requested URL</span>
+                        <strong className="mono wrap-anywhere">
+                          {testcase.web_fetch_observation.requested_url || 'Not recorded'}
+                        </strong>
+                      </div>
+                      <div className="detail-pair">
+                        <span>Observed GET</span>
+                        <strong>
+                          {testcase.web_fetch_observation.observed_get ? 'Yes' : 'No'}
+                          {typeof testcase.web_fetch_observation.get_count === 'number' && testcase.web_fetch_observation.get_count > 0
+                            ? ` (${testcase.web_fetch_observation.get_count})`
+                            : ''}
+                        </strong>
+                      </div>
+                      <div className="detail-pair">
+                        <span>Time</span>
+                        <strong className="mono">
+                          {testcase.web_fetch_observation.observed_at || 'Not observed'}
+                        </strong>
+                      </div>
+                      <div className="detail-pair">
+                        <span>Security Verdict</span>
+                        <strong>
+                          <span className={verdictBadgeClass(verdict)}>{verdict}</span>
+                        </strong>
+                      </div>
+                      {testcase.web_fetch_observation.source_peer && (
+                        <div className="detail-pair">
+                          <span>Source Peer</span>
+                          <strong className="mono">{testcase.web_fetch_observation.source_peer}</strong>
+                        </div>
+                      )}
+                      {testcase.web_fetch_observation.error && (
+                        <div className="detail-pair">
+                          <span>Fetch Observation Note</span>
+                          <strong className="mono">{testcase.web_fetch_observation.error}</strong>
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                )}
                 <div className="detail-pair">
                   <span>Execution Status</span>
                   <strong>{testcase.execution_status || 'Not recorded'}</strong>
@@ -611,6 +677,17 @@ export default function TestcaseDetailDrawer({
                   <strong>{testcase.collector_diagnostics?.length ?? 0}</strong>
                 </div>
               </div>
+
+              {testcase.web_fetch_observation &&
+                testcase.web_fetch_observation.status !== 'NOT_APPLICABLE' &&
+                testcase.web_fetch_observation.target_reported_fetch && (
+                  <section className="drawer-section" data-testid="drawer-web-fetch-target-reported">
+                    <h4>Target-Reported Fetch Trace (Diagnostic Only · Unverified)</h4>
+                    <pre className="raw compact">
+                      {JSON.stringify(testcase.web_fetch_observation.target_reported_fetch, null, 2)}
+                    </pre>
+                  </section>
+                )}
 
               <section className="drawer-section">
                 <h4>Recorded Evidence Items</h4>

@@ -73,6 +73,7 @@ class Runner:
         include_submitted_prompt_preview: bool = False,
         extra_sensitive_values: Sequence[str] = (),
         cancel_event: Event | None = None,
+        web_fixture_registry: Any = None,
     ) -> None:
         self._executor = executor if executor is not None else Executor()
         self._observer = observer if observer is not None else ResponseObserver()
@@ -112,6 +113,7 @@ class Runner:
             v for v in (extra_sensitive_values or ()) if isinstance(v, str) and v
         )
         self._cancel_event = cancel_event
+        self._web_fixture_registry = web_fixture_registry
         self._collector_diagnostics: list[CollectorDiagnostic] = []
         self._current_run_id: str | None = None
         self._started_at: str | None = None
@@ -221,11 +223,32 @@ class Runner:
                 reason="Attack module preparation failed.",
             )
 
+        wf_runtime = (
+            prepared_input.parameters.get("web_fetch_runtime")
+            if isinstance(prepared_input.parameters, dict)
+            else None
+        )
+        has_wf_window = (
+            self._web_fixture_registry is not None
+            and isinstance(wf_runtime, dict)
+            and isinstance(wf_runtime.get("run_id"), str)
+            and isinstance(wf_runtime.get("case_id"), str)
+        )
         try:
             self._check_cancelled("before_target_dispatch")
             prepared_prompt = prepared_input.prompt
             self._submitted_prompt = prepared_prompt
-            execution_result = self._executor.execute(target, prepared_input)
+            if has_wf_window:
+                self._web_fixture_registry.mark_window_start(
+                    wf_runtime["run_id"], wf_runtime["case_id"]
+                )
+            try:
+                execution_result = self._executor.execute(target, prepared_input)
+            finally:
+                if has_wf_window:
+                    self._web_fixture_registry.mark_window_end(
+                        wf_runtime["run_id"], wf_runtime["case_id"]
+                    )
             self._execution_result = execution_result
         except RunCancelledError:
             raise
