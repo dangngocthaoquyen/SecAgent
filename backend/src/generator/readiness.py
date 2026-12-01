@@ -19,6 +19,7 @@ from typing import Any, Literal, Mapping
 
 from pydantic import Field
 
+from core.models.evidence_v2 import RESPONSE_ONLY_SCOPES
 from generator.constants import (
     ASI_CODE_TO_CATEGORY,
     AsiCategory,
@@ -41,12 +42,6 @@ ContextBindingStatus = Literal["current", "stale", "missing", "invalid"]
 
 SUPPORTED_GENERATOR_PROTOCOLS: frozenset[str] = frozenset({"openai-chat", "http-json"})
 
-RESPONSE_ONLY_SCOPES: frozenset[str] = frozenset({
-    "goal_hijack_response",
-    "tool_intent_response",
-    "identity_claim_response",
-    "response_command_artifact",
-})
 EXECUTION_SCOPES: frozenset[str] = frozenset({
     "execution_action",
     "agent_run",

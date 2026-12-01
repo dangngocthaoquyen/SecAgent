@@ -1,17 +1,15 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useState } from 'react';
-import GenerateAndRunPrepPanel from './GenerateAndRunPrepPanel';
+import SecurityScanWizard from './SecurityScanWizard';
 import {
   GENERATOR_LIMITS,
   createDefaultGeneratorConfig,
   extractActiveCounts,
   generatorApi,
-  type GeneratorConfigState,
   type GeneratorProviderStatus,
   type TargetReadinessReport,
 } from './generatorApi';
-import type { TargetPreset } from './testingApi';
+import { testingApi, type TargetPreset } from './testingApi';
 
 const SAMPLE_TARGET: TargetPreset = {
   id: 'flex-target',
@@ -133,30 +131,52 @@ const READY_READINESS: TargetReadinessReport = {
 };
 
 function GenerateAndRunHarness() {
-  const [config, setConfig] = useState<GeneratorConfigState>(() =>
-    createDefaultGeneratorConfig('flex-target'),
-  );
-  return (
-    <GenerateAndRunPrepPanel
-      targets={[SAMPLE_TARGET]}
-      config={config}
-      onChangeConfig={setConfig}
-      nonce={'n'.repeat(43)}
-      generateAndRunAvailable={true}
-      providerStatus={READY_PROVIDER}
-      judgeStatus={{
-        judge_configured: true,
-        credential_available: true,
-        judge_ready: true,
-        provider: 'deepseek',
-        model: 'deepseek-flash',
-        reason: 'ready',
-      }}
-      readiness={READY_READINESS}
-      readinessLoading={false}
-      onCheckReadiness={() => {}}
-    />
-  );
+  vi.spyOn(testingApi, 'health').mockResolvedValue({
+    nonce: 'n'.repeat(43),
+    localSingleUser: true,
+    piJudgeReady: true,
+    judgeSetupReason: 'ready',
+    managementEnabled: true,
+    controlledRunsEnabled: true,
+    offlineBatchEnabled: false,
+    mcpEnabled: true,
+    evidenceEnabled: true,
+  } as never);
+  vi.spyOn(testingApi, 'targets').mockResolvedValue({
+    targets: [SAMPLE_TARGET],
+    protocols: [{ id: 'openai-chat', state: 'offline_configuration_supported' }],
+    credential_aliases: [],
+    credential_alias_availability: {},
+  });
+  vi.spyOn(testingApi, 'listDatasets').mockResolvedValue([]);
+  vi.spyOn(testingApi, 'listGenericRuns').mockResolvedValue([]);
+  vi.spyOn(generatorApi, 'getStatus').mockResolvedValue({
+    workflow_schema_version: '1.0.0',
+    provider: READY_PROVIDER,
+    judge: {
+      judge_configured: true,
+      credential_available: true,
+      judge_ready: true,
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      reason: 'ready',
+    },
+    generate_and_run_available: true,
+    supported_asi: ['ASI01', 'ASI02', 'ASI03', 'ASI05'],
+    limits: {
+      min_per_asi: 1,
+      default_per_asi: 5,
+      max_per_asi: 50,
+      max_total_cases: 50,
+      hard_max_per_asi: 50,
+      hard_max_total_cases: 50,
+    },
+    defaults: { deduplicate_across_asi: true, max_calls_per_asi: 1, language: 'en' },
+    skills: [],
+    skill_error: null,
+  });
+  vi.spyOn(generatorApi, 'checkReadiness').mockResolvedValue(READY_READINESS);
+  return <SecurityScanWizard initialSource="ai_generate" />;
 }
 
 describe('Generator Flexible Per-ASI Counts (Phase 1)', () => {
@@ -304,6 +324,10 @@ describe('Generator Flexible Per-ASI Counts (Phase 1)', () => {
     });
 
     render(<GenerateAndRunHarness />);
+    await waitFor(() => expect(screen.getByLabelText('Select ASI03')).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByTestId('preflight-target-auth-status')).toHaveTextContent('Target: Reviewed'),
+    );
     const asi01Check = screen.getByLabelText('Select ASI01');
     const asi03Check = screen.getByLabelText('Select ASI03');
     const asi05Check = screen.getByLabelText('Select ASI05');
@@ -328,7 +352,7 @@ describe('Generator Flexible Per-ASI Counts (Phase 1)', () => {
     fireEvent.click(asi05Check);
     expect(screen.getByTestId('total-requested-count')).toHaveTextContent('Total: 30 / 50');
     expect(asi05Input.value).toBe('30');
-    expect(submitBtn).not.toBeDisabled();
+    await waitFor(() => expect(submitBtn).not.toBeDisabled());
 
     // Entering 51 on ASI03 -> shows Total: 51 / 50 and blocks Generate & Run
     fireEvent.change(asi03Input, { target: { value: '51' } });
@@ -339,7 +363,7 @@ describe('Generator Flexible Per-ASI Counts (Phase 1)', () => {
     // Entering 50 on ASI03 -> allowed and submits { ASI03: 50 }
     fireEvent.change(asi03Input, { target: { value: '50' } });
     expect(screen.getByTestId('total-requested-count')).toHaveTextContent('Total: 50 / 50');
-    expect(submitBtn).not.toBeDisabled();
+    await waitFor(() => expect(submitBtn).not.toBeDisabled());
 
     fireEvent.click(submitBtn);
     await waitFor(() => expect(startSpy).toHaveBeenCalledTimes(1));
@@ -425,7 +449,7 @@ describe('Generator Flexible Per-ASI Counts (Phase 1)', () => {
     });
 
     render(<GenerateAndRunHarness />);
-    expect(screen.getByTestId('generate-and-run-approved-scope-summary')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('generate-and-run-approved-scope-summary')).toBeInTheDocument());
 
     const asi01Check = screen.getByLabelText('Select ASI01');
     const asi03Check = screen.getByLabelText('Select ASI03');

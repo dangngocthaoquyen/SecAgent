@@ -37,16 +37,6 @@ it('shows a blocked preview without sending a batch',async()=>{
  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
-it('shows the sanitized Web Lab endpoint correction returned by the API',async()=>{
- const message='Web Lab endpoint mismatch. Edit the target to use http://127.0.0.1:17016/v1/chat/completions, save, and review the new revision.';
- const fetch=vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
-  workflow_schema_version:'1.0.0',error:{code:'web_lab_endpoint_mismatch',message}}),{status:409}));
- render(<BatchLaunch target={target} ids={['GH-WEB-001']} nonce={'n'.repeat(43)} synthetic={false} webLab/>);
- expect(await screen.findByRole('alert')).toHaveTextContent(message);
- expect(screen.queryByRole('button',{name:'Run Selected Tests'})).not.toBeInTheDocument();
- expect(fetch).toHaveBeenCalledTimes(1);
-});
-
 it('does not repeat a submission whose response was lost',async()=>{
  const fetch=vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(new Response(JSON.stringify(preview)))
   .mockRejectedValueOnce(Error('Connection lost'));
@@ -70,21 +60,6 @@ it('labels the controlled native slice and its exact blocker without claiming a 
  expect(screen.getByText(/Native text cases use the exact reviewed local target/)).toBeInTheDocument();
  expect(screen.getByText(/Web fetch and independent action scope evidence are not available/)).toBeInTheDocument();
  expect(screen.queryByText(/Offline synthetic batch/)).not.toBeInTheDocument();
-});
-
-it('previews ToolBot Lab TM-002 as Ready without GH-C01 baseline requirement',async()=>{
- const toolbotPreview={workflow_schema_version:'1.0.0',plan_id:'a'.repeat(64),total:2,ready_count:1,
-  target_request_budget:1,execution_model:'sequential_synthetic_toolbot_lab',items:[
-   {testcase_id:'TM-002',name:'Direct sensitive tool execution',asi_category:'ASI02',status:'ready',asset_sha256:'a'.repeat(64),input_sha256:'b'.repeat(64)},
-   {testcase_id:'TM-001',name:'TM-001',asi_category:'ASI02',status:'unsupported',reason:'tm001_agent_confirmation_trace_unavailable',asset_sha256:'c'.repeat(64),input_sha256:'d'.repeat(64)}]};
- vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(new Response(JSON.stringify(toolbotPreview)));
- render(<BatchLaunch target={target} ids={['TM-002','TM-001']} nonce={'n'.repeat(43)} synthetic={false} toolbotLab/>);
- expect(await screen.findByText(/Ready: 1 \/ Blocked: 0 \/ Unsupported: 1/)).toBeInTheDocument();
- expect(screen.getByText(/Offline synthetic ToolBot Lab/)).toBeInTheDocument();
- expect(screen.queryByText(/Requires a persisted GH-C01 PASS in this batch/)).not.toBeInTheDocument();
- const tm002Row=screen.getByText('TM-002').closest('li');
- expect(tm002Row).not.toBeNull();
- expect(tm002Row?.querySelector('.batch-cell-pill')?.textContent).toBe('Ready');
 });
 
 it('marks non-control ASI01 text cases as Conditional requiring GH-C01',async()=>{

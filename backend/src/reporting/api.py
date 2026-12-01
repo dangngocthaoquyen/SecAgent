@@ -19,7 +19,7 @@ from reporting.models import ArchivedAssessmentReport, ExecutionReport
 from reporting.exports import batch_download, report_document, canonical, safe
 from reporting.repository import (ControlledRunInvalid, ControlledRunMissing,
     DatasetError, ReportDataset, load_controlled_run_with_count, load_mcp_run,
-    list_saved_runs, load_dataset, refresh_saved_runs_index)
+    load_dataset, refresh_saved_runs_index)
 
 API_VERSION = "1.0.0"
 HISTORY_INDEX_SCHEMA_VERSION = "1.0.2"

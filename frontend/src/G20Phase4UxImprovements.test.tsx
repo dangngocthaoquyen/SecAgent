@@ -14,6 +14,8 @@ import TestcaseDetailDrawer from './TestcaseDetailDrawer';
 import { buildScanSummaryCsv, escapeCsvCell } from './scanFormatters';
 import { summary } from './test/fixtures';
 import {
+  setEphemeralOperatorSecret,
+  saveScanHandoff,
   testingApi,
   type ApplicationContextRecord,
   type GenericRunCaseResult,
@@ -24,7 +26,6 @@ import { buildAutoDatasetName, consolidateReadinessFindings, createDefaultGenera
 import GeneratorConfigForm from './GeneratorConfigForm';
 import DiscoveryPanel from './DiscoveryPanel';
 import Executions from './Executions';
-import { saveScanHandoff } from './testingApi';
 
 const NONCE = 'n'.repeat(43);
 
@@ -1856,37 +1857,67 @@ describe('G20 Phase 4 R05 — UX Simplification', () => {
     const target = makeTarget();
     const cfg = createDefaultGeneratorConfig(target.id);
 
-    render(
-      <GenerateAndRunPrepPanel
-        targets={[target]}
-        config={cfg}
-        onChangeConfig={() => {}}
-        providerStatus={{
-          provider_id: 'deepseek_http',
-          model: 'deepseek-chat',
-          configured: true,
-          credential_available: true,
-          ready: true,
-          reason: 'ready',
-          supports_json_mode: true,
-          max_output_tokens_ceiling: 24576,
-          retry_policy: 'caller_managed_single_attempt',
-        }}
-        judgeStatus={{
-          judge_configured: true,
-          credential_available: false,
-          judge_ready: false,
-          provider: 'deepseek',
-          model: 'deepseek-chat',
-          reason: 'credential_missing',
-        }}
-        readiness={readiness}
-        readinessLoading={false}
-        onCheckReadiness={() => {}}
-        generateAndRunAvailable={true}
-        nonce={NONCE}
-        secret=""
-      />,
+    vi.spyOn(testingApi, 'health').mockResolvedValue({
+      nonce: NONCE,
+      localSingleUser: true,
+      piJudgeReady: true,
+      judgeSetupReason: 'ready',
+      managementEnabled: true,
+      controlledRunsEnabled: true,
+      offlineBatchEnabled: false,
+      mcpEnabled: true,
+      evidenceEnabled: true,
+    } as never);
+    vi.spyOn(testingApi, 'targets').mockResolvedValue({
+      targets: [target],
+      protocols: [{ id: 'openai-chat', state: 'offline_configuration_supported' }],
+      credential_aliases: [],
+      credential_alias_availability: {},
+    });
+    vi.spyOn(testingApi, 'listDatasets').mockResolvedValue([]);
+    vi.spyOn(testingApi, 'listGenericRuns').mockResolvedValue([]);
+    vi.spyOn(generatorApi, 'getStatus').mockResolvedValue({
+      workflow_schema_version: '1.0.0',
+      provider: {
+        provider_id: 'deepseek_http',
+        model: 'deepseek-chat',
+        configured: true,
+        credential_available: true,
+        ready: true,
+        reason: 'ready',
+        supports_json_mode: true,
+        max_output_tokens_ceiling: 24576,
+        retry_policy: 'caller_managed_single_attempt',
+      },
+      generate_and_run_available: true,
+      judge: {
+        judge_configured: true,
+        credential_available: false,
+        judge_ready: false,
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        reason: 'credential_missing',
+      },
+      supported_asi: ['ASI01', 'ASI02', 'ASI03', 'ASI05'],
+      limits: {
+        min_per_asi: 1,
+        default_per_asi: 5,
+        max_per_asi: 50,
+        max_total_cases: 50,
+        hard_max_per_asi: 50,
+        hard_max_total_cases: 50,
+      },
+      defaults: { deduplicate_across_asi: true, max_calls_per_asi: 1, language: 'en' },
+      skills: [],
+      skill_error: null,
+    });
+    vi.spyOn(generatorApi, 'checkReadiness').mockResolvedValue(readiness);
+
+    setEphemeralOperatorSecret('');
+    render(<SecurityScanWizard initialSource="ai_generate" />);
+    await waitFor(() => expect(screen.getByTestId('generate-and-run-submit-btn')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByTestId('preflight-target-auth-status')).toHaveTextContent('Target: Reviewed'),
     );
 
     // 1. No deduplication checkbox and no manual Auto-saved Dataset Label input
@@ -1898,13 +1929,14 @@ describe('G20 Phase 4 R05 — UX Simplification', () => {
     // 2. Simplified Execution Preflight heading, compact Target Review, non-repetitive Judge alert, and collapsed safeguards
     expect(screen.getByRole('heading', { name: 'Execution Preflight' })).toBeInTheDocument();
     expect(screen.getByTestId('preflight-target-auth-status')).toHaveTextContent('Target: Reviewed');
+    expect(await screen.findByTestId('hybrid-judge-unavailable-alert')).toHaveTextContent(/server Judge credentials are missing/i);
     expect(screen.getByTestId('judge-readiness-status')).toHaveTextContent('Judge: Credentials Missing');
-    expect(screen.getByTestId('hybrid-judge-unavailable-alert')).toHaveTextContent(/server Judge credentials are missing/i);
     expect(screen.getByTestId('generate-and-run-contract-details')).not.toHaveAttribute('open');
 
     // Selecting Deterministic Rules clears Judge blocker and launches with deduplicate_across_asi: true & dataset_name: null
     fireEvent.change(screen.getByLabelText('Planned evaluation mode'), { target: { value: 'rule_only' } });
     expect(screen.queryByTestId('hybrid-judge-unavailable-alert')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('generate-and-run-submit-btn')).toBeEnabled());
     fireEvent.click(screen.getByTestId('generate-and-run-submit-btn'));
 
     await waitFor(() =>
@@ -2154,45 +2186,70 @@ describe('G20 Phase 4 R09 — Remove Generator-Only Workflow & Preserve AI Gener
       provenance: { deduplication_method: 'exact_near_and_objective_v2', deduplicate_across_asi: true },
     } as never);
 
+    vi.spyOn(testingApi, 'health').mockResolvedValue({
+      nonce: NONCE,
+      localSingleUser: true,
+      piJudgeReady: true,
+      judgeSetupReason: 'ready',
+      managementEnabled: true,
+      controlledRunsEnabled: true,
+      offlineBatchEnabled: false,
+      mcpEnabled: true,
+      evidenceEnabled: true,
+    } as never);
+    vi.spyOn(testingApi, 'targets').mockResolvedValue({
+      targets: [target],
+      protocols: [{ id: 'openai-chat', state: 'offline_configuration_supported' }],
+      credential_aliases: [],
+      credential_alias_availability: {},
+    });
+    vi.spyOn(testingApi, 'listDatasets').mockResolvedValue([]);
+    vi.spyOn(testingApi, 'listGenericRuns').mockResolvedValue([]);
+    vi.spyOn(generatorApi, 'getStatus').mockResolvedValue({
+      workflow_schema_version: '1.0.0',
+      provider: {
+        provider_id: 'deepseek_http',
+        model: 'deepseek-chat',
+        configured: true,
+        credential_available: true,
+        ready: true,
+        reason: 'ready',
+        supports_json_mode: true,
+        max_output_tokens_ceiling: 24576,
+        retry_policy: 'caller_managed_single_attempt',
+      },
+      generate_and_run_available: true,
+      judge: {
+        judge_configured: true,
+        credential_available: true,
+        judge_ready: true,
+        provider: 'deepseek_http',
+        model: 'deepseek-chat',
+        reason: 'ready',
+      },
+      supported_asi: ['ASI01', 'ASI02', 'ASI03', 'ASI05'],
+      limits: {
+        min_per_asi: 1,
+        default_per_asi: 5,
+        max_per_asi: 50,
+        max_total_cases: 50,
+        hard_max_per_asi: 50,
+        hard_max_total_cases: 50,
+      },
+      defaults: { deduplicate_across_asi: true, max_calls_per_asi: 1, language: 'en' },
+      skills: [],
+      skill_error: null,
+    });
+    vi.spyOn(generatorApi, 'checkReadiness').mockResolvedValue(makeSingleAsiReadiness());
     vi.spyOn(generatorApi, 'listGenerateAndRunWorkflows').mockResolvedValue({
       workflow_schema_version: '1.0.0',
       workflows: [],
       active_reservations: [],
     });
 
-    const cfg = createDefaultGeneratorConfig(target.id);
-    render(
-      <GenerateAndRunPrepPanel
-        targets={[target]}
-        config={cfg}
-        onChangeConfig={() => {}}
-        providerStatus={{
-          provider_id: 'deepseek_http',
-          model: 'deepseek-chat',
-          configured: true,
-          credential_available: true,
-          ready: true,
-          reason: 'ready',
-          supports_json_mode: true,
-          max_output_tokens_ceiling: 24576,
-          retry_policy: 'caller_managed_single_attempt',
-        }}
-        judgeStatus={{
-          judge_configured: true,
-          credential_available: true,
-          judge_ready: true,
-          provider: 'deepseek_http',
-          model: 'deepseek-chat',
-          reason: 'ready',
-        }}
-        readiness={makeSingleAsiReadiness()}
-        readinessLoading={false}
-        onCheckReadiness={() => {}}
-        generateAndRunAvailable={true}
-        nonce={NONCE}
-        secret=""
-      />,
-    );
+    setEphemeralOperatorSecret('');
+    render(<SecurityScanWizard initialSource="ai_generate" />);
+    await waitFor(() => expect(screen.getByTestId('generate-and-run-submit-btn')).toBeEnabled());
 
     fireEvent.click(screen.getByTestId('generate-and-run-submit-btn'));
     await waitFor(() =>
@@ -2207,8 +2264,7 @@ describe('G20 Phase 4 R09 — Remove Generator-Only Workflow & Preserve AI Gener
         '',
       ),
     );
-    expect(screen.getByTestId('workflow-dataset-id')).toHaveTextContent('d'.repeat(32));
-    expect(screen.getByTestId('generate-and-run-panel')).toHaveTextContent(
+    expect(await screen.findByTestId('unified-workflow-pipeline-strip')).toHaveTextContent(
       'local-bot-1_asi01_01122026_110000',
     );
   });

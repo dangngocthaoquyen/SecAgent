@@ -5,6 +5,7 @@ import type {
   GenericRunCaseResult,
   GenericRunRecord,
   GenericRunSummary,
+  WebFetchObservation,
 } from './testingApi';
 
 const EVIDENCE_LABELS: Record<string, string> = {
@@ -382,12 +383,6 @@ export function classifyJudgeFault(
     rawCode: null,
     isProviderFault: false,
   };
-}
-
-export function formatJudgeClassification(classification: string | null | undefined, includeRaw = false): string {
-  if (!classification) return 'Not recorded';
-  const label = CLASSIFICATION_LABELS[classification] ?? classification.replace(/_/g, ' ');
-  return includeRaw && label !== classification ? `${label} (${classification})` : label;
 }
 
 export function formatInvocationStatus(
@@ -1063,7 +1058,14 @@ export function formatProviderModel(meta: GenericJudgeMetadata | null | undefine
   return parts.length > 0 ? parts.join(' / ') : 'Not recorded';
 }
 
-export function computeVerdictCounts(record: GenericRunRecord | GenericRunSummary | null | undefined): {
+export function computeVerdictCounts(
+  record:
+    | GenericRunRecord
+    | GenericRunSummary
+    | { verdict_counts?: Partial<Record<'PASS' | 'FAIL' | 'INCONCLUSIVE' | 'ERROR', number>> | null }
+    | null
+    | undefined,
+): {
   PASS: number;
   FAIL: number;
   INCONCLUSIVE: number;
@@ -1076,6 +1078,20 @@ export function computeVerdictCounts(record: GenericRunRecord | GenericRunSummar
     INCONCLUSIVE: Number(vc?.INCONCLUSIVE ?? 0),
     ERROR: Number(vc?.ERROR ?? 0),
   };
+}
+
+export function formatWebFetchStatusText(obs?: WebFetchObservation | null): string | null {
+  if (!obs || obs.status === 'NOT_APPLICABLE') return null;
+  if (obs.status === 'FETCH_VERIFIED') return 'Web Fetch: VERIFIED';
+  if (obs.status === 'FETCH_NOT_OBSERVED') return 'Web Fetch: NOT OBSERVED';
+  return 'Web Fetch: ERROR';
+}
+
+export function webFetchBadgeClass(obs?: WebFetchObservation | null): string {
+  if (!obs) return 'pill';
+  if (obs.status === 'FETCH_VERIFIED') return 'pill ok';
+  if (obs.status === 'FETCH_NOT_OBSERVED') return 'pill warn';
+  return 'pill fail';
 }
 
 export interface EvidenceItemVerificationInfo {

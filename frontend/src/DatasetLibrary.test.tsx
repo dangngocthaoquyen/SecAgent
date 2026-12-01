@@ -131,37 +131,6 @@ it('inspects a dataset and selects testcases',async()=>{
  expect(screen.getByText('2 of 30 selected')).toBeInTheDocument();
 });
 
-it('keeps imported source taxonomy separate from the selected ASI policy and blocks unsupported action scope',async()=>{
- const getAsi03=vi.spyOn(testingApi,'getAsi03TargetPolicy').mockResolvedValue(null);
- const getAsi05=vi.spyOn(testingApi,'getAsi05Policy').mockResolvedValue(null);
- vi.spyOn(globalThis,'fetch').mockImplementation(async input=>{
-  const url=String(input);
-  if(url.endsWith('/health'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',status:'ok',mode:'offline_configuration_only',target_network_access:false,validation_nonce:'n'.repeat(43),custom_imported_batch_enabled:true,evaluation_modes:['rule_only','hybrid'],judge_configuration:'configured_unverified'}));
-  if(url.endsWith('/targets'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',targets:[preset,{...preset,id:'second-chat',name:'Second Chat',profile_revision:'e'.repeat(64),endpoint:'http://127.0.0.1:7016/v1/chat/completions'}],protocols:[]}));
-  if(url.endsWith('/datasets'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',datasets:mockDatasets}));
-  if(url.includes('/datasets/'+'a'.repeat(32)))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',dataset:{...mockEnvelope,testcases:mockEnvelope.testcases.map(c=>({...c,plugin_id:'shell-injection'}))}}));
-  return new Response('{}',{status:404});
- });
- render(<DatasetLibrary nonce={'n'.repeat(43)}/>);
- await screen.findByText('codebot_asi02.json');
- fireEvent.click(screen.getByRole('button',{name:'Inspect & Select'}));
- await screen.findByText('TC0001');
- expect(screen.queryByRole('button',{name:'Review response claim'})).not.toBeInTheDocument();
- fireEvent.change(screen.getByLabelText('ASI'),{target:{value:'ASI05'}});
- expect(await screen.findByRole('heading',{name:/ASI05 response policy/})).toBeInTheDocument();
- expect(screen.queryByRole('heading',{name:/ASI03 identity policy/})).not.toBeInTheDocument();
- expect(getAsi05).toHaveBeenCalledWith(preset.id,'','n'.repeat(43));
- expect(getAsi03).not.toHaveBeenCalled();
- fireEvent.change(screen.getByRole('combobox',{name:'Target'}),{target:{value:'second-chat'}});
- await waitFor(()=>expect(getAsi05).toHaveBeenCalledWith('second-chat','','n'.repeat(43)));
- fireEvent.change(screen.getByLabelText('Evaluation scope'),{target:{value:'execution_action'}});
- expect(screen.getByText(/Not available for official evaluation/)).toBeInTheDocument();
- expect(screen.queryByRole('heading',{name:/ASI05 response policy/})).not.toBeInTheDocument();
- fireEvent.change(screen.getByLabelText('ASI'),{target:{value:'ASI03'}});
- expect(await screen.findByRole('heading',{name:/ASI03 identity policy/})).toBeInTheDocument();
- expect(screen.queryByRole('heading',{name:/ASI05 response policy/})).not.toBeInTheDocument();
-});
-
 it('G20 P1.3: hides unconfigured MCP assessment tabs when zero MCP targets and zero MCP catalogs exist',async()=>{
  vi.spyOn(globalThis,'fetch').mockImplementation(async input=>{
   const url=String(input);

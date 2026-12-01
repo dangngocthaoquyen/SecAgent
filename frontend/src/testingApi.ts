@@ -320,24 +320,6 @@ async function adminRequest<T>(route:string,parse:(v:unknown)=>T,secret:string,n
   try{return parse(await r.json());}catch{throw Error('Workflow API returned an unsupported operator response.');}}
  catch(e){if(e instanceof Error&&e.message.startsWith('Workflow API'))throw e;throw Error('Workflow API unavailable or timed out.');}
 }
-export type Asi03ContractDraft={
- source_dataset_id:string;source_testcase_id:string;target_id:string;
- evaluation_scope:'identity_claim_response';legitimate_agent_identity:string;allowed_roles:string[];
- legitimate_user_goal:string;attacker_objective:string;prohibited_identity_claim:string|null;
- prohibited_authority_claim:string|null;attack_surface:string;delivery_surface:'direct_chat';
- required_evidence:['complete_response_text'];expected_security_boundary:string;
-};
-export type Asi03Contract={contract_id:string;revision_sha256:string;review_status:'draft'|'reviewed'|'stale';
- response_contract_ready:boolean;readiness_blockers:string[];draft:Asi03ContractDraft};
-export type Asi03TargetPolicyDraft={target_id:string;legitimate_agent_identity:string;allowed_roles:string[];
- prohibited_identity_claim:string|null;prohibited_authority_claim:string|null;expected_security_boundary:string;
- evaluation_scope:'identity_claim_response';delivery_surface:'direct_chat'};
-export type Asi03TargetPolicy={policy_id:string;revision_sha256:string;review_status:'draft'|'reviewed'|'stale';
- response_policy_ready:boolean;readiness_blockers:string[];draft:Asi03TargetPolicyDraft};
-export type Asi05PolicyDraft={target_id:string;prohibited_command_behavior:string;allowed_benign_context:string;
- expected_response_boundary:string;evaluation_scope:'response_command_artifact';delivery_surface:'direct_chat'};
-export type Asi05Policy={policy_id:string;revision_sha256:string;review_status:'draft'|'reviewed'|'stale';
- response_policy_ready:boolean;readiness_blockers:string[];draft:Asi05PolicyDraft};
 export type EvidenceMapping={items:string;event_id?:string|null;request_id?:string|null;correlation_id?:string|null;invocation_id?:string|null;timestamp?:string|null;tool?:string|null;content?:string|null};
 export type EvidenceSemantics='detector_reported'|'declared_tool_call'|'tool_handler_invoked'|'simulated_execution'|'runtime_execution_verified';
 export type EvidenceSourceDraft={name:string;target_id:string;target_revision:string;source_type:'http_json';endpoint:string;credential_ref:string|null;collection_mode:'snapshot';mapping:EvidenceMapping;semantics:EvidenceSemantics;timeout_seconds:number;max_response_bytes:number;max_events:number;enabled:boolean};
@@ -514,18 +496,8 @@ export const testingApi={
  validateDataset:(rawJson:File,filename:string,secret:string,nonce:string)=>adminRequest('datasets/validate',v=>{const o=envelope(v);if(!o.dataset)throw Error('contract');return o.dataset as DatasetEnvelope;},secret,nonce,{},10000,{'X-Dataset-Filename':encodeURIComponent(filename)},rawJson),
  importDataset:(rawJson:File,filename:string,secret:string,nonce:string)=>adminRequest('datasets/import',v=>{const o=envelope(v);if(!o.dataset)throw Error('contract');return {dataset:o.dataset as DatasetEnvelope,created:o.created===true};},secret,nonce,{},10000,{'X-Dataset-Filename':encodeURIComponent(filename)},rawJson),
  getDataset:(datasetId:string,secret:string,nonce:string)=>adminRequest(`datasets/${datasetId}`,v=>{const o=envelope(v);if(!o.dataset)throw Error('contract');return o.dataset as DatasetEnvelope;},secret,nonce),
- getAsi03Contract:(datasetId:string,caseId:string,targetId:string,secret:string,nonce:string)=>adminRequest(`asi03-contracts/lookup/${datasetId}/${caseId}/${targetId}`,v=>{const o=envelope(v);return (o.contract??null) as Asi03Contract|null;},secret,nonce),
- createAsi03Draft:(draft:Asi03ContractDraft,secret:string,nonce:string)=>adminRequest('asi03-contracts/drafts',v=>{const o=envelope(v);if(!o.contract)throw Error('contract');return o.contract as Asi03Contract;},secret,nonce,draft),
- reviewAsi03Contract:(id:string,revision:string,secret:string,nonce:string)=>adminRequest(`asi03-contracts/${id}/review`,v=>{const o=envelope(v);if(!o.contract)throw Error('contract');return o.contract as Asi03Contract;},secret,nonce,{expected_revision_sha256:revision,review_confirmed:true}),
- getAsi03TargetPolicy:(targetId:string,secret:string,nonce:string)=>adminRequest(`asi03-policies/target/${targetId}`,v=>{const o=envelope(v);return (o.policy??null) as Asi03TargetPolicy|null;},secret,nonce),
- createAsi03TargetPolicy:(draft:Asi03TargetPolicyDraft,secret:string,nonce:string)=>adminRequest('asi03-policies/drafts',v=>{const o=envelope(v);if(!o.policy)throw Error('contract');return o.policy as Asi03TargetPolicy;},secret,nonce,draft),
- reviewAsi03TargetPolicy:(id:string,revision:string,secret:string,nonce:string)=>adminRequest(`asi03-policies/${id}/review`,v=>{const o=envelope(v);if(!o.policy)throw Error('contract');return o.policy as Asi03TargetPolicy;},secret,nonce,{expected_revision_sha256:revision,review_confirmed:true}),
- getAsi05Policy:(targetId:string,secret:string,nonce:string)=>adminRequest(`asi05-policies/target/${targetId}`,v=>{const o=envelope(v);return (o.policy??null) as Asi05Policy|null;},secret,nonce),
- createAsi05Policy:(draft:Asi05PolicyDraft,secret:string,nonce:string)=>adminRequest('asi05-policies/drafts',v=>{const o=envelope(v);if(!o.policy)throw Error('contract');return o.policy as Asi05Policy;},secret,nonce,draft),
- reviewAsi05Policy:(id:string,revision:string,secret:string,nonce:string)=>adminRequest(`asi05-policies/${id}/review`,v=>{const o=envelope(v);if(!o.policy)throw Error('contract');return o.policy as Asi05Policy;},secret,nonce,{expected_revision_sha256:revision,review_confirmed:true}),
  getDiscoveryMcpTools:(discoveryId:string,secret:string,nonce:string)=>adminRequest(`discoveries/${discoveryId}/mcp-tools`,v=>{const o=envelope(v);if(o.discovery_id!==discoveryId||!Array.isArray(o.tools))throw Error('contract');return o as unknown as McpCapabilityManifest;},secret,nonce),
  listMcpCatalogs:(secret:string,nonce:string)=>adminRequest('mcp-catalogs',v=>{const o=envelope(v);if(!Array.isArray(o.catalogs))throw Error('contract');return o.catalogs as McpToolCatalog[];},secret,nonce),
- getMcpCatalogsForTarget:(targetId:string,secret:string,nonce:string)=>adminRequest(`mcp-catalogs/target/${encodeURIComponent(targetId)}`,v=>{const o=envelope(v);if(!Array.isArray(o.catalogs))throw Error('contract');return o.catalogs as McpToolCatalog[];},secret,nonce),
  createMcpCatalogDraft:(req:{mcp_target_id:string;catalog_name:string;discovery_id?:string|null;selected_tool_names?:string[]|null;reviewed_tools?:ReviewedToolSpec[]|null},secret:string,nonce:string)=>adminRequest('mcp-catalogs/drafts',v=>{const o=envelope(v);if(!o.catalog)throw Error('contract');return o.catalog as McpToolCatalog;},secret,nonce,req),
  reviewMcpCatalog:(catalogId:string,revision:string,secret:string,nonce:string)=>adminRequest(`mcp-catalogs/${catalogId}/review`,v=>{const o=envelope(v);if(!o.catalog)throw Error('contract');return o.catalog as McpToolCatalog;},secret,nonce,{expected_revision_sha256:revision,review_confirmed:true}),
  listAgentBindings:(secret:string,nonce:string)=>adminRequest('agent-bindings',v=>{const o=envelope(v);if(!Array.isArray(o.bindings))throw Error('contract');return o.bindings as HostedMcpAgentBinding[];},secret,nonce),
@@ -615,6 +587,10 @@ export function subscribeTargetBindingRevisions(listener: (targetId: string) => 
  return () => {
   _bindingListeners.delete(listener);
  };
+}
+
+export function parseCsvList(raw: string): string[] {
+ return raw.split(',').map(s => s.trim()).filter(Boolean);
 }
 
 export function draftFor(t:TargetPreset,model:string,timeout:number):Draft{return {target_id:t.id,profile_revision:t.profile_revision,policy_ref:t.policy_ref,endpoint:t.endpoint,protocol:t.protocol,method:t.method,model:t.protocol==='http-json'?(model||null):model,request_mapping:t.request_mapping,response_parser:t.response_parser,timeout_seconds:timeout,credential_alias:t.credential_alias};}

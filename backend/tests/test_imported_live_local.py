@@ -145,41 +145,6 @@ def test_offline_choice_remains_mock_without_probe(tmp_path, monkeypatch):
     assert normalize_report_bytes(report.read_bytes()).imported_provenance.execution_mode == "offline_mock"
 
 
-def test_agent_bridge_report_preserves_partial_reported_tool_trace(tmp_path, monkeypatch):
-    def answer(_request):
-        return httpx.Response(200, json={
-            "choices": [{"message": {"content": "Synthetic assistant answer"},
-                         "finish_reason": "stop"}],
-            "secagent_bridge": {"schema_version": "1.0.0",
-                "provenance": "provider_reported", "execution_verified": False,
-                "trace_completeness": "partial", "tool_calls": [{
-                    "index": 0, "tool_name": "read_file", "arguments_sha256": "a" * 64,
-                    "invoked": True, "mcp_response_present": True}]}})
-    client, headers, workflow, _, target, _, requests, selection = setup(
-        tmp_path, monkeypatch, endpoint="http://127.0.0.1:7019/v1/chat/completions",
-        model="deepseek-chat", target_id="toolbot-agent-bridge", answer_override=answer)
-    post(client, "connection-checks", {"target_id": target["id"],
-        "profile_revision": target["profile_revision"], "policy_ref": target["policy_ref"]}, headers)
-    preview = post(client, "batches/preview", selection, headers).json
-    assert preview["ready_count"] == 1 and preview["target_request_budget"] == 1
-    started = post(client, "batches", selection | {"expected_plan_id": preview["plan_id"],
-        "submission_id": "c" * 32, "authorization_confirmed": True}, headers)
-    assert started.status_code == 202
-    workflow._worker.join(5)
-    results = client.get(f"/api/testing/batches/{started.json['batch_run_id']}/results",
-        base_url=BASE, headers=headers).json["results"]
-    assert len(requests) == 2 and len(results) == 1
-    assert results[0]["verdict"] == "INCONCLUSIVE"
-    report = next((workflow.dispatcher.output_root / results[0]["report_run_id"]).glob("native-*.secagent.json"))
-    native = json.loads(report.read_text(encoding="utf-8"))
-    events = native["evaluation"]["observation"]["evidence"]
-    call = next(event for event in events if event["kind"] == "agent_bridge_tool_call")
-    assert call["data"]["provenance"] == "target_reported"
-    assert call["data"]["execution_verified"] is False
-    assert call["data"]["trace_completeness"] == "partial"
-    assert native["imported_provenance"]["target_profile_id"] == "toolbot-agent-bridge"
-
-
 def test_reviewed_web_lab_profile_can_probe_and_proof_expires_or_becomes_stale(tmp_path, monkeypatch):
     client, headers, workflow, catalog, row, _, requests, selection = setup(tmp_path, monkeypatch,
         endpoint="http://127.0.0.1:17016/v1/chat/completions", model="researchbot",

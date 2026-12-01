@@ -155,19 +155,6 @@ nav a[aria-current="page"] > span {
 nav a:hover {
   background: #f0f4f8;
 }
-.future {
-  border-top: 1px solid #edf0f5;
-  margin-top: 27px;
-}
-.future .nav-label {
-  margin-top: 25px;
-  font-size: 9px;
-}
-.future p {
-  padding: 0 11px;
-  font-size: 12px;
-  color: #69778a;
-}
 .sidebar-foot {
   margin-top: auto;
   padding: 18px 7px 0;
@@ -890,7 +877,6 @@ footer {
     font-size: 21px;
   }
   .sidebar .nav-label,
-  .future,
   .sidebar-foot {
     display: none;
   }
@@ -1203,9 +1189,6 @@ nav a {
 .target-form label { display: flex; flex-direction: column; gap: 8px; }
 .approved-endpoint { overflow-wrap: anywhere; }
 @media (max-width: 600px) { .target-selection, .target-form { grid-template-columns: 1fr; } }
-.asi-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
-.asi-grid label { display:flex; align-items:center; gap:12px; }
-@media(max-width:600px) { .asi-grid { grid-template-columns:1fr; } }
 .target-management { min-width:0; overflow-wrap:anywhere; }
 .target-management code { white-space:normal; overflow-wrap:anywhere; }
 .target-management .header-actions { flex-wrap:wrap; }
@@ -1344,13 +1327,6 @@ nav a {
 .application-context { font-size:14px; line-height:1.5; }
 .application-context h3 { font-size:19px; margin:0 0 8px; }
 .application-context > p { max-width:75ch; }
-.context-groups { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; }
-.context-groups h4 { font-size:15px; margin:14px 0 0; color:#28584f; }
-.context-groups .context-grid { grid-template-columns:1fr; }
-.context-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin:16px 0; }
-.context-grid label { display:grid; gap:7px; font-weight:650; }
-.context-grid textarea { width:100%; min-width:0; padding:10px 12px; border:1px solid #c5d1dc; border-radius:8px; color:#213348; font:inherit; line-height:1.45; resize:vertical; }
-.context-grid textarea:focus-visible { outline:3px solid #288a80; outline-offset:2px; }
 .dataset-library { width:min(100%,1540px); margin:0; font-size:14px; }
 .assessment-kind-tabs { display:flex; gap:8px; margin:16px 0 24px; flex-wrap:wrap; }
 .assessment-kind-tabs button { min-height:42px; padding:8px 16px; }
@@ -1367,15 +1343,12 @@ nav a {
 @media(max-width:700px) { .mcp-action-grid { grid-template-columns:1fr; } .mcp-action-panel { padding:16px; } }
 .dataset-library .target-selection-box { margin:20px 0; padding:24px; background:#f7faf9; border:1px solid #dbe8e4; border-radius:12px; }
 .dataset-library .target-selection-box h3 { font-size:20px; margin:4px 0 8px; }
-.evaluation-setup-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin:18px 0; }
-.evaluation-setup-grid label { display:grid; gap:7px; font-weight:650; min-width:0; }
-.evaluation-setup-grid select { width:100%; min-width:0; min-height:42px; padding:8px 10px; border:1px solid #c5d1dc; border-radius:8px; background:white; color:#213348; font-size:14px; }
 .dataset-library .prompt-cell { max-width:360px; overflow-wrap:anywhere; }
 .dataset-library .table-scroll { max-width:100%; overflow-x:auto; }
 .dataset-library table { font-size:14px; }
 .dataset-library td,.dataset-library th { vertical-align:top; padding:10px 12px; }
 .dataset-scroll-hint { display:none; }
-@media(max-width:700px) { .context-grid,.context-groups,.evaluation-setup-grid { grid-template-columns:1fr; } .dataset-library .target-selection-box { padding:16px; } .dataset-library .table-scroll table { min-width:650px; } .dataset-scroll-hint { display:block; color:#607086; font-size:13px; margin:6px 0; } }
+@media(max-width:700px) { .dataset-library .target-selection-box { padding:16px; } .dataset-library .table-scroll table { min-width:650px; } .dataset-scroll-hint { display:block; color:#607086; font-size:13px; margin:6px 0; } }
 @media(max-width:700px) {
  .target-configuration { gap:16px; padding:0 12px; }
  .target-configuration .page-title { align-items:flex-start; }
@@ -1491,22 +1464,12 @@ nav a {
 .evidence-source-advanced input,.evidence-source-advanced select { width:100%; }
 .report-download { display:inline-flex; flex-direction:column; align-items:flex-start; gap:6px; margin:4px 8px; vertical-align:middle; }
 .report-download [role="alert"] { color:#9f303c; max-width:360px; font-size:12px; white-space:normal; }
-.scan-wizard { display:grid; gap:16px; width:min(100%,1080px); margin:0 auto; }
-.scan-header-links { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
 .scan-stepper { display:flex; flex-wrap:wrap; gap:8px; }
-.scan-step-pill { padding:8px 13px; border-radius:99px; border:1px solid #d4dde6; background:#fff; color:#4f6075; font-size:13px; font-weight:650; }
-.scan-step-pill.is-active { background:#173e47; color:#fff; border-color:#173e47; }
-.scan-step-pill.is-done { background:#eaf7f0; color:#1f6a4a; border-color:#c6e5d0; }
-.scan-step-panel { display:grid; gap:14px; }
 .scan-form-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; }
-.scan-form-grid label, .scan-step-panel label:not(.target-consent) { display:grid; gap:6px; font-weight:600; }
-.scan-form-grid input, .scan-step-panel select, .scan-step-panel textarea { padding:9px 11px; border:1px solid #c5d1dc; border-radius:8px; background:#fff; color:#213348; }
+.scan-form-grid label { display:grid; gap:6px; font-weight:600; }
+.scan-form-grid input { padding:9px 11px; border:1px solid #c5d1dc; border-radius:8px; background:#fff; color:#213348; }
 .scan-summary-card { padding:16px; border:1px solid #d9e4ec; border-radius:10px; background:#f8fbfc; display:grid; gap:6px; }
 .scan-summary-card p { margin:0; }
-.scan-tool-list, .scan-case-list { list-style:none; padding:0; margin:8px 0 0; display:grid; gap:8px; }
-.scan-tool-list li, .scan-case-list li { padding:8px 10px; border:1px solid #e4ebf1; border-radius:8px; background:#fff; }
-.scan-llm-subcard { margin-top:12px; background:#f7faf9; border:1px solid #d8e6e2; }
-.scan-actions { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:6px; }
 .onboarding-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:16px; }
 .onboarding-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-items:end; }
 

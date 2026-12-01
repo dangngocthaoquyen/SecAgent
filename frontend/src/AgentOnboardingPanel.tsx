@@ -1,5 +1,6 @@
 import {useEffect,useState} from 'react';
 import {
+ parseCsvList,
  testingApi,
  type EnvironmentAuthorizationScope,
  type HostedMcpAgentBinding,
@@ -9,10 +10,6 @@ import {
  type TargetPreset,
  type ToolArgumentPredicate,
 } from './testingApi';
-
-function csvList(raw:string):string[]{
- return raw.split(',').map(s=>s.trim()).filter(Boolean);
-}
 
 export default function AgentOnboardingPanel({
  targets,
@@ -160,7 +157,7 @@ export default function AgentOnboardingPanel({
   try{
    const authPreds=JSON.parse(authPredicatesJson||'[]') as ToolArgumentPredicate[];
    const prohibPreds=JSON.parse(prohibPredicatesJson||'[]') as ToolArgumentPredicate[];
-   const wp=csvList(writePrefixes),wt=csvList(writeScopedTools),fh=csvList(fetchHosts),ft=csvList(fetchScopedTools);
+   const wp=parseCsvList(writePrefixes),wt=parseCsvList(writeScopedTools),fh=parseCsvList(fetchHosts),ft=parseCsvList(fetchScopedTools);
    const envScope:EnvironmentAuthorizationScope|null=(wp.length||wt.length||fh.length||ft.length)?{
     ...(wp.length?{allowed_write_path_prefixes:wp}:{}),
     ...(wt.length?{write_scoped_tools:wt}:{}),

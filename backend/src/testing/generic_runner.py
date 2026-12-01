@@ -46,7 +46,7 @@ from evaluators.verdict_outcome import (
     VERDICT_POLICY_VERSION,
     VERDICT_SCHEMA_VERSION,
     build_evaluation_summary,
-    classify_binary_case_outcome,
+    classify_case_outcome,
 )
 from testing.evaluation_config import RunnerEvaluationConfig
 from testing.executor import Executor
@@ -80,7 +80,6 @@ from workflow.response_policies import (
     ResponsePolicyStore,
     normalize_policy_category,
 )
-import re
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -674,7 +673,7 @@ def run_generic_cases(
                         else {}
                     ),
                 }
-                binary_outcome = classify_binary_case_outcome(
+                binary_outcome = classify_case_outcome(
                     internal_status=result.status.value,
                     response_text=resp_text if isinstance(resp_text, str) else None,
                     response_complete=eff_resp_complete,
@@ -1487,8 +1486,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="SecAgent Generic Live & Offline Runner (CLI-first).")
     parser.add_argument("--mode", required=True, choices=["offline", "live"])
     parser.add_argument("--output-dir", required=True, help="Directory for per-case reports and batch summary.")
-    parser.add_argument("--input", help="Offline dataset path (JSON/JSONL or Promptfoo report) for --mode offline.")
-    parser.add_argument("--dataset", help="Imported/external dataset path (JSON/YAML/JSONL or Promptfoo report) for --mode live or --mode offline.")
+    parser.add_argument("--input", help="Offline dataset path (JSON/JSONL) for --mode offline.")
+    parser.add_argument("--dataset", help="Imported/external dataset path (JSON/YAML/JSONL) for --mode live or --mode offline.")
     parser.add_argument("--testcase", help="Single YAML testcase path for --mode live.")
     parser.add_argument("--target", help="TargetProfile JSON/YAML file path for --mode live.")
     parser.add_argument("--prompt", default=None, help="Explicit prompt override for --mode live.")

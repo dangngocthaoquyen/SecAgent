@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 
+from core.json_utils import strict_json_loads
 from core.models import Evidence, EvaluationStatus, Observation
 from core.models.evidence import public_evidence_data
 from evaluators import EvaluationRequestBuilder
@@ -39,19 +40,14 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def object_pairs(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ArchiveError("Duplicate JSON fields in archive.")
-        result[key] = value
-    return result
-
-
 def parse_json(raw):
     try:
-        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=object_pairs,
-            parse_constant=lambda _: (_ for _ in ()).throw(ArchiveError("Nonfinite JSON in archive.")))
+        return strict_json_loads(
+            raw,
+            encoding="utf-8-sig",
+            duplicate_error=lambda _msg: ArchiveError("Duplicate JSON fields in archive."),
+            nonfinite_error=lambda _msg: ArchiveError("Nonfinite JSON in archive."),
+        )
     except (ValueError, UnicodeError) as exc:
         raise ArchiveError("Invalid archived JSON.") from exc
 

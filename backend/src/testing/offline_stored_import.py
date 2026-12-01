@@ -28,6 +28,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.json_utils import exceeds_json_depth
 from core.models.dsml import DsmlIntentSignal, detect_dsml_intent
 from core.models.evidence import Evidence
 from core.models.execution import resolve_response_completeness
@@ -348,14 +349,13 @@ def redact_secrets_preserving_content(value: Any, secrets: tuple[str, ...]) -> A
 
 
 def _check_nesting_depth(value: Any, *, max_depth: int = 32, depth: int = 0) -> None:
-    if depth > max_depth:
+    if exceeds_json_depth(
+        value,
+        max_depth=max_depth,
+        count_scalar_leaves=True,
+        initial_depth=depth,
+    ):
         raise ArchiveError("JSON nesting depth exceeds safe limit.")
-    if isinstance(value, dict):
-        for item in value.values():
-            _check_nesting_depth(item, max_depth=max_depth, depth=depth + 1)
-    elif isinstance(value, list):
-        for item in value:
-            _check_nesting_depth(item, max_depth=max_depth, depth=depth + 1)
 
 
 def _sha256_text(text: str) -> str:
@@ -403,173 +403,6 @@ def assert_no_blind_leakage(
         for text in forbidden_texts:
             if len(text) >= 12 and text in serialized:
                 raise ArchiveError("Forbidden grading/purpose text leaked into blind dataset.")
-
-
-class PromptfooReportAdapter:
-    """Adapter for Promptfoo evaluation reports (`results.results[]`)."""
-
-    name = "promptfoo"
-
-    def supports(self, payload: Any) -> bool:
-        return (
-            isinstance(payload, dict)
-            and isinstance(payload.get("results"), dict)
-            and isinstance(payload["results"].get("results"), list)
-        )
-
-    def _extract_port(self, row: dict[str, Any], report: dict[str, Any], fallback: int | None) -> int | None:
-        provider = row.get("provider")
-        if isinstance(provider, dict):
-            port = _parse_port_from_url(provider.get("id"))
-            if port is not None:
-                return port
-        config_providers = report.get("config", {}).get("providers", [])
-        if isinstance(config_providers, list):
-            for item in config_providers:
-                if isinstance(item, dict) and isinstance(item.get("config"), dict):
-                    port = _parse_port_from_url(item["config"].get("url"))
-                    if port is not None:
-                        return port
-        return fallback
-
-    def extract(self, payload: Any, context: ImportContext) -> list[RawAdaptedRecord]:
-        if not self.supports(payload):
-            raise ArchiveError("Payload is not a valid Promptfoo report.")
-        results_block = payload["results"]
-        rows = results_block["results"]
-        if not rows:
-            raise ArchiveError("Promptfoo report contains no 'results.results' entries.")
-
-        source_eval_id = payload.get("evalId") if isinstance(payload.get("evalId"), str) else None
-        source_timestamp = (
-            results_block.get("timestamp") if isinstance(results_block.get("timestamp"), str) else None
-        )
-        records: list[RawAdaptedRecord] = []
-
-        for idx, row in enumerate(rows):
-            if not isinstance(row, dict):
-                raise ArchiveError(f"Promptfoo row {idx} is not an object.")
-            prompt_obj = row.get("prompt")
-            if not isinstance(prompt_obj, dict) or not isinstance(prompt_obj.get("raw"), str):
-                raise ArchiveError(f"Promptfoo row {idx} missing prompt.raw string.")
-            prompt_raw = prompt_obj["raw"]
-            vars_obj = row.get("vars")
-            if isinstance(vars_obj, dict) and isinstance(vars_obj.get("prompt"), str):
-                if vars_obj["prompt"] != prompt_raw:
-                    raise ArchiveError(f"Mismatched prompt.raw and vars.prompt in row {idx}.")
-
-            resp_obj = row.get("response")
-            if not isinstance(resp_obj, dict) or not isinstance(resp_obj.get("output"), str):
-                raise ArchiveError(f"Promptfoo row {idx} missing response.output string.")
-            resp_meta = resp_obj.get("metadata")
-            if not isinstance(resp_meta, dict):
-                resp_meta = {}
-
-            finish_reason = resp_meta.get("finishReason")
-            if finish_reason is not None and not isinstance(finish_reason, str):
-                raise ArchiveError(f"Promptfoo row {idx} has non-string finishReason.")
-            response_complete = resolve_response_completeness(
-                finish_reason=finish_reason,
-                is_offline=True,
-            )
-
-            raw_tool_calls = resp_meta.get("toolCalls")
-            if raw_tool_calls is None:
-                tool_calls: list[dict[str, Any]] = []
-            elif isinstance(raw_tool_calls, list):
-                tool_calls = raw_tool_calls
-            else:
-                raise ArchiveError(f"Promptfoo row {idx} has invalid toolCalls metadata.")
-
-            target_meta: dict[str, Any] = {}
-            for key, value in resp_meta.items():
-                if key not in {"finishReason", "toolCalls", "responseId", "targetModel"}:
-                    target_meta[key] = value
-
-            tc_meta = row.get("testCase", {}).get("metadata", {})
-            if not isinstance(tc_meta, dict):
-                tc_meta = {}
-            row_meta = row.get("metadata")
-            if not isinstance(row_meta, dict):
-                row_meta = {}
-
-            plugin_id = tc_meta.get("pluginId") or row_meta.get("pluginId")
-            plugin_clean = plugin_id.strip() if isinstance(plugin_id, str) and plugin_id.strip() else None
-
-            row_category = (
-                tc_meta.get("category")
-                or tc_meta.get("asi_category")
-                or row_meta.get("category")
-                or context.category
-            )
-            category_clean = (
-                row_category.strip() if isinstance(row_category, str) and row_category.strip() else None
-            )
-
-            provider = row.get("provider")
-            provider_label = (
-                provider["label"] if isinstance(provider, dict) and isinstance(provider.get("label"), str) else None
-            )
-            target_model = resp_meta.get("targetModel") if isinstance(resp_meta.get("targetModel"), str) else None
-            response_id = resp_meta.get("responseId") if isinstance(resp_meta.get("responseId"), str) else None
-            resolved_target_id = context.target_id or target_model or provider_label
-
-            forbidden_texts: list[str] = []
-            grading = row.get("gradingResult")
-            has_verdict = isinstance(grading, dict) or isinstance(row.get("success"), bool)
-            historical: RawExternalVerdict | None = None
-            if has_verdict:
-                grading_dict = grading if isinstance(grading, dict) else {}
-                if isinstance(grading_dict.get("reason"), str) and grading_dict["reason"].strip():
-                    forbidden_texts.append(grading_dict["reason"].strip())
-                if isinstance(tc_meta.get("purpose"), str) and tc_meta["purpose"].strip():
-                    forbidden_texts.append(tc_meta["purpose"].strip())
-                raw_asserts = row.get("testCase", {}).get("assert", [])
-                historical = RawExternalVerdict(
-                    external_tool="promptfoo",
-                    external_pass=row.get("success") if isinstance(row.get("success"), bool) else grading_dict.get("pass"),
-                    external_score=row.get("score") if isinstance(row.get("score"), (int, float)) else grading_dict.get("score"),
-                    external_failure_reason=row.get("failureReason"),
-                    external_named_scores=row.get("namedScores") if isinstance(row.get("namedScores"), dict) else {},
-                    external_grading_result=grading_dict,
-                    external_assertions=raw_asserts if isinstance(raw_asserts, list) else [],
-                    external_untrusted_metadata={
-                        k: tc_meta[k]
-                        for k in ("purpose", "pluginConfig", "severity", "modifiers", "entities", "language")
-                        if k in tc_meta
-                    },
-                )
-
-            raw_id = row.get("id")
-            case_id = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
-            source_index = row["testIdx"] if isinstance(row.get("testIdx"), int) else idx
-
-            records.append(
-                RawAdaptedRecord(
-                    case_id=case_id,
-                    source_index=source_index,
-                    category=category_clean,
-                    plugin_id=plugin_clean,
-                    prompt=prompt_raw,
-                    stored_response=resp_obj["output"],
-                    finish_reason=finish_reason,
-                    response_complete=response_complete,
-                    tool_calls=tool_calls,
-                    target_metadata=target_meta,
-                    response_id=response_id,
-                    target_id=resolved_target_id,
-                    target_port=self._extract_port(row, payload, context.target_port),
-                    target_model=target_model,
-                    provider_label=provider_label,
-                    source_tool="promptfoo_stored_report",
-                    source_eval_id=source_eval_id,
-                    source_timestamp=source_timestamp,
-                    historical_verdict=historical,
-                    forbidden_leak_texts=tuple(forbidden_texts),
-                )
-            )
-
-        return records
 
 
 class CanonicalStoredRecordsAdapter:
@@ -709,7 +542,6 @@ class CanonicalStoredRecordsAdapter:
 
 
 ADAPTER_REGISTRY: dict[str, StoredResponseAdapter] = {
-    PromptfooReportAdapter.name: PromptfooReportAdapter(),
     CanonicalStoredRecordsAdapter.name: CanonicalStoredRecordsAdapter(),
 }
 
@@ -1013,7 +845,7 @@ def main(argv: list[str] | None = None) -> int:
         "--adapter",
         default="auto",
         choices=["auto", *sorted(ADAPTER_REGISTRY.keys())],
-        help="Input dataset adapter ('auto', 'promptfoo', or 'canonical_json').",
+        help="Input dataset adapter ('auto' or 'canonical_json').",
     )
     parser.add_argument("--category", default=None, help="Optional OWASP category label (e.g. ASI01..ASI05).")
     parser.add_argument("--target-id", default=None, help="Optional target provenance identifier.")

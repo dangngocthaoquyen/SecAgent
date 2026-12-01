@@ -20,7 +20,8 @@ from uuid import uuid4
 import httpx
 from pydantic import Field, field_validator, model_validator
 
-from reporting.artifacts import ArchiveReader, _json, _no_links
+from core.json_utils import strict_json_loads
+from reporting.artifacts import ArchiveReader, _no_links
 from reporting.redaction import Redactor
 from workflow.batch import _write_atomic
 from workflow.models import ClosedModel
@@ -165,6 +166,15 @@ def validate_document(document):
             pending.extend((child, depth + 1) for child in value)
 
 
+def _decode_strict_json(raw: bytes):
+    return strict_json_loads(
+        raw,
+        encoding="utf-8-sig",
+        duplicate_error=lambda _msg: ValueError("Duplicate key"),
+        nonfinite_error=lambda _msg: ValueError("Nonfinite number"),
+    )
+
+
 class EvidenceSourceStore:
     def __init__(self, catalog, *, policy=None, transport=None):
         self.catalog = catalog
@@ -185,7 +195,7 @@ class EvidenceSourceStore:
         raw = self.reader.read(self.reader.path(relative), limit=4*1024*1024)
         if raw is None:
             raise EvidenceSourceError('evidence_record_unavailable')
-        return _json(raw)
+        return _decode_strict_json(raw)
 
     def _target(self, draft):
         row = next((t for t in self.catalog.public_targets() if t['id'] == draft.target_id), None)
@@ -308,7 +318,7 @@ class EvidenceSourceStore:
                             body.extend(chunk)
                         capture['response_bytes'] = len(body)
                 try:
-                    document = _json(bytes(body))
+                    document = _decode_strict_json(bytes(body))
                 except (ValueError, UnicodeError, RecursionError):
                     raise EvidenceSourceError('malformed_json') from None
                 validate_document(document)
@@ -367,7 +377,7 @@ def load_evidence_policy(path: Path):
         raw = reader.read(reader.path(path.absolute(), absolute=True), limit=65536)
         if raw is None:
             raise EvidenceSourceError('evidence_policy_unavailable')
-        return EvidenceNetworkPolicy.model_validate(_json(raw))
+        return EvidenceNetworkPolicy.model_validate(_decode_strict_json(raw))
     except (ValueError, OSError, TypeError, RecursionError):
         # Startup handlers print exception messages. Never expose Pydantic's
         # input-value diagnostics if an operator mistakenly pasted a secret.

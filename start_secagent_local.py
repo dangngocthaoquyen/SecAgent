@@ -85,7 +85,7 @@ def runtime_settings(data: Path, override: str | None) -> dict:
     try:
         value = json.loads(path.read_text(encoding='utf-8'))
         allowed = {'schema_version', 'judge_config', 'evidence_policy', 'mcp_action_catalog',
-                   'reviewed_mcp_catalog_sha256', 'dvaa_mcp_receipt_root', 'agent_bridge_config',
+                   'reviewed_mcp_catalog_sha256', 'dvaa_mcp_receipt_root',
                    'target_catalog'}
         if not isinstance(value, dict) or set(value) - allowed or value.get('schema_version') != '1.0.0':
             raise ValueError()
@@ -175,7 +175,6 @@ def main(argv=None) -> int:
     parser.add_argument("--mcp-action-catalog", help="Structured MCP action case catalog; tool calls still require explicit confirmation")
     parser.add_argument("--reviewed-mcp-catalog-sha256", help="Pin an independently reviewed MCP action catalog by exact SHA-256")
     parser.add_argument("--dvaa-mcp-receipt-root", help="Optional instrumented DVAA receipt directory")
-    parser.add_argument("--agent-bridge-config", help="Operator-owned, SHA-pinned Promptfoo Agent provider bridge configuration")
     args = parser.parse_args(argv)
     data = local_data_dir(args.data_dir)
     _, storage_warning = check_storage_free_space(data)
@@ -183,7 +182,7 @@ def main(argv=None) -> int:
         print(storage_warning, file=sys.stderr)
     settings = runtime_settings(data, args.runtime_config)
     for key in ('judge_config','evidence_policy','mcp_action_catalog',
-                'reviewed_mcp_catalog_sha256','dvaa_mcp_receipt_root','agent_bridge_config'):
+                'reviewed_mcp_catalog_sha256','dvaa_mcp_receipt_root'):
         if getattr(args, key) is None and settings.get(key):
             setattr(args, key, settings[key])
     if args.catalog is None and settings.get('target_catalog'):
@@ -192,10 +191,6 @@ def main(argv=None) -> int:
     if not catalog_path.is_file() or catalog_path.is_symlink():
         raise ValueError("Target catalog configuration is unavailable.")
     unified = not args.enable_custom_imported_batch
-    if args.enable_imported_live_local and not (args.enable_custom_imported_batch or unified):
-        parser.error("Live Local requires --enable-custom-imported-batch.")
-    if args.judge_config and not (unified or args.enable_custom_imported_batch or args.mcp_action_catalog):
-        parser.error("Hybrid Judge requires an enabled evaluation workflow.")
     if args.dvaa_mcp_receipt_root and not args.mcp_action_catalog:
         parser.error("DVAA receipt collection requires --mcp-action-catalog.")
     processes = []
@@ -272,18 +267,6 @@ def main(argv=None) -> int:
                 workflow_env['SECAGENT_JUDGE_SETUP_REASON'] = 'credential_missing'
             else:
                 raise ValueError('Judge credential is unavailable in this process.')
-        bridge_path = None
-        bridge_settings = None
-        if args.agent_bridge_config:
-            bridge_path = Path(args.agent_bridge_config).absolute()
-            if not bridge_path.is_file() or bridge_path.resolve().is_relative_to(ROOT):
-                raise ValueError('Agent bridge configuration must be operator-owned and outside the repository.')
-            sys.path.insert(0, str(BACKEND))
-            from targets.bridges.promptfoo_http import load_config
-            bridge_settings = load_config(bridge_path)
-            common.pop(bridge_settings['credential_env'], None)
-            if bridge_settings['credential_env'] not in workflow_credential_names:
-                workflow_env.pop(bridge_settings['credential_env'], None)
         frontend_env = common | {
             "SECAGENT_LOCAL_PROXY_TOKEN": token,
             "SECAGENT_FRONTEND_PORT": str(frontend_port),
@@ -295,14 +278,6 @@ def main(argv=None) -> int:
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, creationflags=flags)
             processes.append(process)
-        if bridge_settings is not None:
-            bridge_env = common.copy()
-            credential_name = bridge_settings['credential_env']
-            if os.environ.get(credential_name):
-                bridge_env[credential_name] = os.environ[credential_name]
-            start([sys.executable, '-m', 'targets.bridges.promptfoo_http',
-                   '--config', str(bridge_path), '--data-dir', str(data / 'agent-bridge')],
-                  ROOT, bridge_env)
         start([sys.executable, "-m", "reporting.api", "--manifest", str(manifest),
                "--port", str(report_port)], ROOT, common)
         workflow_command = [sys.executable, "-m", "workflow.api", "--catalog", str(catalog_path),
@@ -328,13 +303,7 @@ def main(argv=None) -> int:
             workflow_command.extend(["--dvaa-mcp-receipt-root", str(Path(args.dvaa_mcp_receipt_root).absolute())])
         start(workflow_command, ROOT, workflow_env)
         start([node, str(vite)], FRONTEND, frontend_env)
-        token = ""  # The workflow/bridge child environments alone retain selected credentials.
-        if bridge_settings is not None and not ready(
-                f"http://127.0.0.1:{bridge_settings['port']}/health",
-                lambda response: (lambda h: h.get('status') == 'ok'
-                    and h.get('model') == bridge_settings['model']
-                    and h.get('provider_sha256') == bridge_settings['provider_sha256'])(json.load(response))):
-            raise RuntimeError('Agent bridge did not become ready.')
+        token = ""  # The workflow child environment alone retains selected credentials.
         if not ready(f"http://127.0.0.1:{report_port}/api/reports/health",
                      lambda response: json.load(response).get("status") == "ok"):
             raise RuntimeError("Reporting API did not become ready.")

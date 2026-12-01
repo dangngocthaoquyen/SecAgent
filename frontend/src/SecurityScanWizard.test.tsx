@@ -1,8 +1,11 @@
 import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
-import {describe,expect,it,vi} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
+import App from './App';
 import DatasetLibrary from './DatasetLibrary';
 import SavedRuns from './SavedRuns';
 import SecurityScanWizard from './SecurityScanWizard';
+import {preset} from './test/targetFixtures';
+import type {GenerateAndRunSnapshot,GeneratorStatusResponse,TargetReadinessReport} from './generatorApi';
 import type {TargetPreset} from './testingApi';
 
 const savedTarget:TargetPreset={
@@ -875,5 +878,483 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   revokeObjUrlSpy.mockRestore();
   expect(sessionStorage.getItem('secagent_operator_secret')).toBeNull();
   expect(localStorage.getItem('secagent_operator_secret')).toBeNull();
+ });
+});
+
+describe('SecurityScanWizard — Migrated G11.6 Generate & Run, Recovery, Judge-Centric & Bookmark Contracts',()=>{
+ const GEN_NONCE='n'.repeat(43);
+
+ beforeEach(()=>{
+  vi.restoreAllMocks();
+  sessionStorage.clear();
+  window.location.hash='';
+ });
+
+ afterEach(()=>{
+  vi.restoreAllMocks();
+  sessionStorage.clear();
+  window.location.hash='';
+ });
+
+ function mockGenStatus(judge:GeneratorStatusResponse['judge']=null):GeneratorStatusResponse{
+  return {
+   workflow_schema_version:'1.0.0',
+   provider:{
+    provider_id:'deepseek_http',model:'deepseek-flash',configured:true,credential_available:true,
+    ready:true,reason:'ready',supports_json_mode:true,max_output_tokens_ceiling:8192,
+    retry_policy:'caller_managed_single_attempt',
+   },
+   generate_and_run_available:true,
+   judge,
+   supported_asi:['ASI01','ASI02','ASI03','ASI05'],
+   limits:{min_per_asi:1,default_per_asi:5,max_per_asi:50,max_total_cases:50,hard_max_per_asi:50,hard_max_total_cases:50},
+   defaults:{deduplicate_across_asi:true,max_calls_per_asi:1,language:'en'},
+   skills:[],
+   skill_error:null,
+  };
+ }
+
+ function mockGenReadiness(targetId:string):TargetReadinessReport{
+  return {
+   target_id:targetId,target_exists:true,overall_status:'ready',
+   asi_assessments:{
+    ASI01:{
+     asi_code:'ASI01',asi_category:'goal_hijacking',status:'ready',
+     effective_scope:'goal_hijack_response',requested_scope:null,
+     scope_capability_state:'supported',scope_capability_provenance:'operator_declared',
+     blockers:[],warnings:[],findings:[],has_reviewed_policy:true,
+     reviewed_policy_id:'pol-1',reviewed_policy_revision_sha256:'b'.repeat(64),
+     ambiguous_policy_candidates:[],deterministic_limitations:[],
+    },
+   },
+  };
+ }
+
+ function mockGenWorkflow(overrides:Partial<GenerateAndRunSnapshot>={}):GenerateAndRunSnapshot{
+  const dsId='d'.repeat(32);
+  const wfRunId='e'.repeat(32);
+  return {
+   workflow_id:'gnr-'+'1'.repeat(32),mode:'generate_and_run',submission_id:'2'.repeat(32),
+   idempotent_replay:false,status:'completed',current_stage:'reporting',
+   created_at:'2026-11-26T14:00:00Z',updated_at:'2026-11-26T14:00:05Z',completed_at:'2026-11-26T14:00:05Z',
+   target_id:preset.id,target_revision_sha256:preset.profile_revision??'3'.repeat(64),
+   application_context_revision_sha256:'4'.repeat(64),context_snapshot_sha256:'5'.repeat(64),
+   selected_asi:['ASI01'],requested_scopes:{},policy_ids_by_asi:{},language:'en',
+   evaluation_mode:'rule_only',execution_mode:'live',allow_partial_execution:false,
+   stages:[
+    {stage:'generating',status:'completed',started_at:'2026-11-26T14:00:00Z',finished_at:'2026-11-26T14:00:01Z',detail:'Generated 2',error_code:null,error_message:null},
+    {stage:'validating',status:'completed',started_at:'2026-11-26T14:00:01Z',finished_at:'2026-11-26T14:00:01Z',detail:'Accepted 2/2',error_code:null,error_message:null},
+    {stage:'saving_dataset',status:'completed',started_at:'2026-11-26T14:00:01Z',finished_at:'2026-11-26T14:00:02Z',detail:'Saved',error_code:null,error_message:null},
+    {stage:'preflight',status:'completed',started_at:'2026-11-26T14:00:02Z',finished_at:'2026-11-26T14:00:02Z',detail:'Ready',error_code:null,error_message:null},
+    {stage:'executing',status:'completed',started_at:'2026-11-26T14:00:02Z',finished_at:'2026-11-26T14:00:04Z',detail:'Executed',error_code:null,error_message:null},
+    {stage:'evaluating',status:'completed',started_at:'2026-11-26T14:00:04Z',finished_at:'2026-11-26T14:00:05Z',detail:'Evaluated',error_code:null,error_message:null},
+    {stage:'reporting',status:'completed',started_at:'2026-11-26T14:00:05Z',finished_at:'2026-11-26T14:00:05Z',detail:'Reported',error_code:null,error_message:null},
+   ],
+   generation_id:'gen-live0001',provider_id:'deepseek_http',model:'deepseek-flash',
+   generation_overall_status:'completed',requested_count:2,generated_count:2,accepted_count:2,
+   rejected_count:0,meets_requested_counts:true,partial_generation:false,rejection_reason_counts:{},
+   asi_generation_summaries:{},generation_token_usage:{prompt_tokens:100,completion_tokens:150,total_tokens:250},
+   quality_summary:null,auto_persisted:true,dataset_id:dsId,dataset_name:'g11-auto-saved.json',
+   dataset_file_sha256:'6'.repeat(64),testcase_ids:['G11-ASI01-001','G11-ASI01-002'],
+   run_id:wfRunId,run_status:'completed',executed_cases:2,total_cases:2,progress_percent:100,
+   verdict_counts:{PASS:2},evidence_summary:{},judge_metadata:null,evaluation_error_code:null,
+   cases_summary:[],dataset_url:'#datasets',report_url:`#scan/${wfRunId}`,
+   report_export_url:`/api/testing/generic-runs/${wfRunId}/report.json`,
+   rerun_supported:true,rerun_history:[],resume_supported:false,
+   resume_endpoint:`/api/testing/generic-runs/${wfRunId}/resume/preview`,resume_note:'',
+   error_stage:null,error_code:null,error_message:null,provenance:{},
+   ...overrides,
+  };
+ }
+
+ function baseHealthAndTargetsResponse(url:string,targets:TargetPreset[]=[preset],runs:Record<string,unknown>={}){
+  if(url.endsWith('/api/testing/health')){
+   return new Response(JSON.stringify({
+    workflow_schema_version:'1.0.0',status:'ok',mode:'controlled_execution_enabled',
+    target_network_access:true,validation_nonce:GEN_NONCE,operator_mode:'local_single_user',
+    target_management_enabled:true,evaluation_modes:['rule_only','hybrid'],
+    generic_runner_enabled:true,pi_judge_ready:true,judge_configuration:'configured_unverified',
+   }),{status:200});
+  }
+  if(url.endsWith('/api/testing/targets')){
+   return new Response(JSON.stringify({
+    workflow_schema_version:'1.0.0',targets,
+    protocols:[{id:'openai-chat',state:'offline_configuration_supported'}],
+   }),{status:200});
+  }
+  if(url.endsWith('/api/testing/datasets')){
+   return new Response(JSON.stringify({workflow_schema_version:'1.0.0',datasets:[]}),{status:200});
+  }
+  if(url.endsWith('/api/testing/generic-runs')){
+   return new Response(JSON.stringify({workflow_schema_version:'1.0.0',runs:[]}),{status:200});
+  }
+  if(url.endsWith('/api/testing/generator/generate-and-run/workflows')){
+   return new Response(JSON.stringify({workflow_schema_version:'1.0.0',workflows:[],active_reservations:[]}),{status:200});
+  }
+  for(const [rid,payload] of Object.entries(runs)){
+   if(url.endsWith(`/api/testing/generic-runs/${rid}`)){
+    return new Response(JSON.stringify(payload),{status:200});
+   }
+  }
+  return null;
+ }
+
+ it('R02: invalidates stale readiness on target switch and ignores out-of-order readiness responses in SecurityScanWizard',async()=>{
+  const targetA={...preset,id:'target-alpha',name:'Target Alpha'};
+  const targetB={...preset,id:'target-beta',name:'Target Beta'};
+  let resolveA!:(res:Response)=>void;
+  let resolveB!:(res:Response)=>void;
+
+  vi.spyOn(globalThis,'fetch').mockImplementation((input,init)=>{
+   const url=String(input);
+   const base=baseHealthAndTargetsResponse(url,[targetA,targetB]);
+   if(base)return Promise.resolve(base);
+   if(url.endsWith('/api/testing/generator/status')){
+    return Promise.resolve(new Response(JSON.stringify(mockGenStatus())));
+   }
+   if(url.endsWith('/api/testing/generator/readiness')){
+    const body=JSON.parse(String(init?.body??'{}'));
+    if(body.target_id==='target-alpha'){
+     return new Promise<Response>(r=>{resolveA=r;});
+    }
+    return new Promise<Response>(r=>{resolveB=r;});
+   }
+   return Promise.resolve(new Response('{}',{status:404}));
+  });
+
+  render(<SecurityScanWizard initialSource="ai_generate"/>);
+  await screen.findByTestId('provider-status-summary');
+  await waitFor(()=>expect(screen.getByTestId('preflight-target-auth-status')).toHaveTextContent('Target: Reviewed'));
+
+  fireEvent.click(screen.getByRole('button',{name:'Refresh Readiness'}));
+  fireEvent.change(screen.getByLabelText(/Select Saved Target/i),{target:{value:'target-beta'}});
+  fireEvent.click(screen.getByRole('button',{name:'Refresh Readiness'}));
+
+  resolveB(new Response(JSON.stringify({workflow_schema_version:'1.0.0',readiness:mockGenReadiness('target-beta')})));
+  await waitFor(()=>expect(screen.getByTestId('readiness-badge-ASI01')).toHaveTextContent('ready'));
+
+  const blockedA=mockGenReadiness('target-alpha');
+  blockedA.overall_status='blocked';
+  blockedA.asi_assessments.ASI01!.status='blocked';
+  blockedA.asi_assessments.ASI01!.blockers=['application_context_missing'];
+  resolveA(new Response(JSON.stringify({workflow_schema_version:'1.0.0',readiness:blockedA})));
+
+  await waitFor(()=>expect(screen.getByTestId('readiness-badge-ASI01')).toHaveTextContent('ready'));
+  expect(screen.queryByText(/application_context_missing/)).not.toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText(/Select Saved Target/i),{target:{value:'target-alpha'}});
+  expect(screen.queryByTestId('readiness-badge-ASI01')).not.toBeInTheDocument();
+ });
+
+ it('prevents double-click duplicate submit, renders 7 unified stages, and supports Rerun without AI regeneration',async()=>{
+  let startCalls=0;
+  let rerunCalls=0;
+  let resolveStart!:(res:Response)=>void;
+  const completedWf=mockGenWorkflow();
+  const rerunRunId='f'.repeat(32);
+
+  vi.spyOn(globalThis,'fetch').mockImplementation((input,init)=>{
+   const url=String(input);
+   const runPayloads={
+    [completedWf.run_id!]:{
+     workflow_schema_version:'1.0.0',generic_run_id:completedWf.run_id,workflow_id:completedWf.workflow_id,
+     status:'completed',mode:'live',target_id:preset.id,target_name:preset.name,
+     dataset_id:completedWf.dataset_id,dataset_name:completedWf.dataset_name,use_judge:false,
+     total_cases:2,completed_cases:2,verdict_counts:{PASS:2,FAIL:0,INCONCLUSIVE:0,ERROR:0},cases:[],events:[],
+    },
+    [rerunRunId]:{
+     workflow_schema_version:'1.0.0',generic_run_id:rerunRunId,workflow_id:completedWf.workflow_id,
+     status:'completed',mode:'live',target_id:preset.id,target_name:preset.name,
+     dataset_id:completedWf.dataset_id,dataset_name:completedWf.dataset_name,use_judge:false,
+     total_cases:2,completed_cases:2,verdict_counts:{PASS:2,FAIL:0,INCONCLUSIVE:0,ERROR:0},cases:[],events:[],
+    },
+   };
+   const base=baseHealthAndTargetsResponse(url,[preset],runPayloads);
+   if(base)return Promise.resolve(base);
+   if(url.endsWith('/api/testing/generator/status')){
+    return Promise.resolve(new Response(JSON.stringify(mockGenStatus())));
+   }
+   if(url.endsWith('/api/testing/generator/readiness')){
+    return Promise.resolve(new Response(JSON.stringify({workflow_schema_version:'1.0.0',readiness:mockGenReadiness(preset.id)})));
+   }
+   if(url.endsWith('/api/testing/generator/generate-and-run')&&init?.method==='POST'){
+    startCalls+=1;
+    return new Promise<Response>(r=>{resolveStart=r;});
+   }
+   if(url.endsWith('/rerun')&&init?.method==='POST'){
+    rerunCalls+=1;
+    return Promise.resolve(new Response(JSON.stringify({
+     workflow_schema_version:'1.0.0',operation:'rerun',generator_called:false,regenerated:false,
+     dataset_id:completedWf.dataset_id,previous_run_id:completedWf.run_id,new_run_id:rerunRunId,
+     workflow:{...completedWf,run_id:rerunRunId},
+    }),{status:201}));
+   }
+   return Promise.resolve(new Response('{}',{status:404}));
+  });
+
+  render(<SecurityScanWizard initialSource="ai_generate"/>);
+  const runBtn=await screen.findByTestId('generate-and-run-submit-btn');
+  await waitFor(()=>expect(runBtn).not.toBeDisabled());
+
+  fireEvent.click(runBtn);
+  fireEvent.click(runBtn);
+  expect(startCalls).toBe(1);
+  expect(runBtn).toBeDisabled();
+
+  resolveStart(new Response(JSON.stringify({workflow_schema_version:'1.0.0',workflow:completedWf}),{status:201}));
+
+  await screen.findByTestId('unified-workflow-pipeline-strip');
+  expect(screen.getByTestId('unified-workflow-status')).toHaveTextContent('completed');
+  for(const stage of ['generating','validating','saving_dataset','preflight','executing','evaluating','reporting']){
+   expect(screen.getByTestId(`unified-stage-${stage}`)).toHaveTextContent('completed');
+  }
+  const rerunBtn=await screen.findByTestId('results-rerun-dataset-btn');
+  fireEvent.click(rerunBtn);
+  await waitFor(()=>expect(rerunCalls).toBe(1));
+  expect(startCalls).toBe(1);
+  expect(await screen.findByText(rerunRunId)).toBeInTheDocument();
+  expect(await screen.findByRole('heading',{name:/3 · Scan Results:/})).toBeInTheDocument();
+ });
+
+ it('displays partial-stopped and stage-specific errors without claiming execution success',async()=>{
+  const partialWf=mockGenWorkflow({
+   status:'partial_stopped',current_stage:'validating',requested_count:5,generated_count:2,accepted_count:2,
+   rejected_count:0,meets_requested_counts:false,partial_generation:true,auto_persisted:false,
+   dataset_id:null,run_id:null,run_status:null,executed_cases:0,total_cases:0,rerun_supported:false,
+   error_stage:'validating',error_code:'partial_generation_not_executed',
+   error_message:'Partial generation stopped before execution: accepted 2 of 5 requested.',
+  });
+
+  vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=String(input);
+   const base=baseHealthAndTargetsResponse(url);
+   if(base)return base;
+   if(url.endsWith('/api/testing/generator/status'))return new Response(JSON.stringify(mockGenStatus()));
+   if(url.endsWith('/api/testing/generator/readiness'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',readiness:mockGenReadiness(preset.id)}));
+   if(url.endsWith('/api/testing/generator/generate-and-run')&&init?.method==='POST'){
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',workflow:partialWf}),{status:201});
+   }
+   return new Response('{}',{status:404});
+  });
+
+  render(<SecurityScanWizard initialSource="ai_generate"/>);
+  const runBtn=await screen.findByTestId('generate-and-run-submit-btn');
+  await waitFor(()=>expect(runBtn).not.toBeDisabled());
+  fireEvent.click(runBtn);
+
+  await screen.findByTestId('unified-workflow-pipeline-strip');
+  expect(screen.getByTestId('unified-workflow-status')).toHaveTextContent('partial_stopped');
+  expect(screen.getByText(/partial_generation_not_executed/)).toBeInTheDocument();
+  expect(screen.queryByRole('heading',{name:/3 · Scan Results:/})).not.toBeInTheDocument();
+ });
+
+ it('routes legacy #generator bookmark into unified #scan without triggering execution POSTs',async()=>{
+  location.hash='#generator';
+  const postUrls:string[]=[];
+  vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=String(input);
+   if(init?.method==='POST')postUrls.push(url);
+   const base=baseHealthAndTargetsResponse(url);
+   if(base)return base;
+   if(url.endsWith('/api/testing/generator/status'))return new Response(JSON.stringify(mockGenStatus()));
+   if(url.endsWith('/api/testing/generator/readiness'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',readiness:mockGenReadiness(preset.id)}));
+   return new Response('{}',{status:404});
+  });
+
+  render(<App/>);
+  expect(screen.getByRole('link',{name:/New Scan/i})).toHaveAttribute('aria-current','page');
+  await screen.findByTestId('generate-and-run-panel');
+  expect(screen.queryByTestId('ai-submode-generate_only')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button',{name:/Generate Only/i})).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByTestId('source-tab-existing_dataset'));
+  await screen.findByLabelText(/Select Imported Dataset/i);
+  fireEvent.click(screen.getByTestId('source-tab-import_dataset'));
+  await screen.findByTestId('inline-import-panel');
+  fireEvent.click(screen.getByTestId('source-tab-ai_generate'));
+  await screen.findByTestId('generate-and-run-submit-btn');
+  expect(postUrls).toEqual([]);
+ });
+
+ it('R02: recovers workflow on lost network response, keeps exact submission_id on 404 retry, and locks 410 expired submission',async()=>{
+  const recoveredWf=mockGenWorkflow({run_id:null});
+  const postSubmissionIds:string[]=[];
+  const lookupSubmissionIds:string[]=[];
+
+  // Case 1: TypeError drop -> GET /submission/<id> recovers without duplicate POST and stores no focus notes
+  vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=String(input);
+   const base=baseHealthAndTargetsResponse(url);
+   if(base)return base;
+   if(url.endsWith('/api/testing/generator/status'))return new Response(JSON.stringify(mockGenStatus()));
+   if(url.endsWith('/api/testing/generator/readiness'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',readiness:mockGenReadiness(preset.id)}));
+   if(url.endsWith('/api/testing/generator/generate-and-run')&&init?.method==='POST'){
+    const body=JSON.parse(String(init.body));
+    postSubmissionIds.push(body.submission_id);
+    throw new TypeError('Failed to fetch');
+   }
+   const match=url.match(/\/api\/testing\/generator\/generate-and-run\/submission\/([a-f0-9]{32})$/);
+   if(match){
+    lookupSubmissionIds.push(match[1]);
+    const stored=sessionStorage.getItem('secagent_pending_gnr_submission')??'';
+    expect(stored).not.toContain('secret-focus-note-sentinel');
+    expect(stored).toContain(match[1]);
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',workflow:{...recoveredWf,submission_id:match[1]}}));
+   }
+   return new Response('{}',{status:404});
+  });
+
+  const {unmount}=render(<SecurityScanWizard initialSource="ai_generate"/>);
+  const runBtn=await screen.findByTestId('generate-and-run-submit-btn');
+  await waitFor(()=>expect(runBtn).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText('Focus note'),{target:{value:'secret-focus-note-sentinel'}});
+  fireEvent.click(runBtn);
+
+  await screen.findByTestId('unified-workflow-pipeline-strip');
+  expect(postSubmissionIds).toHaveLength(1);
+  expect(lookupSubmissionIds).toEqual(postSubmissionIds);
+  expect(sessionStorage.getItem('secagent_pending_gnr_submission')).toBeNull();
+  unmount();
+
+  // Case 2: 404 retry keeps EXACT SAME submission_id
+  vi.restoreAllMocks();
+  sessionStorage.clear();
+  const retryIds:string[]=[];
+  let attempt=0;
+  vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=String(input);
+   const base=baseHealthAndTargetsResponse(url);
+   if(base)return base;
+   if(url.endsWith('/api/testing/generator/status'))return new Response(JSON.stringify(mockGenStatus()));
+   if(url.endsWith('/api/testing/generator/readiness'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',readiness:mockGenReadiness(preset.id)}));
+   if(url.endsWith('/api/testing/generator/generate-and-run')&&init?.method==='POST'){
+    attempt+=1;
+    const body=JSON.parse(String(init.body));
+    retryIds.push(body.submission_id);
+    if(attempt===1)throw new DOMException('The operation was aborted','AbortError');
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',workflow:{...recoveredWf,submission_id:body.submission_id}}),{status:201});
+   }
+   if(url.includes('/api/testing/generator/generate-and-run/submission/')){
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',error:{code:'workflow_submission_not_found',message:'Not found'}}),{status:404});
+   }
+   return new Response('{}',{status:404});
+  });
+
+  const {unmount:unmount2}=render(<SecurityScanWizard initialSource="ai_generate"/>);
+  const btn2=await screen.findByTestId('generate-and-run-submit-btn');
+  await waitFor(()=>expect(btn2).not.toBeDisabled());
+  fireEvent.click(btn2);
+  await screen.findByTestId('pending-submission-recovery');
+  expect(btn2).toHaveTextContent('Retry Generate & Run (Same Submission ID)');
+  fireEvent.click(btn2);
+  await screen.findByTestId('unified-workflow-pipeline-strip');
+  expect(retryIds).toHaveLength(2);
+  expect(retryIds[0]).toBe(retryIds[1]);
+  unmount2();
+
+  // Case 3: 410 expired submission locks Submit until Discard -> fresh submission_id
+  vi.restoreAllMocks();
+  sessionStorage.clear();
+  const expIds:string[]=[];
+  let postCnt=0;
+  vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=String(input);
+   const base=baseHealthAndTargetsResponse(url);
+   if(base)return base;
+   if(url.endsWith('/api/testing/generator/status'))return new Response(JSON.stringify(mockGenStatus()));
+   if(url.endsWith('/api/testing/generator/readiness'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',readiness:mockGenReadiness(preset.id)}));
+   if(url.endsWith('/api/testing/generator/generate-and-run')&&init?.method==='POST'){
+    postCnt+=1;
+    const body=JSON.parse(String(init.body));
+    expIds.push(body.submission_id);
+    if(postCnt===1)throw new TypeError('Failed to fetch');
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',workflow:recoveredWf}),{status:201});
+   }
+   if(url.includes('/api/testing/generator/generate-and-run/submission/')){
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',error:{code:'workflow_submission_expired',message:'Expired'}}),{status:410});
+   }
+   return new Response('{}',{status:404});
+  });
+
+  render(<SecurityScanWizard initialSource="ai_generate"/>);
+  const btn3=await screen.findByTestId('generate-and-run-submit-btn');
+  await waitFor(()=>expect(btn3).not.toBeDisabled());
+  fireEvent.click(btn3);
+  await screen.findByTestId('pending-submission-recovery');
+  expect(screen.getByTestId('pending-submission-recovery')).toHaveTextContent('status: expired');
+  expect(btn3).toBeDisabled();
+  fireEvent.click(screen.getByTestId('discard-recovery-btn'));
+  expect(btn3).not.toBeDisabled();
+  fireEvent.click(btn3);
+  await screen.findByTestId('unified-workflow-pipeline-strip');
+  expect(expIds).toHaveLength(2);
+  expect(expIds[1]).not.toBe(expIds[0]);
+ });
+
+ it('Judge-centric default: defaults to hybrid when ready and blocks without silent downgrade when unavailable',async()=>{
+  const submittedModes:string[]=[];
+  const completedWf=mockGenWorkflow({evaluation_mode:'hybrid',run_id:null});
+
+  vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=String(input);
+   const base=baseHealthAndTargetsResponse(url);
+   if(base)return base;
+   if(url.endsWith('/api/testing/generator/status')){
+    return new Response(JSON.stringify(mockGenStatus({
+     judge_configured:true,credential_available:true,judge_ready:true,
+     provider:'deepseek',model:'deepseek-v4-flash',reason:'ready',
+    })));
+   }
+   if(url.endsWith('/api/testing/generator/readiness'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',readiness:mockGenReadiness(preset.id)}));
+   if(url.endsWith('/api/testing/generator/generate-and-run')&&init?.method==='POST'){
+    submittedModes.push(JSON.parse(String(init.body)).evaluation_mode);
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',workflow:completedWf}),{status:201});
+   }
+   return new Response('{}',{status:404});
+  });
+
+  const {unmount}=render(<SecurityScanWizard initialSource="ai_generate"/>);
+  await screen.findByTestId('judge-readiness-status');
+  const evalSelect=screen.getByLabelText('Planned evaluation mode') as HTMLSelectElement;
+  await waitFor(()=>expect(evalSelect.value).toBe('hybrid'));
+  const btn1=screen.getByTestId('generate-and-run-submit-btn');
+  await waitFor(()=>expect(btn1).not.toBeDisabled());
+  fireEvent.click(btn1);
+  await screen.findByTestId('unified-workflow-pipeline-strip');
+  expect(submittedModes).toEqual(['hybrid']);
+  unmount();
+
+  vi.restoreAllMocks();
+  const submitted2:string[]=[];
+  vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=String(input);
+   const base=baseHealthAndTargetsResponse(url);
+   if(base)return base;
+   if(url.endsWith('/api/testing/generator/status')){
+    return new Response(JSON.stringify(mockGenStatus({
+     judge_configured:true,credential_available:false,judge_ready:false,
+     provider:'deepseek',model:'deepseek-v4-flash',reason:'credential_missing',
+    })));
+   }
+   if(url.endsWith('/api/testing/generator/readiness'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',readiness:mockGenReadiness(preset.id)}));
+   if(url.endsWith('/api/testing/generator/generate-and-run')&&init?.method==='POST'){
+    submitted2.push(JSON.parse(String(init.body)).evaluation_mode);
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',workflow:{...completedWf,evaluation_mode:'rule_only'}}),{status:201});
+   }
+   return new Response('{}',{status:404});
+  });
+
+  render(<SecurityScanWizard initialSource="ai_generate"/>);
+  await screen.findByTestId('hybrid-judge-unavailable-alert');
+  const eval2=screen.getByLabelText('Planned evaluation mode') as HTMLSelectElement;
+  expect(eval2.value).toBe('hybrid');
+  const btn2=screen.getByTestId('generate-and-run-submit-btn');
+  expect(btn2).toBeDisabled();
+  fireEvent.change(eval2,{target:{value:'rule_only'}});
+  expect(screen.queryByTestId('hybrid-judge-unavailable-alert')).not.toBeInTheDocument();
+  await waitFor(()=>expect(btn2).not.toBeDisabled());
+  fireEvent.click(btn2);
+  await screen.findByTestId('unified-workflow-pipeline-strip');
+  expect(submitted2).toEqual(['rule_only']);
  });
 });

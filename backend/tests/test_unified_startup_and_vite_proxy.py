@@ -137,65 +137,11 @@ def test_launcher_unified_defaults_credential_missing_and_legacy_compat(tmp_path
     assert retired_exc.value.code == 2
 
 
-def test_launcher_agent_bridge_is_optional_and_credential_isolated(tmp_path, monkeypatch):
-    import hashlib
-    import zipfile
-    import start_secagent_local as launcher
-
-    source = b"module.exports=class SafeProvider{async callApi(){return {output:'ready'}}}"
-    archive = tmp_path / "provider.zip"
-    with zipfile.ZipFile(archive, "w") as bundle:
-        bundle.writestr("lab/provider.cjs", source)
-    bridge = tmp_path / "bridge.json"
-    bridge.write_text(json.dumps({"schema_version": "1.0.0",
-        "provider_zip": str(archive), "provider_entry": "lab/provider.cjs",
-        "provider_sha256": hashlib.sha256(source).hexdigest(),
-        "model": "deepseek-chat", "credential_env": "BRIDGE_CREDENTIAL",
-        "port": 7019, "category": "ASI05"}), encoding="utf-8")
-    (tmp_path / "runtime.json").write_text(json.dumps({"schema_version": "1.0.0",
-        "agent_bridge_config": str(bridge)}), encoding="utf-8")
-    monkeypatch.setenv("BRIDGE_CREDENTIAL", "SECRET_SENTINEL_DO_NOT_EXPORT")
-    monkeypatch.setenv("OTHER_API_KEY", "UNRELATED_SECRET_SENTINEL")
-    monkeypatch.setattr(launcher, "local_data_dir", lambda _: tmp_path)
-    monkeypatch.setattr(launcher, "reporting_manifest", lambda _: tmp_path / "manifest.json")
-    monkeypatch.setattr(launcher, "available_port", lambda preferred, _: preferred)
-    monkeypatch.setattr(launcher, "ready", lambda *_args, **_kwargs: True)
-    monkeypatch.setattr(launcher.shutil, "which", lambda _: "node")
-    calls = []
-    class FakeProc:
-        def poll(self):
-            return 0
-        def wait(self, **_kwargs):
-            return 0
-    monkeypatch.setattr(launcher.subprocess, "Popen",
-        lambda cmd, **kw: calls.append((cmd, kw["env"])) or FakeProc())
-    assert launcher.main(["--no-browser"]) == 2
-    bridge_call = next((cmd, env) for cmd, env in calls if "targets.bridges.promptfoo_http" in cmd)
-    assert "--config" in bridge_call[0]
-    assert bridge_call[1]["BRIDGE_CREDENTIAL"] == "SECRET_SENTINEL_DO_NOT_EXPORT"
-    assert "OTHER_API_KEY" not in bridge_call[1]
-    for cmd, env in calls:
-        if "targets.bridges.promptfoo_http" not in cmd:
-            assert "BRIDGE_CREDENTIAL" not in env and "OTHER_API_KEY" not in env
-
-
-def test_shared_judge_and_bridge_credential_reaches_both_only(tmp_path, monkeypatch):
-    import hashlib
-    import zipfile
+def test_judge_credential_reaches_workflow_api_only(tmp_path, monkeypatch):
     import start_secagent_local as launcher
     from workflow import api
 
     sentinel = "SHARED_SECRET_SENTINEL_DO_NOT_EXPORT"
-    source = b"module.exports=class SafeProvider{async callApi(){return {output:'ready'}}}"
-    archive = tmp_path / "provider.zip"
-    with zipfile.ZipFile(archive, "w") as bundle:
-        bundle.writestr("lab/provider.cjs", source)
-    bridge = tmp_path / "bridge.json"
-    bridge.write_text(json.dumps({"schema_version": "1.0.0",
-        "provider_zip": str(archive), "provider_entry": "lab/provider.cjs",
-        "provider_sha256": hashlib.sha256(source).hexdigest(),
-        "model": "deepseek-chat", "credential_env": "SHARED_TEST_CREDENTIAL",
-        "port": 7019, "category": "ASI05"}), encoding="utf-8")
     judge = tmp_path / "judge.json"
     judge.write_text(json.dumps({"mode": "hybrid", "judge_enabled": True,
         "allow_live_judge": True, "max_judge_calls": 1,
@@ -203,7 +149,7 @@ def test_shared_judge_and_bridge_credential_reaches_both_only(tmp_path, monkeypa
                "model": "test-model", "timeout_seconds": 1,
                "credential_env": ["SHARED_TEST_CREDENTIAL"]}}), encoding="utf-8")
     (tmp_path / "runtime.json").write_text(json.dumps({"schema_version": "1.0.0",
-        "judge_config": str(judge), "agent_bridge_config": str(bridge)}), encoding="utf-8")
+        "judge_config": str(judge)}), encoding="utf-8")
     monkeypatch.setenv("SHARED_TEST_CREDENTIAL", sentinel)
     monkeypatch.setenv("UNRELATED_API_KEY", "UNRELATED_SECRET_SENTINEL")
     monkeypatch.setattr(launcher, "local_data_dir", lambda _: tmp_path)
@@ -220,14 +166,12 @@ def test_shared_judge_and_bridge_credential_reaches_both_only(tmp_path, monkeypa
     monkeypatch.setattr(launcher.subprocess, "Popen",
         lambda cmd, **kw: calls.append((cmd, kw["env"])) or FakeProc())
     assert launcher.main(["--no-browser"]) == 2
-    bridge_env = next(env for cmd, env in calls if "targets.bridges.promptfoo_http" in cmd)
     workflow_cmd, workflow_env = next((cmd, env) for cmd, env in calls if "workflow.api" in cmd)
-    assert bridge_env["SHARED_TEST_CREDENTIAL"] == sentinel
     assert workflow_env["SHARED_TEST_CREDENTIAL"] == sentinel
     assert "--enable-web-hybrid-judge" in workflow_cmd
     for cmd, env in calls:
         assert "UNRELATED_API_KEY" not in env
-        if "workflow.api" not in cmd and "targets.bridges.promptfoo_http" not in cmd:
+        if "workflow.api" not in cmd:
             assert "SHARED_TEST_CREDENTIAL" not in env
 
     # Exercise the actual Workflow API startup preflight without binding a port,

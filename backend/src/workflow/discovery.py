@@ -19,6 +19,7 @@ from uuid import uuid4
 import httpx
 from pydantic import Field, model_validator
 
+from core.json_utils import exceeds_json_depth
 from targets.runtimes.mcp_agent import validate_restricted_tool_schema
 from workflow.models import ClosedModel, Identifier
 
@@ -97,16 +98,7 @@ def canonical_input(raw: str, *, allow_custom_http_path: bool = False) -> tuple[
 
 
 def _check_json_depth(value: object, max_depth: int = MAX_OPENAPI_DEPTH) -> bool:
-    stack: list[tuple[object, int]] = [(value, 0)]
-    while stack:
-        cur, depth = stack.pop()
-        if depth > max_depth:
-            return False
-        if isinstance(cur, dict):
-            stack.extend((v, depth + 1) for v in cur.values())
-        elif isinstance(cur, list):
-            stack.extend((v, depth + 1) for v in cur)
-    return True
+    return not exceeds_json_depth(value, max_depth=max_depth, count_scalar_leaves=True)
 
 
 def _resolve_local_ref(doc: dict, schema: object, *, depth: int = 0, seen: frozenset[str] = frozenset()) -> dict | None:

@@ -8,6 +8,7 @@ import stat
 from urllib.parse import urlsplit
 
 from targets.runtime import build_runtime_target
+from core.json_utils import strict_json_loads
 from core.models import TargetProfile
 from evaluators.contract import summarize_target_capabilities_and_scopes
 from targets.validator import validate_target
@@ -80,16 +81,12 @@ class CatalogError(ValueError):
 
 
 def read_json(raw):
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError("Duplicate JSON key.")
-            result[key] = value
-        return result
-    def bad_constant(_):
-        raise ValueError("Nonfinite JSON.")
-    return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=bad_constant)
+    return strict_json_loads(
+        raw,
+        encoding="utf-8",
+        duplicate_error=lambda _msg: ValueError("Duplicate JSON key."),
+        nonfinite_error=lambda _msg: ValueError("Nonfinite JSON."),
+    )
 
 
 def make_profile(preset, model, timeout, credential_env=None, *, session_auth=None):
@@ -106,20 +103,15 @@ def make_profile(preset, model, timeout, credential_env=None, *, session_auth=No
     if preset.protocol == "mcp-jsonrpc":
         if effective_session_auth is not None:
             raise ValueError("session_auth is only valid for http-json targets.")
-        if preset.id == "dvaa-toolbot-lab":
-            if (endpoint != "http://127.0.0.1:17022/mcp"
-                    or model != "toolbot-lab" or credential_env is not None):
-                raise ValueError("Only the exact offline ToolBot Lab MCP profile is supported.")
-        else:
-            try:
-                host = ipaddress.ip_address(parts.hostname or "")
-                safe = (parts.scheme in {"http", "https"} and parts.port is not None
-                    and host.is_loopback and parts.path in {"/", "/mcp", "/jsonrpc"}
-                    and parts.username is None and parts.password is None)
-            except ValueError:
-                safe = False
-            if not safe:
-                raise ValueError("Generic MCP profile requires an exact loopback JSON-RPC endpoint.")
+        try:
+            host = ipaddress.ip_address(parts.hostname or "")
+            safe = (parts.scheme in {"http", "https"} and parts.port is not None
+                and host.is_loopback and parts.path in {"/", "/mcp", "/jsonrpc"}
+                and parts.username is None and parts.password is None)
+        except ValueError:
+            safe = False
+        if not safe:
+            raise ValueError("Generic MCP profile requires an exact loopback JSON-RPC endpoint.")
         headers = {"Content-Type": "application/json"}
         credential_refs = []
         if credential_env is not None:
@@ -132,7 +124,7 @@ def make_profile(preset, model, timeout, credential_env=None, *, session_auth=No
             capability_states=default_capability_states_for_preset(preset),
             observability=["tool_result"],
             credential_refs=credential_refs,
-            metadata={"configuration_source": "operator_reviewed_offline_lab" if preset.id == "dvaa-toolbot-lab" else "operator_configured",
+            metadata={"configuration_source": "operator_configured",
                       "protocol": "mcp-jsonrpc"})
     elif preset.protocol == "http-json":
         if preset.http_config is None:

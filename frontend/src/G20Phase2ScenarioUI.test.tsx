@@ -1,16 +1,13 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useState } from 'react';
-import GenerateAndRunPrepPanel from './GenerateAndRunPrepPanel';
+import SecurityScanWizard from './SecurityScanWizard';
 import {
-  createDefaultGeneratorConfig,
   generatorApi,
-  type GeneratorConfigState,
   type GeneratorProviderStatus,
   type GenerateAndRunSnapshot,
   type TargetReadinessReport,
 } from './generatorApi';
-import type { TargetPreset } from './testingApi';
+import { testingApi, type TargetPreset } from './testingApi';
 
 const TARGET_WITH_FIXTURE: TargetPreset = {
   id: 'lab-target-with-fixture',
@@ -96,39 +93,74 @@ const READY_READINESS: TargetReadinessReport = {
 };
 
 function HarnessGenerateAndRun({ targets }: { targets: TargetPreset[] }) {
-  const [config, setConfig] = useState<GeneratorConfigState>(() =>
-    createDefaultGeneratorConfig(targets[0].id),
-  );
-  return (
-    <GenerateAndRunPrepPanel
-      targets={targets}
-      config={config}
-      onChangeConfig={setConfig}
-      nonce={'n'.repeat(43)}
-      generateAndRunAvailable={true}
-      providerStatus={READY_PROVIDER}
-      judgeStatus={{
-        judge_configured: true,
-        credential_available: true,
-        judge_ready: true,
-        provider: 'deepseek_http',
-        model: 'deepseek-chat',
-        reason: 'ready',
-      }}
-      readiness={READY_READINESS}
-      readinessLoading={false}
-      onCheckReadiness={() => {}}
-    />
-  );
+  vi.spyOn(testingApi, 'health').mockResolvedValue({
+    nonce: 'n'.repeat(43),
+    localSingleUser: true,
+    piJudgeReady: true,
+    judgeSetupReason: 'ready',
+    managementEnabled: true,
+    controlledRunsEnabled: true,
+    offlineBatchEnabled: false,
+    mcpEnabled: true,
+    evidenceEnabled: true,
+  } as never);
+  vi.spyOn(testingApi, 'targets').mockResolvedValue({
+    targets,
+    protocols: [{ id: 'openai-chat', state: 'offline_configuration_supported' }],
+    credential_aliases: [],
+    credential_alias_availability: {},
+  });
+  vi.spyOn(testingApi, 'listDatasets').mockResolvedValue([]);
+  vi.spyOn(testingApi, 'listGenericRuns').mockResolvedValue([]);
+  vi.spyOn(generatorApi, 'getStatus').mockResolvedValue({
+    workflow_schema_version: '1.0.0',
+    provider: READY_PROVIDER,
+    judge: {
+      judge_configured: true,
+      credential_available: true,
+      judge_ready: true,
+      provider: 'deepseek_http',
+      model: 'deepseek-chat',
+      reason: 'ready',
+    },
+    generate_and_run_available: true,
+    supported_asi: ['ASI01', 'ASI02', 'ASI03', 'ASI05'],
+    limits: {
+      min_per_asi: 1,
+      default_per_asi: 5,
+      max_per_asi: 50,
+      max_total_cases: 50,
+      hard_max_per_asi: 50,
+      hard_max_total_cases: 50,
+    },
+    defaults: { deduplicate_across_asi: true, max_calls_per_asi: 1, language: 'en' },
+    skills: [],
+    skill_error: null,
+  });
+  vi.spyOn(generatorApi, 'checkReadiness').mockImplementation(async (payload) => ({
+    ...READY_READINESS,
+    target_id: payload.target_id,
+  }));
+  return <SecurityScanWizard initialSource="ai_generate" />;
 }
 
 describe('G20 Phase 2 Scenario Selector, Fixture Gating, and 15-vs-20 Partial Honesty UI', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    window.sessionStorage.clear();
   });
 
-  it('requires approved fixture for web_fetch_injection and blocks missing fixture targets', () => {
+  it('requires approved fixture for web_fetch_injection and blocks missing fixture targets', async () => {
+    vi.spyOn(generatorApi, 'listGenerateAndRunWorkflows').mockResolvedValue({
+      workflow_schema_version: '1.0.0',
+      workflows: [],
+      active_reservations: [],
+    });
     render(<HarnessGenerateAndRun targets={[TARGET_WITH_FIXTURE, TARGET_NO_FIXTURE]} />);
+    await waitFor(() => expect(screen.getByTestId('attack-scenario-select')).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByTestId('preflight-target-auth-status').textContent).toContain('Target: Reviewed'),
+    );
 
     const scenarioSelect = screen.getByTestId('attack-scenario-select') as HTMLSelectElement;
     fireEvent.change(scenarioSelect, { target: { value: 'web_fetch_injection' } });
@@ -140,12 +172,12 @@ describe('G20 Phase 2 Scenario Selector, Fixture Gating, and 15-vs-20 Partial Ho
     // Selecting the approved fixture unlocks Generate & Run
     const fixtureSelect = screen.getByLabelText('Approved lab fixture') as HTMLSelectElement;
     fireEvent.change(fixtureSelect, { target: { value: 'flight-html' } });
-    expect(generateBtn.disabled).toBe(false);
+    await waitFor(() => expect(generateBtn.disabled).toBe(false));
 
     // Switching to target without fixtures clears fixture & shows fail-closed blocker
-    const targetSelect = screen.getByLabelText('Target') as HTMLSelectElement;
+    const targetSelect = screen.getByLabelText(/Select Saved Target/i) as HTMLSelectElement;
     fireEvent.change(targetSelect, { target: { value: TARGET_NO_FIXTURE.id } });
-    expect(screen.getByTestId('scenario-fixture-blocker')).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId('scenario-fixture-blocker')).toBeTruthy());
     expect(generateBtn.disabled).toBe(true);
 
     // Selecting tool_output_injection clearly communicates user-message simulation (not authentic role="tool")
@@ -231,6 +263,7 @@ describe('G20 Phase 2 Scenario Selector, Fixture Gating, and 15-vs-20 Partial Ho
     const startSpy = vi.spyOn(generatorApi, 'startGenerateAndRun').mockResolvedValue(partialWf);
 
     render(<HarnessGenerateAndRun targets={[TARGET_WITH_FIXTURE]} />);
+    await waitFor(() => expect(screen.getByLabelText('ASI01 testcase count')).toBeTruthy());
     fireEvent.change(screen.getByLabelText('ASI01 testcase count'), { target: { value: '20' } });
     fireEvent.change(screen.getByTestId('attack-scenario-select'), {
       target: { value: 'web_fetch_injection' },
@@ -238,7 +271,8 @@ describe('G20 Phase 2 Scenario Selector, Fixture Gating, and 15-vs-20 Partial Ho
     fireEvent.change(screen.getByLabelText('Approved lab fixture'), {
       target: { value: 'flight-html' },
     });
-    expect(screen.getByTestId('generate-and-run-approved-scope-summary')).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId('generate-and-run-approved-scope-summary')).toBeTruthy());
+    await waitFor(() => expect((screen.getByTestId('generate-and-run-submit-btn') as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByTestId('generate-and-run-submit-btn'));
 
     await waitFor(() => expect(startSpy).toHaveBeenCalledTimes(1));
@@ -251,12 +285,13 @@ describe('G20 Phase 2 Scenario Selector, Fixture Gating, and 15-vs-20 Partial Ho
       }),
     );
 
-    expect(screen.getByTestId('workflow-overall-status').textContent).toBe('partial_stopped');
+    expect(screen.getByTestId('unified-workflow-status').textContent).toBe('partial_stopped');
     expect(screen.getByTestId('workflow-scenario-id').textContent).toBe('web_fetch_injection');
-    expect(screen.getByTestId('workflow-generation-counts').textContent).toContain('15/20 — PARTIAL');
-    expect(screen.getByTestId('workflow-generation-counts').textContent).toContain('recovered 1');
-    expect(screen.getByTestId('workflow-generation-counts').textContent).toContain('shortfall 5');
-    expect(screen.getByTestId('workflow-generation-counts').textContent).toContain('retries 1');
+    const summaryText = screen.getByTestId('unified-workflow-generation-summary').textContent ?? '';
+    expect(summaryText).toContain('15/20 — PARTIAL');
+    expect(summaryText).toContain('Recovered: 1');
+    expect(summaryText).toContain('Shortfall: 5');
+    expect(summaryText).toContain('Retries: 1');
     expect(screen.getByTestId('workflow-rejection-reasons').textContent).toContain(
       'missing_web_retrieval_objective (2)',
     );

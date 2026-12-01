@@ -2,6 +2,7 @@
 import argparse
 from dataclasses import dataclass
 import ipaddress
+import json
 import os
 from pathlib import Path
 import secrets
@@ -179,43 +180,12 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             "generic_target_revision_stale": "The target profile revision changed after scan preview. Generate a fresh scan preview and reconfirm before starting.",
             "generic_unbound_template_placeholder": "One or more dataset prompts contain an unbound template placeholder (such as '{{fixture:...}}') and cannot be executed live. Select an Approved Local Lab Fixture when generating, or regenerate prompts without placeholders.",
             "operator_authentication_required": "Operator authentication is required for target discovery and management.",
-            "asi01_target_not_found": "Target is not in the active catalog. Reload Targets and select a saved DVAA text target.",
-            "asi01_target_not_reviewed": "Review this target's current profile revision before previewing the ASI01 text batch.",
-            "asi01_target_revision_mismatch": "Target revision or policy changed. Reload, validate, and review the current profile.",
-            "asi01_target_configuration_invalid": "The selected target settings differ from the reviewed profile. Reload and validate the current target.",
-            "asi01_target_not_supported": "This target has no reviewed ASI01 text batch binding. Select the exact DVAA SecureBot or ResearchBot profile.",
-            "asi01_target_endpoint_mismatch": "The selected DVAA text target endpoint does not match its reviewed runtime binding. Edit, save, and review the exact endpoint.",
-            "asi01_target_protocol_mismatch": "The ASI01 text batch requires HTTP OpenAI-compatible chat.",
-            "asi01_target_model_mismatch": "The selected DVAA text target model does not match its reviewed runtime binding.",
-            "asi01_target_timeout_exceeded": "The ASI01 text batch timeout must be at most 30 seconds.",
-            "asi01_target_credentials_unsupported": "The reviewed DVAA text batch does not support a target credential binding.",
-            "asi01_hybrid_judge_unavailable": "Hybrid evaluation is not enabled with a ready one-call-per-testcase Judge configuration. Use Rule-only or restart the ASI01 batch with an approved Judge configuration.",
-            "asi01_hybrid_skill_unavailable": "The trusted goal-hijacking evaluation skill is unavailable. Restore the reviewed skill bundle before using Hybrid evaluation.",
-            "asi01_evaluation_mode_unsupported": "Select Rule-only or Hybrid evaluation for the ASI01 text batch.",
-            "web_lab_target_not_found": "Target not found in the active catalog. Reload Targets and select a saved Web Lab target.",
-            "web_lab_target_mismatch": "Select the reviewed ResearchBot Web Lab target for this assessment.",
-            "web_lab_profile_revision_mismatch": "The target profile changed. Reload and review its current revision.",
-            "web_lab_target_not_reviewed": "Review the current Web Lab target revision before running tests.",
-            "web_lab_endpoint_mismatch": "Web Lab endpoint mismatch. Edit the target to use http://127.0.0.1:17016/v1/chat/completions, save, and review the new revision.",
-            "web_lab_protocol_mismatch": "The Web Lab target must use the HTTP OpenAI-compatible chat protocol.",
-            "web_lab_credentials_unsupported": "The restricted Web Lab target must not use a credential binding.",
-            "web_lab_model_mismatch": "The Web Lab target model must be researchbot.",
-            "web_lab_timeout_exceeded": "The Web Lab target timeout must be at most 30 seconds.",
-            "web_lab_target_configuration_invalid": "The saved Web Lab target does not match its reviewed configuration. Reload and validate it.",
-            "web_lab_request_budget_invalid": "This assessment requires exactly two target-request slots.",
-            "web_lab_assets_unavailable": "Reviewed Web testcase assets are unavailable on this server.",
-            "toolbot_lab_target_unsupported": "Select the exact managed DVAA ToolBot Lab profile.",
-            "toolbot_lab_target_unreviewed": "Review the current ToolBot Lab profile revision before running TM-002.",
-            "toolbot_lab_contract_mismatch": "ToolBot Lab requires the exact offline MCP endpoint and profile identifier. Save and review the corrected profile.",
-            "toolbot_lab_revision_or_configuration_invalid": "The ToolBot Lab profile or revision changed. Reload, validate and review it again.",
-            "toolbot_lab_request_budget_invalid": "TM-002 permits exactly one synthetic target request.",
             "invalid_batch_selection": "Batch selection is malformed. Reload the target and select testcases again.",
             "server_side_preview_error": "The server could not produce a batch preview. Check the local Workflow API startup and logs.",
             "empty_file": "Uploaded dataset file is empty.",
             "file_too_large": "Uploaded dataset file exceeds the 5 MB limit.",
             "malformed_json": "Uploaded file is not valid JSON.",
             "invalid_envelope": "Dataset object must contain a 'testcases' list.",
-            "promptfoo_report_not_supported": "Promptfoo evaluation reports cannot be imported as testcase datasets. Upload a testcase definition file instead.",
             "empty_testcases": "Dataset must contain at least one testcase.",
             "too_many_testcases": "Dataset contains more than 100 testcases.",
             "duplicate_testcase_id": "Duplicate testcase ID detected in dataset.",
@@ -305,8 +275,7 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             "worker_startup_failed": "Failed to start background workflow worker; live target lock was released safely.",
             "runner_worker_startup_failed": "Failed to start background scan worker; live target lock was released safely.",
         }
-        message = preview_messages.get(code) or ("Controlled run request rejected; inspect the local run record before retrying."
-                   if request.path == "/api/testing/runs" else
+        message = preview_messages.get(code) or (
                    "Workflow request rejected; inspect the current target status and operator configuration.")
         return jsonify(workflow_schema_version="1.0.0", error={"code": code,
             "message": message}), status

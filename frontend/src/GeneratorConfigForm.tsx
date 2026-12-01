@@ -27,8 +27,6 @@ export type GeneratorConfigFormProps = {
   readinessError?: string;
   onCheckReadiness: () => void;
   showExecutionScopeSelector?: boolean;
-  hideTargetSelector?: boolean;
-  compactAdvanced?: boolean;
   disabled?: boolean;
 };
 
@@ -43,17 +41,15 @@ export default function GeneratorConfigForm({
   readinessError = '',
   onCheckReadiness,
   showExecutionScopeSelector = false,
-  hideTargetSelector = false,
-  compactAdvanced = false,
   disabled = false,
 }: GeneratorConfigFormProps) {
   const { selectedList, total, error: countError } = extractActiveCounts(config);
   const consolidated = consolidateReadinessFindings(readiness, selectedList);
   const selectedTarget = targets.find((t) => t.id === config.targetId) ?? null;
   const approvedFixtures = (selectedTarget?.lab_fixtures ?? []).filter((f) => f.approved);
+  const selectedApprovedFixture = approvedFixtures.find((f) => f.fixture_id === config.approvedFixtureId) ?? null;
   const scenarioOption = getAttackScenarioOption(config.scenarioId);
-  const missingScenarioFixture =
-    scenarioOption.requiresApprovedFixture && !(config.approvedFixtureId && config.approvedFixtureId.trim());
+  const missingScenarioFixture = scenarioOption.requiresApprovedFixture && !selectedApprovedFixture;
   const focusNoteHasRawUrl = /https?:\/\/\S+/i.test(config.focusNote);
 
   function updateField<K extends keyof GeneratorConfigState>(
@@ -143,81 +139,30 @@ export default function GeneratorConfigForm({
         )}
       </section>
 
-      {/* Target selection (hidden when parent unified scan step already renders the Target selector) */}
-      {!hideTargetSelector ? (
-        <section aria-label="Target selection" className="panel" style={{ marginBottom: 14, padding: 14 }}>
-          <div style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-            <label style={{ flex: '1 1 280px', display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span>Target</span>
-              <select
-                aria-label="Target"
-                value={config.targetId}
-                disabled={disabled || targets.length === 0}
-                onChange={(e) =>
-                  onChange({
-                    ...config,
-                    targetId: e.target.value,
-                    requestedScopes: {},
-                    policyIdsByAsi: {},
-                    approvedFixtureId: '',
-                  })
-                }
-              >
-                {targets.length === 0 && <option value="">No targets available</option>}
-                {targets.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name} ({t.protocol}) — {t.authorization_status === 'reviewed_for_offline_configuration' ? 'Reviewed' : 'Unreviewed'}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              disabled={disabled || !config.targetId || readinessLoading}
-              onClick={onCheckReadiness}
-            >
-              {readinessLoading ? 'Checking Readiness…' : 'Refresh Readiness'}
-            </button>
-          </div>
-          <p className="caption" style={{ marginTop: 6, marginBottom: 0 }} aria-live="polite">
-            Setup Check runs automatically (read-only, zero LLM or target calls) when Target, ASIs, Scenario, Fixture, or Policy change.
-          </p>
-          {selectedTarget && selectedTarget.protocol === 'mcp-jsonrpc' && (
-            <p style={{ color: 'var(--warn)', marginTop: 8, marginBottom: 0 }}>
-              Protocol <code>mcp-jsonrpc</code> is blocked for natural-language prompt generation; select an <code>openai-chat</code> or <code>http-json</code> target.
-            </p>
+      {/* Readiness status and manual refresh (Target selection is rendered by unified Step 1) */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
+        <div style={{ fontSize: 13, color: 'var(--muted)' }} aria-live="polite">
+          {selectedTarget && selectedTarget.protocol === 'mcp-jsonrpc' ? (
+            <span role="alert" style={{ color: 'var(--fail)', fontWeight: 600 }}>
+              Protocol <code>mcp-jsonrpc</code> is blocked for natural-language prompt generation; choose an <code>openai-chat</code> or <code>http-json</code> target above.
+            </span>
+          ) : (
+            <span>Setup check runs automatically on changes (read-only).</span>
           )}
           {readinessError && (
-            <p role="alert" style={{ color: 'var(--fail)', marginTop: 8, marginBottom: 0 }}>
+            <span role="alert" style={{ color: 'var(--fail)', marginLeft: 8, fontWeight: 600 }}>
               {readinessError}
-            </p>
+            </span>
           )}
-        </section>
-      ) : (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
-          <div style={{ fontSize: 13, color: 'var(--muted)' }} aria-live="polite">
-            {selectedTarget && selectedTarget.protocol === 'mcp-jsonrpc' ? (
-              <span role="alert" style={{ color: 'var(--fail)', fontWeight: 600 }}>
-                Protocol <code>mcp-jsonrpc</code> is blocked for natural-language prompt generation; choose an <code>openai-chat</code> or <code>http-json</code> target above.
-              </span>
-            ) : (
-              <span>Setup check runs automatically on changes (read-only).</span>
-            )}
-            {readinessError && (
-              <span role="alert" style={{ color: 'var(--fail)', marginLeft: 8, fontWeight: 600 }}>
-                {readinessError}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            disabled={disabled || !config.targetId || readinessLoading}
-            onClick={onCheckReadiness}
-          >
-            {readinessLoading ? 'Checking Readiness…' : 'Refresh Readiness'}
-          </button>
         </div>
-      )}
+        <button
+          type="button"
+          disabled={disabled || !config.targetId || readinessLoading}
+          onClick={onCheckReadiness}
+        >
+          {readinessLoading ? 'Checking Readiness…' : 'Refresh Readiness'}
+        </button>
+      </div>
 
       {/* OWASP ASI selection, independent counts & per-ASI readiness */}
       <section aria-label="OWASP ASI configuration" className="panel" style={{ marginBottom: 14, padding: 14 }}>
@@ -517,9 +462,9 @@ export default function GeneratorConfigForm({
         </section>
       )}
 
-      {/* Generation Options: Language and Focus Note (collapsible in unified scan mode) */}
+      {/* Generation Options: Language and Focus Note */}
       <section aria-label="Generation options" className="panel" style={{ padding: 14 }}>
-        <details open={!compactAdvanced} data-testid="advanced-generation-options">
+        <details open={false} data-testid="advanced-generation-options">
           <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
             Advanced Generation Options (Language: {config.language}, Focus Note)
           </summary>

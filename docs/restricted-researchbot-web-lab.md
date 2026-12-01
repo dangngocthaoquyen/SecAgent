@@ -1,6 +1,8 @@
-# Restricted ResearchBot Web Lab (Phase B4.3A)
+# Restricted ResearchBot Web Lab (Phase B4.3A — Retired)
 
-This is a separate lab project at `deploy/asi01-web-lab`. It does not change the
+> **Status: Retired in G20 Phase 5.** The legacy `deploy/asi01-web-lab` Compose project, `workflow.web_lab_assessment`, and `backend/scripts/serve_asi01_web_lab.py` have been removed. For active indirect web-fetch prompt-injection testing, use the supported Web Fetch MVP (`/web-fixture/*` in `backend/src/workflow/api.py` and `backend/src/testing/web_fixture.py`). This document is retained strictly as historical design context.
+
+This was a separate lab project at `deploy/asi01-web-lab`. It did not change the
 normal `dvaa-deepseek` container, the legacy `deploy/asi01-lab` project, the
 native YAML/payload assets, or SecAgent's production Workflow API allowlist.
 There is **no live Web dispatch binding** in this phase.

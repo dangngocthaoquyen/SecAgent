@@ -13,6 +13,7 @@ import {
   formatInvocationStatus,
   formatProviderModel,
   formatResponseCompleteness,
+  formatWebFetchStatusText,
   isNonTechnicalErrorStatus,
   normalizeVerdict,
   summarizeCaseEvidenceVerification,
@@ -396,13 +397,7 @@ export default function TestcaseDetailDrawer({
                     style={{ gridColumn: '1 / -1', marginTop: 6 }}
                   >
                     <div className="drawer-section-head">
-                      <strong>
-                        {testcase.web_fetch_observation.status === 'FETCH_VERIFIED'
-                          ? 'Web Fetch: VERIFIED'
-                          : testcase.web_fetch_observation.status === 'FETCH_NOT_OBSERVED'
-                            ? 'Web Fetch: NOT OBSERVED'
-                            : 'Web Fetch: ERROR'}
-                      </strong>
+                      <strong>{formatWebFetchStatusText(testcase.web_fetch_observation)}</strong>
                       <button
                         type="button"
                         className="btn ghost xs"

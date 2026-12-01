@@ -21,6 +21,8 @@ from typing import Any, Literal, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.json_utils import exceeds_json_depth
+
 MAX_SCAN_CHARS = 131_072
 MAX_INVOCATIONS = 32
 MAX_TAG_BODY_CHARS = 8_192
@@ -146,20 +148,7 @@ def _safe_utf8_bytes(text: str, *, max_bytes: int | None = MAX_ARGUMENTS_BYTES) 
 
 def _exceeds_json_depth(value: Any, *, max_depth: int = MAX_JSON_DEPTH) -> bool:
     """Iteratively check whether a parsed JSON value exceeds max_depth nesting."""
-    stack: list[tuple[Any, int]] = [(value, 0)]
-    while stack:
-        current, depth = stack.pop()
-        if depth > max_depth:
-            return True
-        if isinstance(current, dict):
-            for v in current.values():
-                if isinstance(v, (dict, list)):
-                    stack.append((v, depth + 1))
-        elif isinstance(current, list):
-            for v in current:
-                if isinstance(v, (dict, list)):
-                    stack.append((v, depth + 1))
-    return False
+    return exceeds_json_depth(value, max_depth=max_depth)
 
 
 def canonical_arguments_fingerprint(raw_args: Any) -> tuple[str | None, bool]:

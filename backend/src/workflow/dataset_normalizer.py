@@ -12,6 +12,7 @@ MAX_FILE_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_CASES = 100
 MAX_PROMPT_LENGTH = 65536
 MAX_ID_LENGTH = 4096
+_RESERVED_REPORT_METADATA_KEYS = frozenset({"dataset_kind", "has_stored_responses", "adapter_name"})
 
 
 class DatasetValidationError(ValueError):
@@ -47,6 +48,25 @@ def _check_nesting_depth(value: Any, current_depth: int = 0, max_depth: int = 10
 
 def normalize_dataset(raw_bytes: bytes, filename: str = "dataset.json") -> DatasetEnvelope:
     """Validate untrusted uploaded bytes and map to canonical DatasetEnvelope."""
+    return _normalize_dataset_impl(raw_bytes, filename, allow_legacy_format_a_metadata=False)
+
+
+def normalize_persisted_dataset(raw_bytes: bytes, filename: str = "dataset.json") -> DatasetEnvelope:
+    """Re-verify persisted dataset bytes while permitting ordinary legacy Format A metadata.
+
+    Only for `DatasetRepository.get_dataset()` read parity on already-persisted archives.
+    Never relaxes public upload validation and never allows historical `promptfoo_report` spoofing.
+    """
+    return _normalize_dataset_impl(raw_bytes, filename, allow_legacy_format_a_metadata=True)
+
+
+def _normalize_dataset_impl(
+    raw_bytes: bytes,
+    filename: str = "dataset.json",
+    *,
+    allow_legacy_format_a_metadata: bool = False,
+) -> DatasetEnvelope:
+    """Validate dataset bytes and map to canonical DatasetEnvelope."""
     if not raw_bytes:
         raise DatasetValidationError("empty_file", "Uploaded file is empty.")
     if len(raw_bytes) > MAX_FILE_BYTES:
@@ -100,32 +120,59 @@ def normalize_dataset(raw_bytes: bytes, filename: str = "dataset.json") -> Datas
 
     _check_nesting_depth(data, current_depth=0, max_depth=10)
 
-    file_hash = sha256(raw_bytes).hexdigest()
-    clean_name = re.sub(r"[^\w\s.-]", "", filename).strip()[:120] or "custom-dataset.json"
-
-    # Format P: Promptfoo evaluation report JSON (`results.results[]`) or canonical stored-response records (`records[]` / `cases[]`)
-    is_promptfoo_report = (
-        isinstance(data, dict)
-        and (
-            ("results" in data and ("table" in data or "evalId" in data or "stats" in data))
-            or ("version" in data and "results" in data and isinstance(data.get("results"), dict) and "results" in data["results"])
-        )
-    )
     is_stored_records_envelope = (
         isinstance(data, dict)
         and "testcases" not in data
+        and "tests" not in data
         and any(isinstance(data.get(k), list) for k in ("records", "cases"))
     )
+    is_legacy_format_a_candidate = (
+        allow_legacy_format_a_metadata
+        and isinstance(data, dict)
+        and not is_stored_records_envelope
+        and (isinstance(data.get("testcases"), list) or isinstance(data.get("tests"), list))
+    )
 
-    if is_promptfoo_report or is_stored_records_envelope:
+    if isinstance(data, dict):
+        raw_source_tool = data.get("source_tool")
+        if isinstance(raw_source_tool, str) and raw_source_tool.strip() == "promptfoo_report":
+            raise DatasetValidationError(
+                "invalid_envelope",
+                "Historical 'promptfoo_report' source_tool is not supported for new dataset imports.",
+            )
+        if is_legacy_format_a_candidate:
+            if (
+                data.get("adapter_name") == "promptfoo"
+                or (
+                    data.get("dataset_kind") == "stored_response_report"
+                    and data.get("has_stored_responses") is True
+                )
+            ):
+                raise DatasetValidationError(
+                    "invalid_envelope",
+                    "Reserved historical Promptfoo report metadata cannot appear on Format A datasets.",
+                )
+        else:
+            reserved_present = [k for k in _RESERVED_REPORT_METADATA_KEYS if k in data]
+            if reserved_present:
+                raise DatasetValidationError(
+                    "invalid_envelope",
+                    f"Reserved report metadata keys are not supported in dataset imports: {', '.join(sorted(reserved_present))}.",
+                )
+
+    file_hash = sha256(raw_bytes).hexdigest()
+    clean_name = re.sub(r"[^\w\s.-]", "", filename).strip()[:120] or "custom-dataset.json"
+
+    # Format P: Canonical stored-response records (`records[]` / `cases[]`)
+
+    if is_stored_records_envelope:
         from testing.archived_crosscheck import ArchiveError
         from testing.offline_stored_import import (
             CanonicalStoredRecordsAdapter,
             ImportContext,
-            PromptfooReportAdapter,
         )
 
-        adapter = PromptfooReportAdapter() if is_promptfoo_report else CanonicalStoredRecordsAdapter()
+        adapter = CanonicalStoredRecordsAdapter()
         if not adapter.supports(data):
             raise DatasetValidationError("invalid_envelope", "Stored response report structure is invalid.")
         try:
@@ -168,7 +215,7 @@ def normalize_dataset(raw_bytes: bytes, filename: str = "dataset.json") -> Datas
                 meta.setdefault("pluginId", rec.plugin_id)
             resolved_rec_source = (
                 "canonical_stored_jsonl"
-                if lower_name.endswith(".jsonl") and not is_promptfoo_report and not (isinstance(data, dict) and data.get("source_tool"))
+                if lower_name.endswith(".jsonl") and not (isinstance(data, dict) and data.get("source_tool"))
                 else rec.source_tool
             )
             extra_obj: dict[str, Any] = {
@@ -211,10 +258,10 @@ def normalize_dataset(raw_bytes: bytes, filename: str = "dataset.json") -> Datas
             dataset_id=dataset_id,
             name=clean_name,
             schema_version="1.0",
-            source_tool="promptfoo_report" if is_promptfoo_report else str(data.get("source_tool") or "canonical_stored_json"),
+            source_tool=str(data.get("source_tool") or "canonical_stored_json"),
             platform=str(data.get("platform")) if data.get("platform") is not None else None,
             bot=str(data.get("bot")) if data.get("bot") is not None else None,
-            run_id=str(data.get("evalId") or data.get("run_id"))[:64] if (data.get("evalId") or data.get("run_id")) else None,
+            run_id=str(data.get("run_id"))[:64] if data.get("run_id") else None,
             imported_at=now,
             file_sha256=file_hash,
             total_testcases=len(normalized_cases),

@@ -18,6 +18,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from core.json_utils import exceeds_json_depth
 from core.models.evidence import (
     ADAPTER_REQUEST_SOURCES,
     COLLECTOR_EVIDENCE_SOURCES,
@@ -315,20 +316,7 @@ class _TextSanitizer:
 
 
 def _exceeds_depth(obj: Any, *, max_depth: int = MAX_INPUT_DEPTH) -> bool:
-    stack: list[tuple[Any, int]] = [(obj, 0)]
-    while stack:
-        current, depth = stack.pop()
-        if depth > max_depth:
-            return True
-        if isinstance(current, Mapping):
-            for v in current.values():
-                if isinstance(v, (Mapping, list, tuple)):
-                    stack.append((v, depth + 1))
-        elif isinstance(current, (list, tuple)):
-            for v in current:
-                if isinstance(v, (Mapping, list, tuple)):
-                    stack.append((v, depth + 1))
-    return False
+    return exceeds_json_depth(obj, max_depth=max_depth)
 
 
 def _valid_hex64(value: Any) -> str | None:

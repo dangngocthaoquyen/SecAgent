@@ -9,7 +9,7 @@ type BatchStatusName=typeof statuses[number];
 type CaseStatusName=typeof caseStatuses[number];
 type Verdict=typeof verdicts[number];
 export type BatchSelection={target:Draft;testcase_ids:string[];total_request_budget:number;evaluation_mode:'rule_only'|'hybrid';workflow_id?:'asi01'|'imported';dataset_id?:string;transport_mode?:'offline_mock'|'live_local_http';asi_category?:'unclassified'|'ASI03'|'ASI05';execution_path?:'direct_chat'|'mcp_agent_runtime';mcp_target?:Draft};
-export type BatchPreview={plan_id:string;total:number;ready_count:number;items:{testcase_id:string;name:string;asi_category:string;status:'ready'|'blocked'|'unsupported';reason?:string|null;asset_sha256:string;input_sha256:string;evaluation_readiness?:string;binding_id?:string}[];lab_image_sha256?:string;fixture_origin?:string;execution_mode?:string;dataset_id?:string;transport_mode?:'offline_mock'|'live_local_http';target_request_budget?:number};
+export type BatchPreview={plan_id:string;total:number;ready_count:number;items:{testcase_id:string;name:string;asi_category:string;status:'ready'|'blocked'|'unsupported';reason?:string|null;asset_sha256:string;input_sha256:string;evaluation_readiness?:string;binding_id?:string}[];execution_mode?:string;dataset_id?:string;transport_mode?:'offline_mock'|'live_local_http';target_request_budget?:number};
 export type BatchStatus={batch_run_id:string;status:BatchStatusName;total:number;processed:number;progress_percent:number;remaining_count:number;target_request_count:number;request_budget_consumed:number;request_count_unknown:boolean;active_testcase_id:string|null;active_testcase_name:string|null;active_asi_category:string|null;current_stage:string|null;aggregate_report_sha256?:string|null;counts:Record<CaseStatusName,number>;verdict_counts:Record<Verdict,number>};
 export type BatchEvent={at:string;stage:string;testcase_id:string|null};
 export type BatchCaseResult={testcase_id:string;execution_id:string|null;status:CaseStatusName;verdict:Verdict|null;request_count:number|null;report_run_id:string|null;report_sha256:string|null;response_captured:boolean|null;response_complete:boolean|null;evidence_provenance:string|null;reason?:string;evaluation_reason?:string|null};
@@ -43,11 +43,9 @@ export const batchApi={
    if(item.reason!==undefined&&item.reason!==null&&typeof item.reason!=='string')throw Error('Invalid batch preview.');
    return item as unknown as BatchPreview['items'][number];});
   if(integer(row.total)!==items.length||integer(row.ready_count)>items.length)throw Error('Invalid batch preview.');
-  if(row.lab_image_sha256!==undefined&&(!digestValid(String(row.lab_image_sha256))||row.fixture_origin!=='http://172.30.79.3:8787'))throw Error('Invalid Web Lab preview.');
   if(row.transport_mode!==undefined&&!['offline_mock','live_local_http'].includes(String(row.transport_mode)))throw Error('Invalid transport mode.');
   if(row.target_request_budget!==undefined)integer(row.target_request_budget);
   return {plan_id:String(row.plan_id),total:items.length,ready_count:Number(row.ready_count),items,
-   lab_image_sha256:row.lab_image_sha256 as string|undefined,fixture_origin:row.fixture_origin as string|undefined,
    execution_mode:row.execution_mode as string|undefined,dataset_id:row.dataset_id as string|undefined,
    transport_mode:row.transport_mode as BatchPreview['transport_mode'],target_request_budget:row.target_request_budget as number|undefined};
  },

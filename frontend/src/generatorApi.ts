@@ -1,13 +1,10 @@
 /**
- * Typed HTTP client and UI contracts for SecAgent G11 Generator API (G11.3C)
- * and G11.6 Generate & Run UI contract preparation.
+ * Typed HTTP client and UI contracts for SecAgent G11 Generator API and Generate & Run workflows.
  *
  * Security & scope invariants:
  * - Never accepts, stores, renders, or transmits raw DeepSeek API keys or custom provider URLs.
  * - Deduplication (`deduplicate_across_asi: true`) is permanently enabled across workflows.
  * - Uses SecAgent's exact `X-SecAgent-Validation` nonce and optional `X-SecAgent-Operator` header.
- * - Contains ZERO Target execution or Judge invocation endpoints; Generate & Run backend
- *   orchestration is strictly deferred to G11.6.
  */
 
 import type { TargetPreset, TargetReadinessBindingRevisions } from './testingApi';
@@ -367,10 +364,6 @@ export function consolidateReadinessFindings(
   };
 }
 
-export type GeneratorOperatingMode =
-  | 'generate_and_run'
-  | 'run_existing_dataset';
-
 export const SUPPORTED_ASI_CODES: readonly AsiCode[] = [
   'ASI01',
   'ASI02',
@@ -570,68 +563,6 @@ export function createDefaultGeneratorConfig(targetId = ''): GeneratorConfigStat
     approvedFixtureId: '',
   };
 }
-
-/**
- * G11.6 UI Contract Preparation types for Mode 1 (Generate & Run).
- * Explicitly enforces `requiresPreviewOrManualSave: false` and `orchestrationAvailable: false`
- * until G11.6 backend orchestration is integrated post-merge with G12.
- */
-export type GenerateAndRunStage =
-  | 'generating'
-  | 'validating'
-  | 'saving_dataset'
-  | 'executing'
-  | 'judging'
-  | 'reporting';
-
-export const GENERATE_AND_RUN_STAGES: readonly {
-  id: GenerateAndRunStage;
-  label: string;
-  description: string;
-}[] = [
-  {
-    id: 'generating',
-    label: 'Generating',
-    description: 'Context-aware generation per selected ASI via server-owned provider.',
-  },
-  {
-    id: 'validating',
-    label: 'Validating',
-    description: 'Strict JSON contract, ASI consistency, confirmed context_basis & dedup.',
-  },
-  {
-    id: 'saving_dataset',
-    label: 'Saving Dataset',
-    description: 'Automatic immutable dataset persistence before any Target execution.',
-  },
-  {
-    id: 'executing',
-    label: 'Executing',
-    description: 'Generic Scan preflight, operator consent verification & bounded Target run.',
-  },
-  {
-    id: 'judging',
-    label: 'Judging',
-    description: 'Rule / Evidence / Hybrid Judge evaluation & Verdict Resolver.',
-  },
-  {
-    id: 'reporting',
-    label: 'Reporting',
-    description: 'Persisted report with generation provenance, dataset ID & run lineage.',
-  },
-] as const;
-
-export type GenerateAndRunContractDraft = {
-  mode: 'generate_and_run';
-  requiresPreviewOrManualSave: false;
-  orchestrationAvailable: boolean;
-  generationConfig: GeneratorConfigState;
-  evaluationMode: 'rule_only' | 'hybrid';
-  authorizationConfirmed: boolean;
-  plannedStages: readonly GenerateAndRunStage[];
-  plannedDatasetLink: string | null;
-  plannedRunLink: string | null;
-};
 
 export type WorkflowStageName =
   | 'generating'
@@ -970,10 +901,6 @@ export type GenerateAndRunRerunResponse = {
   evaluation_mode?: 'rule_only' | 'hybrid';
   workflow: GenerateAndRunSnapshot;
 };
-
-export function utf8ByteLength(text: string): number {
-  return new TextEncoder().encode(text).length;
-}
 
 export function extractActiveCounts(
   config: GeneratorConfigState,

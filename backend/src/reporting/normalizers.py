@@ -6,7 +6,8 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from core.evidence_v2 import project_public_evidence_v2, project_v1_report_to_evidence_v2
+from core.evidence_v2 import project_public_evidence_v2
+from core.json_utils import strict_json_loads
 from reporting.models import (
     ArchivedAssessmentReport, Citation, Comparison, Completeness, Context, DeterministicResult,
     ExecutionReport, ExecutionState, ExecutionAssessment, HistoricalIntegrityClaims, HistoricalResult, HistoricalSecurity, HumanReference,
@@ -524,15 +525,13 @@ def normalize_report_bytes(raw: bytes, *, redact_values=()):
     """Normalize source bytes only; deterministic for the same bytes/redaction values."""
     if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
         raise NormalizationError("Expected bounded source bytes.")
-    def pairs(items):
-        row = {}
-        for key, value in items:
-            if key in row: raise NormalizationError("Duplicate JSON key.")
-            row[key] = value
-        return row
-    def nonfinite(_): raise NormalizationError("Nonfinite JSON number.")
     try:
-        document = _object(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=pairs, parse_constant=nonfinite))
+        document = _object(strict_json_loads(
+            raw,
+            encoding="utf-8-sig",
+            duplicate_error=lambda _msg: NormalizationError("Duplicate JSON key."),
+            nonfinite_error=lambda _msg: NormalizationError("Nonfinite JSON number."),
+        ))
         native = document.get("engine") == "native"
         archived = document.get("report_type") == "archived_hybrid_cross_check"
         minimal = set(document) <= {"final_verdict", "report_fault", "report_sink_fault"} and "report_fault" in document

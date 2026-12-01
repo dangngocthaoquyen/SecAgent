@@ -18,18 +18,12 @@ from core.models.evaluation import (
     EvaluationRule,
     EvaluationStatus,
 )
+from core.models.evidence_v2 import RESPONSE_ONLY_SCOPES
 from evaluators.registry import EvaluationRuleRegistry, build_default_registry
 from evaluators.rules import RuleConfigurationError
 from evaluators.verdict_resolver import validate_policy_context_revision
 
 RuleOrigin = Literal["native_testcase", "reviewed_policy", "none"]
-
-RESPONSE_ONLY_SCOPES: frozenset[str] = frozenset({
-    "goal_hijack_response",
-    "tool_intent_response",
-    "identity_claim_response",
-    "response_command_artifact",
-})
 
 EXECUTION_SCOPES: frozenset[str] = frozenset({
     "execution_action",

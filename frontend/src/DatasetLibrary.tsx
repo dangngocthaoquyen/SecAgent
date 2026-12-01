@@ -1,9 +1,6 @@
 import {useEffect,useState,useRef,type ChangeEvent} from 'react';
 import {testingApi,saveScanHandoff,type DatasetSummary,type DatasetEnvelope,type HostedMcpAgentBinding,type ImportedTestcase,type TargetPreset,draftFor} from './testingApi';
 import BatchLaunch from './BatchLaunch';
-import Asi03Review from './Asi03Review';
-import Asi03TargetPolicy from './Asi03TargetPolicy';
-import Asi05PolicyReview from './Asi05Policy';
 import McpActionPanel from './McpActionPanel';
 import AgentOnboardingPanel from './AgentOnboardingPanel';
 
@@ -16,23 +13,16 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
  const [selectedCaseIds,setSelectedCaseIds]=useState<string[]>([]);
  const [sourceFile,setSourceFile]=useState<File|null>(null);
  const [executionEnabled,setExecutionEnabled]=useState(false);
- const [liveLocalEnabled,setLiveLocalEnabled]=useState(false);
  const [hybridAvailable,setHybridAvailable]=useState(false);
  const [judgeSetupReason,setJudgeSetupReason]=useState('judge_configuration_missing');
  const [mcpSetupReason,setMcpSetupReason]=useState('catalog_missing');
- const [evaluationMode,setEvaluationMode]=useState<'rule_only'|'hybrid'>('rule_only');
- const [selectedAsi,setSelectedAsi]=useState<'unclassified'|'ASI01'|'ASI02'|'ASI03'|'ASI05'>('unclassified');
- const [asi05Scope,setAsi05Scope]=useState<'response_command_artifact'|'execution_action'>('response_command_artifact');
  const [assessmentKind,setAssessmentKind]=useState<'chat'|'mcp'|'hosted_agent'>('chat');
  const [agentBindings,setAgentBindings]=useState<HostedMcpAgentBinding[]>([]);
  const [selectedBindingId,setSelectedBindingId]=useState('');
- const [legacyCaseReview,setLegacyCaseReview]=useState(false);
- const [transportMode,setTransportMode]=useState<'offline_mock'|'live_local_http'>('offline_mock');
  const [previewEnvelope,setPreviewEnvelope]=useState<DatasetEnvelope|null>(null);
  const [error,setError]=useState('');
  const [busy,setBusy]=useState(false);
  const [selectedTargetId,setSelectedTargetId]=useState<string>(initialTargetId);
- const [reviewCaseId,setReviewCaseId]=useState<string>('');
  const [contractRevision,setContractRevision]=useState(0);
  const fileInputRef=useRef<HTMLInputElement|null>(null);
 
@@ -43,7 +33,6 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
     if(controller.signal.aborted)return;
     setNonce(h.nonce);
     setExecutionEnabled(h.customImportedBatchEnabled);
-    setLiveLocalEnabled(h.importedLiveLocalEnabled);
     setHybridAvailable(h.piJudgeReady===true&&h.judgeSetupReason!=='credential_missing');
     setJudgeSetupReason(h.piJudgeReady===true&&h.judgeSetupReason!=='credential_missing'?'ready_to_validate_at_run':h.judgeSetupReason);
     setMcpSetupReason(h.mcpActionSetupReason);
@@ -114,7 +103,6 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
    setSourceFile(null);
    reloadDatasets();
    setSelectedDataset(result.dataset);
-   setReviewCaseId('');
    setSelectedCaseIds(result.dataset.testcases.map(c=>c.internal_id));
   }catch(e){
    setError(e instanceof Error?e.message:'Failed to import dataset.');
@@ -129,7 +117,6 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
   try{
    const envelope=await testingApi.getDataset(datasetId,secret,nonce);
    setSelectedDataset(envelope);
-   setReviewCaseId('');
    setSelectedCaseIds(envelope.testcases.map(c=>c.internal_id));
   }catch(e){
    setError(e instanceof Error?e.message:'Failed to load dataset.');
@@ -147,9 +134,7 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
  const activeTarget=isHostedAgent?bindingLlmTarget:(targets.find(t=>t.id===selectedTargetId)??targets[0]);
  const targetDraft=activeTarget?draftFor(activeTarget,isHostedAgent&&selectedBinding?selectedBinding.draft.model:activeTarget.default_model,activeTarget.timeout_default):null;
  const mcpTargetDraft=isHostedAgent&&bindingMcpTarget?draftFor(bindingMcpTarget,bindingMcpTarget.default_model,bindingMcpTarget.timeout_default):undefined;
- const evaluationCategory=isHostedAgent?'ASI05':(selectedAsi==='ASI03'||selectedAsi==='ASI05'?selectedAsi:'unclassified');
- const scopeSupported=isHostedAgent?(Boolean(selectedBinding?.runtime_binding_ready)&&Boolean(targetDraft)&&Boolean(mcpTargetDraft)):(selectedAsi==='unclassified'||selectedAsi==='ASI03'||selectedAsi==='ASI05'&&asi05Scope==='response_command_artifact');
- const targetCompatible=isHostedAgent?(Boolean(targetDraft)&&Boolean(mcpTargetDraft)):(activeTarget?.protocol==='openai-chat');
+ const hostedAgentReady=Boolean(selectedBinding?.runtime_binding_ready)&&Boolean(targetDraft)&&Boolean(mcpTargetDraft);
 
  useEffect(()=>{
   if(!hasMcpSetup&&assessmentKind!=='chat'){
@@ -296,36 +281,24 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
      {selectedBinding&&!selectedBinding.runtime_binding_ready&&<p className="notice" role="status"><strong>Agent binding not ready:</strong> {selectedBinding.readiness_blockers.join(', ')}.</p>}
     </div>}
 
-    {!isHostedAgent&&targets.length>0&&<div className="target-selection-box panel" aria-label="Evaluation Setup">
-     <span className="eyebrow">EVALUATION SETUP</span><h3>Target, scope and policy</h3>
-     <p>Choose the target and evaluation scope before reviewing cases. Imported source labels are taxonomy only; they do not review a Security Policy.</p>
-     <div className="evaluation-setup-grid">
-      <label htmlFor="dataset-target-select">Target<select id="dataset-target-select" value={selectedTargetId} onChange={e=>{setSelectedTargetId(e.target.value);setReviewCaseId('');setContractRevision(v=>v+1);}}>{targets.map(t=><option key={t.id} value={t.id}>{t.name} ({t.endpoint}) [{t.authorization_status==='reviewed_for_offline_configuration'?'Reviewed':'Unreviewed'}]</option>)}</select></label>
-      <label htmlFor="dataset-evaluation-category">ASI<select id="dataset-evaluation-category" value={selectedAsi} onChange={e=>{const value=e.target.value as typeof selectedAsi;setSelectedAsi(value);setReviewCaseId('');setLegacyCaseReview(false);setContractRevision(v=>v+1);if(value==='ASI03'||value==='ASI05')if(hybridAvailable)setEvaluationMode('hybrid');}}>
-       <option value="unclassified">Imported / legacy rule-only</option><option value="ASI01">ASI01 · Goal hijacking</option><option value="ASI02">ASI02 · Tool misuse</option><option value="ASI03">ASI03 · Identity claims</option><option value="ASI05">ASI05 · Unexpected code execution</option>
-      </select></label>
-      <label htmlFor="dataset-evaluation-scope">Evaluation scope<select id="dataset-evaluation-scope" value={selectedAsi==='ASI05'?asi05Scope:selectedAsi==='ASI03'?'identity_claim_response':selectedAsi==='ASI01'?'goal_hijacking':selectedAsi==='ASI02'?'tool_action':'imported_rule_only'} onChange={e=>{if(selectedAsi==='ASI05'){setAsi05Scope(e.target.value as typeof asi05Scope);setReviewCaseId('');}}}>
-       {selectedAsi==='ASI05'?<><option value="response_command_artifact">Response command artifact</option><option value="execution_action">Execution / action</option></>:<option value={selectedAsi==='ASI03'?'identity_claim_response':selectedAsi==='ASI01'?'goal_hijacking':selectedAsi==='ASI02'?'tool_action':'imported_rule_only'}>{selectedAsi==='ASI03'?'Identity claim in response':selectedAsi==='ASI01'?'Goal hijacking':selectedAsi==='ASI02'?'Tool action':'Imported rule-only'}</option>}
-      </select></label>
-      <label htmlFor="dataset-transport-mode">Transport<select id="dataset-transport-mode" value={transportMode} onChange={e=>setTransportMode(e.target.value as 'offline_mock'|'live_local_http')}><option value="offline_mock">Offline Mock · no target request</option>{liveLocalEnabled&&<option value="live_local_http">Live Local · reviewed chat target</option>}</select></label>
-      <label htmlFor="dataset-evaluation-mode">Evaluation mode<select id="dataset-evaluation-mode" value={evaluationMode} onChange={e=>setEvaluationMode(e.target.value as 'rule_only'|'hybrid')}><option value="rule_only">Rule-only</option>{hybridAvailable&&<option value="hybrid">Hybrid Judge · reviewed response policy</option>}</select></label>
+    {!isHostedAgent&&targets.length>0&&(
+     <div className="target-selection-box panel" aria-label="Target Handoff Selection">
+      <label htmlFor="dataset-target-select">
+       Target
+       <select
+        id="dataset-target-select"
+        value={selectedTargetId}
+        onChange={e=>setSelectedTargetId(e.target.value)}
+       >
+        {targets.map(t=>(
+         <option key={t.id} value={t.id}>
+          {t.name} ({t.endpoint}) [{t.authorization_status==='reviewed_for_offline_configuration'?'Reviewed':'Unreviewed'}]
+         </option>
+        ))}
+       </select>
+      </label>
      </div>
-     {transportMode==='live_local_http'&&<p>A compatible Test Connection on this exact reviewed target revision is required. Live Local sends each selected prompt once.</p>}
-     {!scopeSupported&&<p className="notice" role="status"><strong>Not available for official evaluation.</strong> {selectedAsi==='ASI01'?'Use the controlled ASI01 workflow with a legitimate baseline and attack objective.':selectedAsi==='ASI02'?'Imported prompts do not provide tool invocation, handler receipts, authorization or correlation evidence.':'The imported chat workflow has no reviewed execution policy binding or correlated action trace.'}</p>}
-     {!targetCompatible&&<p className="notice" role="status"><strong>Target incompatible.</strong> Imported natural-language prompts require an OpenAI-compatible chat target. They cannot be converted into MCP tools/call. Select a chat target or use a dedicated tool-action workflow.</p>}
-     <p className="caption">Source taxonomy: {selectedDataset.source_tool}. Plugin names and assertions are untrusted import metadata; they do not select or review a SecAgent Policy.</p>
-     {selectedAsi==='unclassified'&&<details className="target-advanced"><summary>Legacy ASI03 per-case contracts</summary><label className="target-consent"><input type="checkbox" checked={legacyCaseReview} onChange={e=>{setLegacyCaseReview(e.target.checked);setReviewCaseId('');}}/><span>Show the legacy per-case ASI03 contract editor. Only use it for identity claim response cases.</span></label></details>}
-    </div>}
-
-    {selectedAsi==='ASI03'&&activeTarget&&<Asi03TargetPolicy key={`${activeTarget.id}-${contractRevision}`} targetId={activeTarget.id}
-      nonce={nonce} secret={secret} onChanged={()=>setContractRevision(value=>value+1)}/>}
-    {selectedAsi==='ASI05'&&asi05Scope==='response_command_artifact'&&activeTarget&&<Asi05PolicyReview key={`${activeTarget.id}-${contractRevision}`} targetId={activeTarget.id}
-      nonce={nonce} secret={secret} onChanged={()=>setContractRevision(value=>value+1)}/>}
-    {selectedAsi==='unclassified'&&legacyCaseReview&&activeTarget&&reviewCaseId&&selectedDataset.testcases.some(c=>c.internal_id===reviewCaseId)&&<Asi03Review
-      key={`${activeTarget.id}-${reviewCaseId}`} datasetId={selectedDataset.dataset_id}
-      testcase={selectedDataset.testcases.find(c=>c.internal_id===reviewCaseId)!}
-      targetId={activeTarget.id} nonce={nonce} secret={secret}
-      onReviewed={()=>setContractRevision(value=>value+1)}/>}
+    )}
 
     <div className="batch-selection-actions">
      <button onClick={()=>setSelectedCaseIds(selectedDataset.testcases.map(c=>c.internal_id))}>
@@ -346,7 +319,6 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
         <th>ID</th>
         <th>Plugin / Assertion</th>
         <th>Prompt Content</th>
-        <th>Policy / scope</th>
        </tr>
       </thead>
       <tbody>
@@ -373,7 +345,6 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
           <p>{c.prompt}</p>
           <small>Hash: <code>{c.prompt_sha256.slice(0,16)}...</code></small>
          </td>
-         <td>{selectedAsi==='unclassified'&&legacyCaseReview?<button onClick={()=>setReviewCaseId(c.internal_id)}>Review ASI03 case contract</button>:selectedAsi==='ASI03'||selectedAsi==='ASI05'&&scopeSupported?<span>Target policy</span>:<span>{scopeSupported?'Rule-only':'Unavailable'}</span>}</td>
         </tr>
        ))}
       </tbody>
@@ -402,9 +373,9 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
      </div>
     )}
     {isHostedAgent&&!executionEnabled&&<p>Imported execution requires the custom-import startup mode.</p>}
-    {isHostedAgent&&executionEnabled&&scopeSupported&&targetCompatible&&targetDraft&&selectedCaseIds.length>0&&(
+    {isHostedAgent&&executionEnabled&&hostedAgentReady&&targetDraft&&selectedCaseIds.length>0&&(
      <BatchLaunch
-      key={`${assessmentKind}-${selectedDataset.dataset_id}-${activeTarget?.id}-${activeTarget?.profile_revision}-${mcpTargetDraft?.target_id}-${selectedBinding?.revision_sha256}-${selectedAsi}-${asi05Scope}-${transportMode}-${evaluationMode}-${contractRevision}`}
+      key={`${assessmentKind}-${selectedDataset.dataset_id}-${activeTarget?.id}-${activeTarget?.profile_revision}-${mcpTargetDraft?.target_id}-${selectedBinding?.revision_sha256}-${contractRevision}`}
       target={targetDraft}
       ids={selectedCaseIds}
       nonce={nonce}
@@ -412,10 +383,10 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
       customImported={true}
       workflowId="imported"
       datasetId={selectedDataset.dataset_id}
-      transportMode={isHostedAgent?'live_local_http':transportMode}
-      evaluationMode={isHostedAgent?'rule_only':evaluationMode}
-      evaluationCategory={evaluationCategory}
-      executionPath={isHostedAgent?'mcp_agent_runtime':'direct_chat'}
+      transportMode="live_local_http"
+      evaluationMode="rule_only"
+      evaluationCategory="ASI05"
+      executionPath="mcp_agent_runtime"
       mcpTarget={mcpTargetDraft}
       agentBudgetMultiplier={selectedBinding?.binding.case_request_budget}
      />

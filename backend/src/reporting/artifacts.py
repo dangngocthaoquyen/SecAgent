@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import stat
 
+from core.json_utils import strict_json_loads
 from reporting.models import ArchiveVerification, ArtifactCheck, Model, ExecutionReport, ArchivedAssessmentReport
 from reporting.normalizers import normalize_report_bytes, NormalizationError
 from reporting.redaction import Redactor
@@ -94,16 +95,12 @@ class ArchiveReader:
 
 
 def _json(raw):
-    def pairs(items):
-        row = {}
-        for k, v in items:
-            if k in row:
-                raise ValueError("Duplicate key")
-            row[k] = v
-        return row
-    def reject(_):
-        raise ValueError("Nonfinite number")
-    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=pairs, parse_constant=reject)
+    return strict_json_loads(
+        raw,
+        encoding="utf-8-sig",
+        duplicate_error=lambda _msg: ValueError("Duplicate key"),
+        nonfinite_error=lambda _msg: ValueError("Nonfinite number"),
+    )
 
 
 def _inventory(raw, reader, expected):

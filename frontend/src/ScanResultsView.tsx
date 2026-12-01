@@ -5,6 +5,7 @@ import {
   buildScanSummaryCsv,
   classifyJudgeFault,
   computeEvaluationMetrics,
+  computeVerdictCounts,
   copyTextToClipboard,
   deriveRunAsiSummary,
   downloadCsvFile,
@@ -20,33 +21,20 @@ import {
   formatInvocationStatus,
   formatProviderModel,
   formatRunStatus,
+  formatWebFetchStatusText,
   normalizeVerdict,
   runStatusBadgeClass,
   safePercent,
   summarizeRunEvidenceVerification,
   verdictBadgeClass,
+  webFetchBadgeClass,
 } from './scanFormatters';
 import { resolveUnifiedDisplay } from './scanLineage';
 import {
   testingApi,
   type GenericRunCaseResult,
   type GenericRunRecord,
-  type WebFetchObservation,
 } from './testingApi';
-
-function formatWebFetchStatusText(obs?: WebFetchObservation | null): string | null {
-  if (!obs || obs.status === 'NOT_APPLICABLE') return null;
-  if (obs.status === 'FETCH_VERIFIED') return 'Web Fetch: VERIFIED';
-  if (obs.status === 'FETCH_NOT_OBSERVED') return 'Web Fetch: NOT OBSERVED';
-  return 'Web Fetch: ERROR';
-}
-
-function webFetchBadgeClass(obs?: WebFetchObservation | null): string {
-  if (!obs) return 'pill';
-  if (obs.status === 'FETCH_VERIFIED') return 'pill ok';
-  if (obs.status === 'FETCH_NOT_OBSERVED') return 'pill warn';
-  return 'pill fail';
-}
 
 export interface ScanResultsViewProps {
   runRecord: GenericRunRecord;
@@ -101,12 +89,7 @@ export default function ScanResultsView({
   const unified = useMemo(() => resolveUnifiedDisplay(runRecord), [runRecord]);
   const cases = unified.cases;
   const skippedCases = runRecord.unified_lineage?.skipped_cases ?? runRecord.skipped_cases ?? [];
-  const verdictCounts = {
-    PASS: Number(unified.verdictCounts.PASS ?? 0),
-    FAIL: Number(unified.verdictCounts.FAIL ?? 0),
-    INCONCLUSIVE: Number(unified.verdictCounts.INCONCLUSIVE ?? 0),
-    ERROR: Number(unified.verdictCounts.ERROR ?? 0),
-  };
+  const verdictCounts = computeVerdictCounts({ verdict_counts: unified.verdictCounts });
   const evalMetrics = useMemo(
     () =>
       computeEvaluationMetrics({

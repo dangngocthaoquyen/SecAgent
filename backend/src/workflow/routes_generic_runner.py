@@ -62,7 +62,7 @@ from testing.generic_runner import (
     resolve_trusted_context_for_target_category,
     run_generic_cases,
 )
-from testing.offline_stored_import import CanonicalStoredRecordsAdapter, PromptfooReportAdapter, ImportContext
+from testing.offline_stored_import import CanonicalStoredRecordsAdapter, ImportContext
 from testing.runner import Runner
 from testing.web_fixture import (
     extract_prompt_web_fixture_urls,
@@ -1123,7 +1123,7 @@ class GenericRunService:
                 category=payload.get("asi_category"),
                 target_id=payload.get("target_id"),
             )
-            adapter = PromptfooReportAdapter() if PromptfooReportAdapter().supports(raw_obj) else CanonicalStoredRecordsAdapter()
+            adapter = CanonicalStoredRecordsAdapter()
             if not adapter.supports(raw_obj):
                 raise ValueError("generic_invalid_stored_payload")
             extracted = adapter.extract(raw_obj, ctx)

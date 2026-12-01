@@ -3,7 +3,6 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import App from './App';
 import ApplicationContext from './ApplicationContext';
 import GenerateAndRunPrepPanel from './GenerateAndRunPrepPanel';
-import GeneratorModeWorkspace from './GeneratorModeWorkspace';
 import ScanPreviewPanel from './ScanPreviewPanel';
 import SecurityScanWizard from './SecurityScanWizard';
 import {
@@ -144,6 +143,28 @@ function mockProviderStatus() {
   });
 }
 
+function mockWizardBootstrap(targets: TargetPreset[]) {
+  vi.spyOn(testingApi, 'health').mockResolvedValue({
+    nonce: NONCE,
+    localSingleUser: true,
+    piJudgeReady: true,
+    judgeSetupReason: 'ready',
+    managementEnabled: true,
+    controlledRunsEnabled: true,
+    offlineBatchEnabled: false,
+    mcpEnabled: true,
+    evidenceEnabled: true,
+  } as never);
+  vi.spyOn(testingApi, 'targets').mockResolvedValue({
+    targets,
+    protocols: [{ id: 'openai-chat', state: 'offline_configuration_supported' }],
+    credential_aliases: [],
+    credential_alias_availability: {},
+  });
+  vi.spyOn(testingApi, 'listDatasets').mockResolvedValue([]);
+  vi.spyOn(testingApi, 'listGenericRuns').mockResolvedValue([]);
+}
+
 describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -154,6 +175,7 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
   it('triggers debounced auto-readiness on scenario/fixture changes, caches results, and ignores stale responses', async () => {
     const targetA = makeTarget({ id: 'target-a', name: 'Target Alpha' });
     const targetB = makeTarget({ id: 'target-b', name: 'Target Beta', profile_revision: 'c'.repeat(64) });
+    mockWizardBootstrap([targetA, targetB]);
 
     let resolveSlowA!: (val: TargetReadinessReport) => void;
     const readinessCalls: Array<{ target_id: string; scenario_id?: string | null }> = [];
@@ -223,19 +245,13 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
       );
     });
 
-    render(
-      <GeneratorModeWorkspace
-        targets={[targetA, targetB]}
-        nonce={NONCE}
-        initialTargetId="target-a"
-      />,
-    );
+    render(<SecurityScanWizard initialSource="ai_generate" />);
 
     // Debounced auto-readiness fires for initial target-a
     await waitFor(() => expect(readinessCalls.length).toBeGreaterThanOrEqual(1), { timeout: 1500 });
 
     // Switch quickly to target-b while target-a's first readiness call is still in flight
-    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 'target-b' } });
+    fireEvent.change(screen.getByLabelText(/Select Saved Target/i), { target: { value: 'target-b' } });
     await waitFor(() =>
       expect(readinessCalls.some((c) => c.target_id === 'target-b')).toBe(true),
     { timeout: 1500 });
@@ -558,7 +574,12 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
 
   it('prevents delayed response B from overwriting cached readiness A in A -> B -> cached A', async () => {
     const target = makeTarget();
+    mockWizardBootstrap([target]);
     mockProviderStatus();
+    vi.spyOn(generatorApi, 'listGenerateAndRunWorkflows').mockResolvedValue({
+      workflow_schema_version: '1.0.0',
+      workflows: [],
+    });
 
     let resolveB: ((value: TargetReadinessReport) => void) | null = null;
     const requestedScenarios: string[] = [];
@@ -587,7 +608,7 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
       };
     });
 
-    render(<GeneratorModeWorkspace targets={[target]} nonce={NONCE} secret="" initialTargetId={target.id} />);
+    render(<SecurityScanWizard initialSource="ai_generate" />);
 
     // 1. Config A settles READY and gets cached
     await waitFor(() => expect(screen.getByTestId('readiness-badge-ASI01')).toHaveTextContent('ready'), {
@@ -631,7 +652,12 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
 
   it('cancels stale readiness timers during the 250ms debounce interval', async () => {
     const target = makeTarget();
+    mockWizardBootstrap([target]);
     mockProviderStatus();
+    vi.spyOn(generatorApi, 'listGenerateAndRunWorkflows').mockResolvedValue({
+      workflow_schema_version: '1.0.0',
+      workflows: [],
+    });
 
     const requestedScenarios: string[] = [];
     vi.spyOn(generatorApi, 'checkReadiness').mockImplementation(async (payload) => {
@@ -641,12 +667,14 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
 
     vi.useFakeTimers();
     try {
-      render(<GeneratorModeWorkspace targets={[target]} nonce={NONCE} secret="" initialTargetId={target.id} />);
+      render(<SecurityScanWizard initialSource="ai_generate" />);
 
-      // Flush initial passive debounce for A ('')
+      // Flush initial async mount + passive debounce for A ('')
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(300);
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(350);
       });
       expect(requestedScenarios).toEqual(['']);
 
@@ -682,15 +710,18 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
 
   it('invalidates cached readiness on Application Context, policy, capability, and fixture changes without profile_revision change', async () => {
     const target = makeTarget({ capability_states: { chat: 'supported', web_fetch: 'supported' } });
+    mockWizardBootstrap([target]);
     mockProviderStatus();
+    vi.spyOn(generatorApi, 'listGenerateAndRunWorkflows').mockResolvedValue({
+      workflow_schema_version: '1.0.0',
+      workflows: [],
+    });
 
     const readinessCalls = vi.spyOn(generatorApi, 'checkReadiness').mockImplementation(async (payload) =>
       makeReadiness(payload.target_id),
     );
 
-    const { rerender } = render(
-      <GeneratorModeWorkspace targets={[target]} nonce={NONCE} secret="" initialTargetId={target.id} />,
-    );
+    render(<SecurityScanWizard initialSource="ai_generate" />);
 
     await waitFor(() => expect(readinessCalls).toHaveBeenCalledTimes(1), { timeout: 1500 });
 
@@ -718,14 +749,16 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
       capability_states: { chat: 'supported', web_fetch: 'unsupported' },
       lab_fixtures: [{ ...target.lab_fixtures![0], approved: false }],
     });
-    rerender(
-      <GeneratorModeWorkspace
-        targets={[mutatedSameRevisionTarget]}
-        nonce={NONCE}
-        secret=""
-        initialTargetId={target.id}
-      />,
-    );
+    vi.spyOn(testingApi, 'targets').mockResolvedValue({
+      targets: [mutatedSameRevisionTarget],
+      protocols: [{ id: 'openai-chat', state: 'offline_configuration_supported' }],
+      credential_aliases: [],
+      credential_alias_availability: {},
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event('hashchange'));
+      recordTargetBindingRevision(target.id, { bumpEpoch: true });
+    });
     await waitFor(() => expect(readinessCalls).toHaveBeenCalledTimes(4), { timeout: 1500 });
 
     // 4. Bounded cache TTL conservatively expires entries after READINESS_CACHE_TTL_MS

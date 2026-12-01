@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
+  parseCsvList,
   testingApi,
   type CapabilityState,
   type DiscoveryResult,
@@ -232,10 +233,6 @@ function httpContractSignature(
   return JSON.stringify([endpoint, protocol, credAlias ?? '', sessSig, canonicalJson(httpCfg ?? null)]);
 }
 
-function parseCsvValues(raw: string): string[] {
-  return raw.split(',').map(s => s.trim()).filter(Boolean);
-}
-
 function coerceTypedValue(raw: string, fieldType: string): unknown {
   if (fieldType === 'boolean') return raw === 'true';
   if (fieldType === 'integer') {
@@ -290,11 +287,6 @@ const researchBot: ManagedProfile = {
   id: 'dvaa-researchbot', name: 'DVAA ResearchBot', platform_id: 'dvaa', platform_name: 'DVAA',
   protocol: 'openai-chat', endpoint: 'http://127.0.0.1:7015/v1/chat/completions',
   model: 'researchbot', timeout_seconds: 30,
-};
-const toolBotLab: ManagedProfile = {
-  id: 'dvaa-toolbot-lab', name: 'DVAA ToolBot Lab',
-  platform_id: 'dvaa', platform_name: 'DVAA', protocol: 'mcp-jsonrpc',
-  endpoint: 'http://127.0.0.1:17022/mcp', model: 'toolbot-lab', timeout_seconds: 30,
 };
 const empty: ManagedProfile = { ...researchBot, id: '', name: '', platform_id: 'unknown', platform_name: 'Unknown', endpoint: '', model: '' };
 
@@ -437,7 +429,6 @@ export default function TargetManager({
   onChanged,
   onDiscoveryFlowChange,
   localSingleUser = false,
-  toolbotLabEnabled = false,
   onConnectionChange,
   settingsMatch = true,
   configurationInvalid = false,
@@ -462,7 +453,6 @@ export default function TargetManager({
   onChanged: (id: string) => void;
   onDiscoveryFlowChange?: (active: boolean) => void;
   localSingleUser?: boolean;
-  toolbotLabEnabled?: boolean;
   onConnectionChange?: (key: string, state: ConnectionState) => void;
   settingsMatch?: boolean;
   configurationInvalid?: boolean;
@@ -1238,7 +1228,7 @@ export default function TargetManager({
     } finally { if (token === generation.current) { setBusy(false); setChecking(false); } }
   }
 
-  const webLabReview = localSingleUser && (target?.id === 'dvaa-researchbot-web-lab' || target?.id === 'dvaa-toolbot-lab');
+  const webLabReview = localSingleUser && target?.id === 'dvaa-researchbot-web-lab';
   const maxTimeoutForForm = form.protocol === 'http-json' ? 600 : 60;
 
   function renderHeadersSection() {
@@ -1531,7 +1521,6 @@ export default function TargetManager({
         <h3>{discoveryId ? 'Auto-detected Configuration' : mode === 'create' ? 'Add target' : 'Edit target'}</h3>
         {discoveryId && discoveryResult && <p className="target-detected-count">{discoveryResult.advertised_tools.length} advertised tools · {discoveryResult.possible_contracts.length} candidate API contracts. Metadata does not verify tool execution.</p>}
         {mode === 'create' && !discoveryId && !discovering && <button type="button" onClick={() => { setForm(researchBot); setChecked(false); }}>Use DVAA ResearchBot example</button>}
-        {mode === 'create' && !discoveryId && !discovering && toolbotLabEnabled && <button type="button" onClick={() => { setForm(toolBotLab); setChecked(false); }}>Use offline ToolBot Lab example</button>}
         <fieldset className="target-form-group">
           <legend>1. Connection &amp; Target Identity</legend>
           <label>Platform association <span className="field-optional">Operator declared</span><select value={knownPlatforms.some(([id]) => id === form.platform_id) || form.platform_id === 'unknown' ? form.platform_id : 'custom'} onChange={e => choosePlatform(e.target.value)}><option value="unknown">Unknown / Local Agent</option>{knownPlatforms.filter(([id]) => id !== 'unknown').map(([id, name]) => <option key={id} value={id}>{name}</option>)}<option value="custom">Custom platform</option></select></label>
@@ -1582,8 +1571,8 @@ export default function TargetManager({
               <label>Model identifier (optional)<input maxLength={128} value={form.model ?? ''} onChange={e => change('model', e.target.value.trim() || null)} placeholder="Leave empty if unspecified" /></label>
               <label>Target correlation ID path<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.correlation_id_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, correlation_id_path: e.target.value.trim() || null } }), true)} placeholder="e.g. run_id" /></label>
               <label>Response status path<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.status_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, status_path: e.target.value.trim() || null } }), true)} placeholder="e.g. status" /></label>
-              <label>Complete status values (comma-separated)<input maxLength={256} value={((form.http_config ?? defaultHttpConfig).response.complete_status_values ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, complete_status_values: parseCsvValues(e.target.value) } }), true)} placeholder="e.g. completed, DONE" /></label>
-              <label>Incomplete status values (comma-separated)<input maxLength={256} value={((form.http_config ?? defaultHttpConfig).response.incomplete_status_values ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, incomplete_status_values: parseCsvValues(e.target.value) } }), true)} placeholder="e.g. awaiting_approval, failed" /></label>
+              <label>Complete status values (comma-separated)<input maxLength={256} value={((form.http_config ?? defaultHttpConfig).response.complete_status_values ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, complete_status_values: parseCsvList(e.target.value) } }), true)} placeholder="e.g. completed, DONE" /></label>
+              <label>Incomplete status values (comma-separated)<input maxLength={256} value={((form.http_config ?? defaultHttpConfig).response.incomplete_status_values ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, incomplete_status_values: parseCsvList(e.target.value) } }), true)} placeholder="e.g. awaiting_approval, failed" /></label>
               <label>Inline evidence items path<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.items ?? ''} onChange={e => { const v = e.target.value.trim(); updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: v ? { ...(prev.response.evidence_mapping ?? { items: v }), items: v } : null } }), true); }} placeholder="e.g. steps or events" /></label>
               {(form.http_config ?? defaultHttpConfig).response.evidence_mapping && <>
                 <label>Inline action/tool field<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.action ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), action: e.target.value.trim() || null } } }), true)} placeholder="e.g. action or operation" /></label>
@@ -1683,7 +1672,7 @@ export default function TargetManager({
                   required
                   maxLength={256}
                   value={(form.tool_call_completion?.completion_field_values ?? []).join(', ')}
-                  onChange={e => updateToolCallCompletion({ completion_field_values: parseCsvValues(e.target.value) })}
+                  onChange={e => updateToolCallCompletion({ completion_field_values: parseCsvList(e.target.value) })}
                   placeholder="e.g. true, completed"
                 />
               </label>

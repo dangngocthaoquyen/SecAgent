@@ -1795,3 +1795,30 @@ def test_14_r04_leading_punctuation_ids_and_safe_identifier_compatibility(tmp_pa
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_serve_web_fixture_malformed_path_returns_404_json_without_nameerror(tmp_path: Path):
+    """Malformed /web-fixture/... paths must return HTTP 404 JSON rather than NameError 500."""
+    catalog = ManagedTargetCatalog(
+        CatalogConfig(catalog_schema_version="1.0.0", policy_ref="mvp-p8", targets=[]),
+        tmp_path / "operator",
+        local_single_user=True,
+    )
+    app = create_app(
+        catalog,
+        local_single_user=True,
+        operator_secret="secagent-test-operator-secret-" + "x" * 24,
+        generic_runs_dir=tmp_path / "runs",
+    )
+    client = app.test_client()
+    r_http = client.get(
+        "/web-fixture/bad..run/case1/tok1",
+        headers={"Host": "127.0.0.1:8092"},
+    )
+    assert r_http.status_code == 404
+    assert r_http.is_json
+
+    with app.test_request_context("/web-fixture/bad..run/case1/tok1"):
+        r_view = app.view_functions["serve_web_fixture"]("bad..run", "case1", "tok1")
+    assert r_view.status_code == 404
+    assert json.loads(r_view.get_data(as_text=True)) == {"error": "invalid_fixture_path"}

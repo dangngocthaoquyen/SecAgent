@@ -28,7 +28,7 @@ from evaluators.evidence_v2_evaluator import build_evaluation_explanation
 from evaluators.verdict_outcome import (
     VERDICT_POLICY_VERSION,
     VERDICT_SCHEMA_VERSION,
-    classify_binary_case_outcome,
+    classify_case_outcome,
 )
 from evaluators.hybrid_evaluator import apply_heuristic_sufficiency
 from core.evidence_v2 import build_evidence_contract_v2
@@ -672,7 +672,7 @@ class Runner:
             elif "evaluation stage failed" in (result.reason or "").lower():
                 obs_meta_for_outcome["internal_error_kind"] = "evaluator_runtime_error"
 
-        binary_outcome = classify_binary_case_outcome(
+        binary_outcome = classify_case_outcome(
             internal_status=result.status.value,
             response_text=(observed.response_text if observed is not None else None),
             response_complete=obs_complete,

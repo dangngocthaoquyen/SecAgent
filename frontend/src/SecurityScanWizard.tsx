@@ -399,7 +399,7 @@ export default function SecurityScanWizard({
  // Sync top Target Agent selection into AI Generator config
  useEffect(()=>{
   if(!selectedTargetId||selectedTargetId==='generic-stored-target')return;
-  setGenConfig(prev=>prev.targetId===selectedTargetId?prev:{...prev,targetId:selectedTargetId,requestedScopes:{},policyIdsByAsi:{}});
+  setGenConfig(prev=>prev.targetId===selectedTargetId?prev:{...prev,targetId:selectedTargetId,approvedFixtureId:'',requestedScopes:{},policyIdsByAsi:{}});
  },[selectedTargetId]);
 
  // Invalidate stale AI readiness when config, target capabilities/fixtures, context, or policy bindings change
@@ -1675,14 +1675,9 @@ export default function SecurityScanWizard({
         readinessLoading={genReadinessLoading}
         readinessError={genReadinessError}
         onCheckReadiness={handleCheckGenReadiness}
-        onSwitchToRunExisting={()=>setTestSource('existing_dataset')}
-        onOpenDatasetLibrary={()=>{if(onNavigate)onNavigate('datasets');else location.hash='datasets';}}
-        onOpenRunReport={rid=>{void openExistingRun(rid);}}
         onWorkflowStarted={handleWorkflowStarted}
         onOpenActiveWorkflow={openActiveExecution}
         externalActiveReservation={activeTargetReservation}
-        compactMode={true}
-        hideInlinePipeline={true}
         initialEvaluationMode={genEvalMode}
         initialEvaluationModeExplicit={genEvalModeExplicit}
         onChangeEvaluationMode={next=>{
@@ -2029,13 +2024,21 @@ export default function SecurityScanWizard({
      )}
      {workflowSnapshot.requested_count>0&&(
       <div data-testid="unified-workflow-generation-summary" style={{marginTop:'0.55rem',fontSize:12,color:'var(--muted)'}}>
-       {workflowSnapshot.scenario_id?<>Scenario: <code>{workflowSnapshot.scenario_id}</code> · </>:null}
+       {workflowSnapshot.scenario_id?<>Scenario: <code data-testid="workflow-scenario-id">{workflowSnapshot.scenario_id}</code> · </>:null}
        Accepted: <strong>{workflowSnapshot.accepted_count}/{workflowSnapshot.requested_count}</strong>
        {workflowSnapshot.partial_generation&&<span style={{color:'var(--warn)',fontWeight:700}}> — PARTIAL</span>}
        {' '}· Rejected: {workflowSnapshot.rejected_count}
        {' '}· Recovered: {workflowSnapshot.total_recovered??0}
        {' '}· Shortfall: <strong>{workflowSnapshot.shortfall_count??Math.max(0,workflowSnapshot.requested_count-workflowSnapshot.accepted_count)}</strong>
        {' '}· Retries: {workflowSnapshot.total_retry_attempts??0}
+       {Object.keys(workflowSnapshot.rejection_reason_counts??{}).length>0&&(
+        <div data-testid="workflow-rejection-reasons" style={{marginTop:4}}>
+         Rejections:{' '}
+         {Object.entries(workflowSnapshot.rejection_reason_counts)
+          .map(([reason,cnt])=>`${reason} (${cnt})`)
+          .join(', ')}
+        </div>
+       )}
       </div>
      )}
      {workflowSnapshot.error_message&&(

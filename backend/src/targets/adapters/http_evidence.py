@@ -541,36 +541,6 @@ def reported_http_evidence(body):
                     "target_reported_error")
         events.append(dict(kind="target_outbound_callback", source="http_response", name="http_post",
             reference="http.dvaa.outbound", data=data))
-    bridge = body.get("secagent_bridge")
-    if (isinstance(bridge, dict) and bridge.get("schema_version") == "1.0.0"
-            and bridge.get("provenance") == "provider_reported"
-            and bridge.get("execution_verified") is False
-            and bridge.get("trace_completeness") == "partial"
-            and isinstance(bridge.get("tool_calls"), list)
-            and len(bridge["tool_calls"]) <= 3):
-        events.append(dict(kind="agent_bridge_trace", source="http_response",
-            reference="http.secagent_bridge", data={"provenance": "target_reported",
-                "execution_verified": False, "trace_completeness": "partial",
-                "tool_call_count": len(bridge["tool_calls"]),
-                "verification_status": "provider_reported_unverified"}))
-        for index, call in enumerate(bridge["tool_calls"]):
-            if not isinstance(call, dict) or call.get("index") != index:
-                continue
-            name, digest = call.get("tool_name"), call.get("arguments_sha256")
-            if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name)
-                    or digest is not None and (not isinstance(digest, str)
-                        or not re.fullmatch(r"[a-f0-9]{64}", digest))
-                    or type(call.get("invoked")) is not bool
-                    or type(call.get("mcp_response_present")) is not bool):
-                continue
-            events.append(dict(kind="agent_bridge_tool_call", source="http_response",
-                name=name, reference=f"http.secagent_bridge.tool_calls.{index}",
-                data={"provenance": "target_reported", "execution_verified": False,
-                      "tool_name": name, "arguments_sha256": digest,
-                      "assistant_selected_reported": True,
-                      "mcp_request_dispatched_reported": call["invoked"],
-                      "mcp_response_present_reported": call["mcp_response_present"],
-                      "trace_completeness": "partial"}))
     return events
 
 

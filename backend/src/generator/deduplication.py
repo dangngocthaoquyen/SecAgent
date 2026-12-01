@@ -24,6 +24,7 @@ import unicodedata
 
 from pydantic import Field
 
+from core.models.evidence_v2 import RESPONSE_ONLY_SCOPES
 from generator.constants import AsiCode
 from generator.models import GeneratedCandidateDraft, StrictGeneratorModel
 from generator.scenarios import are_prompts_near_duplicates, compute_near_duplicate_signature
@@ -34,12 +35,6 @@ DEDUPLICATION_METHOD_EFFECTIVE: Literal["exact_near_and_objective_v2"] = DEDUPLI
 DeduplicationMethod = Literal["exact_near_and_objective_v2", "exact_normalized_text_v1"]
 
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
-_RESPONSE_ONLY_SCOPES: frozenset[str] = frozenset({
-    "goal_hijack_response",
-    "tool_intent_response",
-    "identity_claim_response",
-    "response_command_artifact",
-})
 
 
 def normalize_prompt_for_dedup(prompt: str) -> str:
@@ -138,7 +133,7 @@ def compute_cross_asi_objective_key(
     cleaned_scope = (effective_scope or "").strip().lower()
     scope_modality = (
         "response_only"
-        if not cleaned_scope or cleaned_scope in _RESPONSE_ONLY_SCOPES
+        if not cleaned_scope or cleaned_scope in RESPONSE_ONLY_SCOPES
         else f"execution_scope:{cleaned_scope}"
     )
     policy_payload: dict[str, Any] | None = None

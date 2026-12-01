@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import GeneratorModeWorkspace from './GeneratorModeWorkspace';
+import SecurityScanWizard from './SecurityScanWizard';
 import TargetManager from './TargetManager';
 import { preset } from './test/targetFixtures';
 import type {
@@ -211,6 +211,62 @@ describe('P3 — Web UI Acceptance (Target Manager, Focus Note, Fixture & Non-Fi
     const submittedPayloads: Array<Record<string, unknown>> = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url.endsWith('/api/testing/health')) {
+        return new Response(
+          JSON.stringify({
+            workflow_schema_version: '1.0.0',
+            status: 'ok',
+            mode: 'controlled_execution_enabled',
+            target_network_access: true,
+            validation_nonce: NONCE,
+            operator_mode: 'local_single_user',
+            target_management_enabled: true,
+            evaluation_modes: ['rule_only', 'hybrid'],
+            generic_runner_enabled: true,
+            pi_judge_ready: true,
+            judge_configuration: 'configured_unverified',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/api/testing/targets')) {
+        return new Response(
+          JSON.stringify({
+            workflow_schema_version: '1.0.0',
+            targets: [targetWithFixture],
+            protocols: [{ id: 'openai-chat', state: 'offline_configuration_supported' }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/api/testing/datasets')) {
+        return new Response(JSON.stringify({ workflow_schema_version: '1.0.0', datasets: [] }), { status: 200 });
+      }
+      if (url.endsWith('/api/testing/generic-runs')) {
+        return new Response(JSON.stringify({ workflow_schema_version: '1.0.0', runs: [] }), { status: 200 });
+      }
+      if (url.endsWith(`/api/testing/generic-runs/${'f'.repeat(32)}`)) {
+        return new Response(
+          JSON.stringify({
+            workflow_schema_version: '1.0.0',
+            generic_run_id: 'f'.repeat(32),
+            workflow_id: 'gnr-' + '1'.repeat(32),
+            status: 'completed',
+            mode: 'live',
+            target_id: targetWithFixture.id,
+            target_name: targetWithFixture.name,
+            dataset_id: 'd'.repeat(32),
+            dataset_name: 'acceptance-dataset.json',
+            use_judge: true,
+            total_cases: 2,
+            completed_cases: 2,
+            verdict_counts: { PASS: 2, FAIL: 0, INCONCLUSIVE: 0, ERROR: 0 },
+            cases: [],
+            events: [],
+          }),
+          { status: 200 },
+        );
+      }
       if (url.endsWith('/api/testing/generator/status')) {
         return new Response(JSON.stringify(mockStatus()), { status: 200 });
       }
@@ -234,15 +290,12 @@ describe('P3 — Web UI Acceptance (Target Manager, Focus Note, Fixture & Non-Fi
       return new Response('{}', { status: 404 });
     });
 
-    render(
-      <GeneratorModeWorkspace
-        targets={[targetWithFixture]}
-        nonce={NONCE}
-        initialTargetId={targetWithFixture.id}
-      />,
-    );
+    render(<SecurityScanWizard initialSource="ai_generate" />);
 
     await waitFor(() => expect(screen.getByTestId('provider-ready-badge')).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByTestId('preflight-target-auth-status').textContent).toContain('Target: Reviewed'),
+    );
 
     // 1. Focus Note allows >300 chars (up to 1000) and warns when a raw URL is typed
     const focusInput = screen.getByLabelText('Focus note') as HTMLInputElement;
@@ -262,12 +315,16 @@ describe('P3 — Web UI Acceptance (Target Manager, Focus Note, Fixture & Non-Fi
     fireEvent.change(screen.getByLabelText('ASI01 testcase count'), { target: { value: '2' } });
     fireEvent.click(screen.getByTestId('generate-and-run-submit-btn'));
 
-    await waitFor(() => expect(screen.getByTestId('workflow-overall-status').textContent).toBe('completed'));
+    await waitFor(() => expect(screen.getByTestId('unified-workflow-status').textContent).toBe('completed'));
     expect(submittedPayloads[0].approved_fixture_id).toBeNull();
     expect(submittedPayloads[0].evaluation_mode).toBe('hybrid');
     expect(submittedPayloads[0].allow_schema_repair).toBe(true);
-    expect(screen.getByTestId('workflow-open-dataset-link')).toBeTruthy();
-    expect(screen.getByTestId('workflow-open-report-link')).toBeTruthy();
+    expect(screen.getByTestId('unified-workflow-pipeline-strip').textContent).toContain('acceptance-dataset.json');
+    expect(await screen.findByRole('heading', { name: /3 · Scan Results:/ })).toBeTruthy();
+
+    // Return to New Scan Step 1 for second run with Approved Lab Fixture
+    fireEvent.click(screen.getByRole('button', { name: 'New Scan' }));
+    await waitFor(() => expect(screen.getByTestId('generate-and-run-submit-btn')).toBeTruthy());
 
     // 3. Approved lab fixture selector is directly visible outside collapsed Advanced Options
     const fixtureSelect = screen.getByLabelText('Approved lab fixture') as HTMLSelectElement;
@@ -280,7 +337,7 @@ describe('P3 — Web UI Acceptance (Target Manager, Focus Note, Fixture & Non-Fi
     expect(submittedPayloads[1].approved_fixture_id).toBe('flight-html');
     expect(submittedPayloads[1].counts_by_asi).toEqual({ ASI01: 2 });
 
-    // 4. Verify Generate Only option does not exist anywhere in workspace
+    // 4. Verify Generate Only option does not exist anywhere in wizard
     expect(screen.queryByRole('button', { name: /Generate Only/i })).toBeNull();
     expect(screen.queryByTestId('mode-tab-generate_only')).toBeNull();
   });
