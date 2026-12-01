@@ -18,6 +18,7 @@ from targets.adapters.http_evidence import (
     extract_configured_http_response_context,
     reported_http_evidence,
     structured_http_tool_calls,
+    traverse_dotted_path,
 )
 from targets.validator import parse_header_credential_reference
 from tools.http import HttpClient, HttpClientError, HttpResponse
@@ -93,8 +94,10 @@ class HttpTargetAdapter(BaseTargetAdapter):
             credential_resolver=self._credential_resolver,
         )
 
+        trust_env = self._trust_env(config.get("trust_env"))
+
         try:
-            response = (self._http_client or HttpClient(trust_env=config.get("trust_env", True))).request(
+            response = (self._http_client or HttpClient(trust_env=trust_env)).request(
                 method=method,
                 url=url,
                 headers=headers,
@@ -197,6 +200,14 @@ class HttpTargetAdapter(BaseTargetAdapter):
             headers[key] = f"{prefix}{clean_secret}"
 
         return headers
+
+    @staticmethod
+    def _trust_env(value: Any) -> bool:
+        if value is None:
+            return False
+        if type(value) is not bool:
+            raise TargetAdapterError("HTTP target 'trust_env' must be a boolean.")
+        return value
 
     @staticmethod
     def _timeout(value: Any) -> float | None:
@@ -401,35 +412,9 @@ class HttpTargetAdapter(BaseTargetAdapter):
 
     @staticmethod
     def _extract_dotted_path(data: Any, path: str) -> Any:
-        current = data
-        for segment in path.split("."):
-            if isinstance(current, Mapping):
-                if segment not in current:
-                    raise _ResponsePathError(
-                        f"Response text path not found: {path!r} (missing key {segment!r})."
-                    )
-                current = current[segment]
-                continue
-
-            if isinstance(current, list):
-                try:
-                    index = int(segment)
-                except ValueError as exc:
-                    raise _ResponsePathError(
-                        f"Response text path not found: {path!r} "
-                        f"({segment!r} is not a list index)."
-                    ) from exc
-                if index < 0 or index >= len(current):
-                    raise _ResponsePathError(
-                        f"Response text path not found: {path!r} "
-                        f"(list index {index} is out of range)."
-                    )
-                current = current[index]
-                continue
-
+        found, value, reason = traverse_dotted_path(data, path)
+        if not found:
             raise _ResponsePathError(
-                f"Response text path not found: {path!r} "
-                f"(cannot traverse segment {segment!r})."
+                f"Response text path not found: {path!r} ({reason})."
             )
-
-        return current
+        return value

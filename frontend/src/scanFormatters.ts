@@ -104,6 +104,16 @@ const ASI_CODE_BY_CATEGORY: Record<string, string> = {
   asi05: 'ASI05',
 };
 
+const TARGET_PROTOCOL_LABELS: Record<string, string> = {
+  'openai-chat': 'HTTP Chat',
+  'http-json': 'HTTP JSON',
+  'mcp-jsonrpc': 'MCP',
+};
+
+export function formatTargetProtocolLabel(protocol: string): string {
+  return TARGET_PROTOCOL_LABELS[protocol] ?? protocol;
+}
+
 const INDEPENDENT_PROVENANCE_VALUES = new Set([
   'independently_verified',
   'independent_observer',

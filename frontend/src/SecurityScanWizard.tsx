@@ -36,6 +36,7 @@ import {
  type TargetReadinessReport,
 } from './generatorApi';
 import { resolveUnifiedDisplay } from './scanLineage';
+import { formatTargetProtocolLabel } from './scanFormatters';
 import {
  clearPendingScanSubmission,
  consumeScanHandoff,
@@ -1540,7 +1541,7 @@ export default function SecurityScanWizard({
         {targets.length===0&&<option value="">-- No saved targets --</option>}
         {targets.map(t=>(
          <option key={t.id} value={t.id}>
-          {t.name} ({t.protocol==='mcp-jsonrpc'?'MCP':'HTTP Chat'} · {t.endpoint})
+          {t.name} ({formatTargetProtocolLabel(t.protocol)} · {t.endpoint})
          </option>
         ))}
         {datasetHasStoredResponses&&!targets.some(t=>t.id==='generic-stored-target')&&(
@@ -1558,7 +1559,7 @@ export default function SecurityScanWizard({
         <div className="detail-pair">
          <span>Protocol &amp; Model</span>
          <strong>
-          <code className="mono">{selectedTarget.protocol}</code> · <code className="mono">{selectedTarget.default_model}</code>
+          {formatTargetProtocolLabel(selectedTarget.protocol)} (<code className="mono">{selectedTarget.protocol}</code>){selectedTarget.default_model?<> · <code className="mono">{selectedTarget.default_model}</code></>:null}
          </strong>
         </div>
         <div className="detail-pair">

@@ -18,7 +18,14 @@ import DiscoveryPanel from './DiscoveryPanel';
 import EvidenceSources from './EvidenceSources';
 import ApplicationContext from './ApplicationContext';
 import { isLoopbackTargetEndpoint } from './generatorApi';
+import { formatTargetProtocolLabel } from './scanFormatters';
 
+const DEFAULT_HTTP_TIMEOUT_SECONDS = 30;
+const MAX_TIMEOUT_BY_PROTOCOL: Record<ManagedProfile['protocol'], number> = {
+  'openai-chat': 120,
+  'http-json': 600,
+  'mcp-jsonrpc': 60,
+};
 const defaultHttpConfig: HttpContractConfig = {
   method: 'POST',
   body_template: { input: '{{input}}' },
@@ -614,9 +621,9 @@ export default function TargetManager({
         const { http_config: _drop, session_auth: _dropSess, ...rest } = updated;
         if (v === 'mcp-jsonrpc') {
           const { tool_call_completion: _dropTcc, lab_fixtures: _dropFx, ...mcpRest } = rest;
-          updated = { ...mcpRest, model: form.model ?? '', timeout_seconds: Math.min(60, updated.timeout_seconds || 30) };
+          updated = { ...mcpRest, model: form.model ?? '', timeout_seconds: Math.min(MAX_TIMEOUT_BY_PROTOCOL['mcp-jsonrpc'], updated.timeout_seconds || DEFAULT_HTTP_TIMEOUT_SECONDS) };
         } else {
-          updated = { ...rest, model: form.model ?? '', timeout_seconds: Math.min(60, updated.timeout_seconds || 30) };
+          updated = { ...rest, model: form.model ?? '', timeout_seconds: Math.min(MAX_TIMEOUT_BY_PROTOCOL['openai-chat'], updated.timeout_seconds || DEFAULT_HTTP_TIMEOUT_SECONDS) };
         }
         setHeaderRows([]); setAuthMode('none'); setSessionSecretInput(''); setSessionCredStatus(null); setSessionAuthError('');
       }
@@ -1229,7 +1236,7 @@ export default function TargetManager({
   }
 
   const webLabReview = localSingleUser && target?.id === 'dvaa-researchbot-web-lab';
-  const maxTimeoutForForm = form.protocol === 'http-json' ? 600 : 60;
+  const maxTimeoutForForm = MAX_TIMEOUT_BY_PROTOCOL[form.protocol];
 
   function renderHeadersSection() {
     return (
@@ -1486,7 +1493,7 @@ export default function TargetManager({
         <label className="target-search">Search targets<input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Name, platform or endpoint" /></label>
         {matchingProfiles.length === 0 ? <p className="target-empty">{existingProfiles.length ? 'No targets match this search.' : 'No active targets. Connect a target.'}</p> : platformGroups.map(([id, name]) => <div className="target-platform-group" key={id}><h3>{name}</h3><div className="target-list-rows">{matchingProfiles.filter(item => (item.platform_id ?? 'unknown') === id).map(item => {
           const active = item.id === target?.id; const itemConnection = active ? connection : item.connection_verification?.status === 'compatible' ? 'Connected' : 'Not checked'; return <div className={`target-list-row ${active ? 'is-selected' : ''}`} key={item.id}>
-            <button type="button" className="target-list-select" aria-current={active ? 'true' : undefined} onClick={() => onChanged(item.id)}><strong>{item.name}</strong><span>{item.endpoint}</span><small>{item.protocol === 'mcp-jsonrpc' ? 'MCP' : item.protocol === 'http-json' ? 'HTTP JSON' : 'HTTP chat'}</small></button>
+            <button type="button" className="target-list-select" aria-current={active ? 'true' : undefined} onClick={() => onChanged(item.id)}><strong>{item.name}</strong><span>{item.endpoint}</span><small>{formatTargetProtocolLabel(item.protocol)}</small></button>
             <div className="target-row-status"><span>{itemConnection}</span><span>{item.authorization_status === 'reviewed_for_offline_configuration' ? 'Reviewed' : 'Review required'}</span></div>
             <div className="target-row-actions"><button type="button" onClick={() => start('edit', item)} disabled={busy}>Edit</button><button type="button" className="danger-button" onClick={() => { setError(''); setDeleteCandidate(item); }} disabled={busy}>Delete</button></div>
           </div>;
@@ -1528,7 +1535,7 @@ export default function TargetManager({
             <label>Platform identifier<input value={form.platform_id} required maxLength={128} onChange={e => change('platform_id', e.target.value)} /></label>
             <label>Platform name<input value={form.platform_name} required maxLength={80} onChange={e => change('platform_name', e.target.value)} /></label>
             <label>Target identifier<input value={form.id} required maxLength={128} onChange={e => change('id', e.target.value)} /></label>
-            <label>Timeout (seconds)<input type="number" min="1" max={maxTimeoutForForm} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>
+            <label>Timeout (seconds, 1–{maxTimeoutForForm})<input type="number" min="1" max={maxTimeoutForForm} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>
           </details> : <>
             <label>Platform identifier<input autoFocus value={form.platform_id} required maxLength={128} onChange={e => change('platform_id', e.target.value)} /></label>
             <label>Platform name<input value={form.platform_name} required maxLength={80} onChange={e => change('platform_name', e.target.value)} /></label>
@@ -1692,7 +1699,7 @@ export default function TargetManager({
             {CAPABILITY_KEYS.map(([capKey, capLabel]) => <label key={capKey}>{capLabel}<select value={form.capability_states?.[capKey] ?? ''} onChange={e => updateCapability(capKey, e.target.value as CapabilityState | '')}><option value="">Default / Unverified</option><option value="supported">Supported</option><option value="unsupported">Unsupported</option><option value="unverified">Unverified</option></select></label>)}
           </details>
           {discoveryId && form.protocol === 'openai-chat' && !form.model && <p role="note">Model not advertised. Enter the model identifier supplied by the target operator before testing the connection.</p>}
-          {!discoveryId && form.protocol !== 'http-json' && <label>Timeout (seconds)<input type="number" min="1" max={maxTimeoutForForm} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>}
+          {!discoveryId && form.protocol !== 'http-json' && <label>Timeout (seconds, 1–{maxTimeoutForForm})<input type="number" min="1" max={maxTimeoutForForm} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>}
           <p className="target-adapter">Protocol adapter: <strong>{form.protocol === 'mcp-jsonrpc' ? 'MCP JSON-RPC (tools/list metadata only)' : form.protocol === 'http-json' ? 'Custom REST HTTP JSON' : 'OpenAI-compatible HTTP'}</strong>.</p>
         </fieldset>
         {platformNeedsConfirmation && <label className="target-consent"><input type="checkbox" checked={platformConfirmed} onChange={e => setPlatformConfirmed(e.target.checked)} /><span>I confirm this operator-declared platform association. Target ID and connection binding remain unchanged.</span></label>}

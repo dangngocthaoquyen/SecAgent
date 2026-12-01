@@ -215,16 +215,17 @@ def make_profile(preset, model, timeout, credential_env=None, *, session_auth=No
             credential_env=credential_env, discover=False)
         if credential_env is not None:
             profile.interface.config["headers"]["Authorization"] = f"Bearer {{{{credential:{credential_env}}}}}"
-        if preset.tool_call_completion is not None and preset.tool_call_completion.enabled:
+        tcc = getattr(preset, "tool_call_completion", None)
+        if tcc is not None and getattr(tcc, "enabled", False):
             resp_cfg = profile.interface.config.get("response")
             if isinstance(resp_cfg, dict):
-                resp_cfg["tool_call_completion"] = preset.tool_call_completion.model_dump(
+                resp_cfg["tool_call_completion"] = tcc.model_dump(
                     mode="json", exclude_none=True
                 )
-        if preset.capability_states:
-            profile = profile.model_copy(
-                update={"capability_states": default_capability_states_for_preset(preset)}
-            )
+        updates = {"name": getattr(preset, "name", preset.id)}
+        if getattr(preset, "capability_states", None):
+            updates["capability_states"] = default_capability_states_for_preset(preset)
+        profile = profile.model_copy(update=updates)
     profile.interface.config["timeout"] = timeout
     validate_target(profile)
     return profile

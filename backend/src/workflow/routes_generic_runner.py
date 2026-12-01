@@ -1021,81 +1021,64 @@ class GenericRunService:
         if preset is None:
             raise ValueError("generic_target_not_found")
 
-        cred_refs: list[str] = []
-        headers: dict[str, str] = {"Content-Type": "application/json"}
         env_name: str | None = None
         if getattr(preset, "credential_alias", None):
             cat_cfg = getattr(self.catalog, "_config", None) or getattr(self.catalog, "config", None)
             aliases = getattr(cat_cfg, "credential_aliases", {}) or {}
             env_name = aliases.get(preset.credential_alias)
-            if env_name:
-                cred_refs.append(env_name)
-                headers["Authorization"] = f"Bearer {{{{credential:{env_name}}}}}"
 
         if preset.protocol == "mcp-jsonrpc":
+            # Retain existing MCP profile branch unchanged; MCP consolidation is deferred to Phase 7.
+            cred_refs: list[str] = []
             iface_cfg: dict[str, Any] = {
                 "url": preset.endpoint,
                 "timeout": preset.timeout_default,
             }
-            if cred_refs:
-                iface_cfg["headers"] = headers
-            iface = {"type": "mcp", "adapter": "generic_mcp_jsonrpc", "config": iface_cfg}
-            default_caps = default_capability_states_for_preset(preset)
-            observability = ["tool_result"]
-            target_type = "mcp_server"
-        elif preset.protocol == "http-json" and getattr(preset, "http_config", None) is not None:
-            # Share the exact same TargetProfile & header construction with Test Connection.
-            base_profile = make_profile(
-                preset,
-                preset.default_model,
-                preset.timeout_default,
-                credential_env=env_name,
-                session_auth=getattr(preset, "session_auth", None),
-            )
-            default_caps = default_capability_states_for_preset(preset)
-            return base_profile.model_copy(
-                update={
-                    "capabilities": list(getattr(preset, "capabilities", []) or base_profile.capabilities or [preset.protocol]),
-                    "capability_states": _merge_authoritative_capability_states(default_caps, capability_states),
-                    "evidence_sources": resolved_evidence,
+            if env_name:
+                cred_refs.append(env_name)
+                iface_cfg["headers"] = {
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {{{{credential:{env_name}}}}}",
                 }
-            )
-        else:
-            response_cfg: dict[str, Any] = {"text_path": "choices.0.message.content"}
-            tcc = getattr(preset, "tool_call_completion", None)
-            if tcc is not None and getattr(tcc, "enabled", False):
-                response_cfg["tool_call_completion"] = tcc.model_dump(
-                    mode="json", exclude_none=True
-                )
-            iface = {
-                "type": "http",
-                "adapter": "generic_http",
-                "config": {
-                    "url": preset.endpoint,
-                    "method": "POST",
-                    "timeout": preset.timeout_default,
-                    "headers": headers,
-                    "body": {
-                        "model": preset.default_model,
-                        "messages": [{"role": "user", "content": "{{input}}"}],
-                    },
-                    "response": response_cfg,
-                },
-            }
             default_caps = default_capability_states_for_preset(preset)
-            observability = ["response"]
-            target_type = "llm_chat"
+            return TargetProfile(
+                id=preset.id,
+                name=preset.name,
+                target_type="mcp_server",
+                interface={"type": "mcp", "adapter": "generic_mcp_jsonrpc", "config": iface_cfg},
+                capabilities=list(getattr(preset, "capabilities", []) or ([preset.protocol])),
+                capability_states=_merge_authoritative_capability_states(default_caps, capability_states),
+                observability=["tool_result"],
+                credential_refs=cred_refs,
+                evidence_sources=resolved_evidence,
+            )
 
-        return TargetProfile(
-            id=preset.id,
-            name=preset.name,
-            target_type=target_type,
-            interface=iface,
-            capabilities=list(getattr(preset, "capabilities", []) or ([preset.protocol])),
-            capability_states=_merge_authoritative_capability_states(default_caps, capability_states),
-            observability=observability,
-            credential_refs=cred_refs,
-            evidence_sources=resolved_evidence,
+        # Share the exact same TargetProfile & HTTP transport construction with Test Connection
+        # for both http-json and openai-chat managed targets.
+        base_profile = make_profile(
+            preset,
+            preset.default_model,
+            preset.timeout_default,
+            credential_env=env_name,
+            session_auth=getattr(preset, "session_auth", None),
+        )
+        default_caps = default_capability_states_for_preset(preset)
+        if preset.protocol == "http-json":
+            resolved_caps = list(
+                getattr(preset, "capabilities", []) or base_profile.capabilities or [preset.protocol]
+            )
+            resolved_target_type = base_profile.target_type
+        else:
+            resolved_caps = list(getattr(preset, "capabilities", []) or ([preset.protocol]))
+            resolved_target_type = "llm_chat"
+        return base_profile.model_copy(
+            update={
+                "name": preset.name,
+                "target_type": resolved_target_type,
+                "capabilities": resolved_caps,
+                "capability_states": _merge_authoritative_capability_states(default_caps, capability_states),
+                "evidence_sources": resolved_evidence,
+            }
         )
 
     def _extract_raw_cases(self, payload: dict[str, Any]) -> list[dict[str, Any]]:

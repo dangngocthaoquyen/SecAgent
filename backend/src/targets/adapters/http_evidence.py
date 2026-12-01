@@ -20,6 +20,33 @@ _INLINE_DISCLOSURE_LIMITATION = (
 )
 
 
+def traverse_dotted_path(data: Any, path: str) -> tuple[bool, Any, str | None]:
+    """Traverse a dotted object/list-index path without mutating ``data``.
+
+    Returns ``(True, value, None)`` when every segment resolves (including when
+    the resolved value is ``None``), or ``(False, None, reason)`` describing the
+    exact mismatch.
+    """
+    current = data
+    for segment in path.split("."):
+        if isinstance(current, Mapping):
+            if segment not in current:
+                return False, None, f"missing key {segment!r}"
+            current = current[segment]
+            continue
+        if isinstance(current, list):
+            try:
+                index = int(segment)
+            except ValueError:
+                return False, None, f"{segment!r} is not a list index"
+            if index < 0 or index >= len(current):
+                return False, None, f"list index {index} is out of range"
+            current = current[index]
+            continue
+        return False, None, f"cannot traverse segment {segment!r}"
+    return True, current, None
+
+
 def _extract_optional_path(data: Any, path: str | None) -> Any:
     """Safely traverse a dotted object/index path; return None on any mismatch."""
     if not isinstance(path, str):
@@ -27,23 +54,8 @@ def _extract_optional_path(data: Any, path: str | None) -> Any:
     cleaned = path.strip()
     if not cleaned:
         return data
-    current = data
-    for segment in cleaned.split("."):
-        if isinstance(current, Mapping):
-            if segment not in current:
-                return None
-            current = current[segment]
-        elif isinstance(current, list):
-            try:
-                index = int(segment)
-            except ValueError:
-                return None
-            if index < 0 or index >= len(current):
-                return None
-            current = current[index]
-        else:
-            return None
-    return current
+    found, value, _ = traverse_dotted_path(data, cleaned)
+    return value if found else None
 
 
 def _safe_scalar_text(value: Any, *, max_len: int = 128) -> str | None:

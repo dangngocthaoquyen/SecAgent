@@ -263,6 +263,29 @@ class HttpContractConfig(ClosedModel):
         return self
 
 
+DEFAULT_HTTP_TIMEOUT_SECONDS = 30
+MANAGED_TIMEOUT_LIMITS_BY_PROTOCOL: dict[str, tuple[int, int]] = {
+    "openai-chat": (1, 120),
+    "http-json": (1, 600),
+    "mcp-jsonrpc": (1, 60),
+}
+PRESET_TIMEOUT_MAX_BY_PROTOCOL: dict[str, int] = {
+    "openai-chat": 120,
+    "http-json": 600,
+    "mcp-jsonrpc": 120,
+}
+
+
+def max_managed_timeout_for_protocol(protocol: str) -> int:
+    """Return the canonical managed timeout ceiling (seconds) for a protocol."""
+    return MANAGED_TIMEOUT_LIMITS_BY_PROTOCOL.get(protocol, (1, 60))[1]
+
+
+def max_preset_timeout_for_protocol(protocol: str) -> int:
+    """Return the canonical catalog Preset timeout ceiling (seconds) for a protocol."""
+    return PRESET_TIMEOUT_MAX_BY_PROTOCOL.get(protocol, 120)
+
+
 class Preset(ClosedModel):
     id: Identifier
     name: Annotated[str, StringConstraints(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9 ._-]+$")]
@@ -275,7 +298,7 @@ class Preset(ClosedModel):
     default_model: ModelName | None = None
     timeout_min: int = Field(default=1, ge=1, le=600)
     timeout_max: int = Field(default=60, ge=1, le=600)
-    timeout_default: int = Field(default=30, ge=1, le=600)
+    timeout_default: int = Field(default=DEFAULT_HTTP_TIMEOUT_SECONDS, ge=1, le=600)
     credential_alias: Identifier | None = None
     session_auth: SessionAuthReference | None = None
     http_config: HttpContractConfig | None = None
@@ -318,8 +341,9 @@ class Preset(ClosedModel):
                 raise ValueError("http_config is only valid for http-json protocol.")
             if not self.models or self.default_model is None or self.default_model not in self.models or len(set(self.models)) != len(self.models):
                 raise ValueError("Invalid model choices.")
-            if self.timeout_min > 120 or self.timeout_max > 120 or self.timeout_default > 120:
-                raise ValueError("Invalid timeout bounds.")
+        protocol_max = max_preset_timeout_for_protocol(self.protocol)
+        if self.timeout_min > protocol_max or self.timeout_max > protocol_max or self.timeout_default > protocol_max:
+            raise ValueError("Invalid timeout bounds.")
         if not self.timeout_min <= self.timeout_default <= self.timeout_max:
             raise ValueError("Invalid timeout bounds.")
         return self

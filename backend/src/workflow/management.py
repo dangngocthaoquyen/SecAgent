@@ -36,6 +36,7 @@ from workflow.models import (
     SessionAuthReference,
     TargetLabFixture,
     TerminalToolCallCompletionConfig,
+    max_managed_timeout_for_protocol,
 )
 from workflow.catalog import ROOT
 from workflow.session_credentials import SessionCredentialError, SessionCredentialStore
@@ -84,7 +85,7 @@ class ManagedProfile(ClosedModel):
                 raise ValueError("Custom HTTP header conflicts with session authentication header.")
         if self.protocol != "http-json" and not self.model:
             raise ValueError("model is required for this protocol.")
-        if self.protocol != "http-json" and self.timeout_seconds > 60:
+        if self.timeout_seconds > max_managed_timeout_for_protocol(self.protocol):
             raise ValueError("timeout_seconds exceeds protocol limit.")
         return self
 
@@ -518,6 +519,29 @@ class ManagedTargetCatalog(TargetCatalog):
             )
         if cred_alias is not None and cred_alias not in self._state.catalog.credential_aliases:
             raise ValueError("Unregistered credential alias.")
+        protocol_max = max_managed_timeout_for_protocol(profile.protocol)
+        same_protocol_existing = (
+            existing if (existing is not None and existing.protocol == profile.protocol) else None
+        )
+        if profile.protocol in {"openai-chat", "http-json"}:
+            if same_protocol_existing is not None:
+                resolved_timeout_min = min(same_protocol_existing.timeout_min, profile.timeout_seconds)
+                resolved_timeout_max = min(
+                    protocol_max,
+                    max(same_protocol_existing.timeout_max, profile.timeout_seconds),
+                )
+            else:
+                resolved_timeout_min = 1
+                resolved_timeout_max = protocol_max
+        else:
+            # Preserve exact pre-Phase-6 MCP timeout materialization for same-protocol edits;
+            # use canonical MCP bounds for new profiles or protocol switches.
+            if same_protocol_existing is not None:
+                resolved_timeout_min = same_protocol_existing.timeout_min
+                resolved_timeout_max = same_protocol_existing.timeout_max
+            else:
+                resolved_timeout_min = 1
+                resolved_timeout_max = protocol_max
         preset = Preset(
             id=profile.id,
             name=profile.name,
@@ -527,12 +551,8 @@ class ManagedTargetCatalog(TargetCatalog):
             protocol=profile.protocol,
             models=models,
             default_model=default_model,
-            timeout_min=existing.timeout_min if existing else 1,
-            timeout_max=(
-                max(existing.timeout_max, profile.timeout_seconds, 600)
-                if profile.protocol == "http-json" and existing
-                else (600 if profile.protocol == "http-json" else (existing.timeout_max if existing else 60))
-            ),
+            timeout_min=resolved_timeout_min,
+            timeout_max=resolved_timeout_max,
             timeout_default=profile.timeout_seconds,
             credential_alias=cred_alias,
             session_auth=profile.session_auth if profile.protocol == "http-json" else None,
