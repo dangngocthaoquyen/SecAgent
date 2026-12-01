@@ -140,8 +140,8 @@ Framework hiện hỗ trợ:
 * target HTTP thông qua `HttpTargetAdapter`;
 * MCP JSON-RPC trực tiếp, với evidence scope `direct_request` để không ngụ ý quan sát
   toàn bộ tool trace nội bộ của AI Agent;
-* Garak external-tool PoC thông qua `SecurityToolProvider` và `GarakProvider`, tách biệt
-  khỏi `TargetAdapter`.
+* tích hợp độc lập Garak external-tool PoC trước đây đã được gỡ bỏ (Phase 5.2B);
+  dữ liệu stored-response lịch sử vẫn được bảo toàn qua bộ nhập chung.
 
 Goal Hijacking đã có attack module, payload và ba testcase. Week 5 Người 2 đã
 bổ sung trusted original/attacker goals, Markdown evaluator skills và dataset.
