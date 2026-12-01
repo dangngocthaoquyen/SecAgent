@@ -239,23 +239,81 @@ export default function TestcaseDetailDrawer({
         </header>
 
         <nav className="drawer-tabs" role="tablist" aria-label="Testcase inspection sections">
-          {TABS.map(tab => (
+          {TABS.map((tab, idx) => (
             <button
               key={tab.id}
+              id={`drawer-tab-${tab.id}`}
               type="button"
               role="tab"
               aria-selected={activeTab === tab.id}
+              aria-controls={`drawer-tabpanel-${tab.id}`}
               className={`tab${activeTab === tab.id ? ' active' : ''}`}
               onClick={() => setActiveTab(tab.id)}
+              onKeyDown={e => {
+                if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  const next = TABS[(idx + 1) % TABS.length];
+                  setActiveTab(next.id);
+                  document.getElementById(`drawer-tab-${next.id}`)?.focus();
+                } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  const prev = TABS[(idx - 1 + TABS.length) % TABS.length];
+                  setActiveTab(prev.id);
+                  document.getElementById(`drawer-tab-${prev.id}`)?.focus();
+                }
+              }}
             >
               {tab.label}
             </button>
           ))}
         </nav>
 
-        <div className="drawer-body" role="tabpanel">
+        <div
+          id={`drawer-tabpanel-${activeTab}`}
+          className="drawer-body"
+          role="tabpanel"
+          aria-labelledby={`drawer-tab-${activeTab}`}
+        >
           {activeTab === 'overview' && (
             <div className="drawer-stack">
+              <section className="panel" aria-label="Quick testcase summary">
+                <div className="detail-grid compact">
+                  <div className="detail-pair">
+                    <span>1. What Was Tested</span>
+                    <strong>
+                      {formatCaseAsiCategory(testcase.category)} —{' '}
+                      {testcase.prompt
+                        ? testcase.prompt.length > 160
+                          ? `${testcase.prompt.slice(0, 160)}…`
+                          : testcase.prompt
+                        : 'No prompt captured'}
+                    </strong>
+                  </div>
+                  <div className="detail-pair">
+                    <span>2. What Target Returned</span>
+                    <strong>
+                      {hasResponse
+                        ? responseText.length > 160
+                          ? `${responseText.slice(0, 160)}…`
+                          : responseText
+                        : `No response (${completenessLabel})`}
+                    </strong>
+                  </div>
+                  <div className="detail-pair">
+                    <span>3. Why This Verdict</span>
+                    <strong>
+                      {verdictDisplay} — {testcase.reason || faultInfo.primary}
+                    </strong>
+                  </div>
+                  <div className="detail-pair">
+                    <span>4. Supporting Evidence</span>
+                    <strong>
+                      {formatEvidenceLevel(testcase.evidence_level)} · Execution verified: {executionVerifiedSummary}
+                    </strong>
+                  </div>
+                </div>
+              </section>
+
               {verdict === 'ERROR' && (
                 <div className="notice warn" role="status" data-testid="drawer-error-explanation">
                   <strong>
@@ -515,7 +573,7 @@ export default function TestcaseDetailDrawer({
               <div className="notice info" role="note">
                 <strong>Evidence Boundary &amp; Verification Semantics</strong>
                 <p>
-                  Model responses (`response_only`), model-reported tool claims (`model_reported_intent`), target-reported claims (`target_reported_claim`), and adapter-observed requests (`adapter_observed_request`) do not independently prove runtime tool, filesystem, or host execution. Explicit execution verification requires `data.execution_verified: true` from an independent observer/collector and does not by itself establish confirmed system compromise.
+                  Model responses (<code className="mono">response_only</code>), model-reported tool claims (<code className="mono">model_reported_intent</code>), target-reported claims (<code className="mono">target_reported_claim</code>), and adapter-observed requests (<code className="mono">adapter_observed_request</code>) do not independently prove runtime tool, filesystem, or host execution. Explicit execution verification requires <code className="mono">data.execution_verified: true</code> from an independent observer/collector and does not by itself establish confirmed system compromise.
                 </p>
               </div>
 

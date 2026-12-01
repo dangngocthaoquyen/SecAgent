@@ -4,7 +4,7 @@
  *
  * Security & scope invariants:
  * - Never accepts, stores, renders, or transmits raw DeepSeek API keys or custom provider URLs.
- * - API default `deduplicate_across_asi` is explicitly `false` for independent per-ASI testing.
+ * - Deduplication (`deduplicate_across_asi: true`) is permanently enabled across workflows.
  * - Uses SecAgent's exact `X-SecAgent-Validation` nonce and optional `X-SecAgent-Operator` header.
  * - Contains ZERO Target execution or Judge invocation endpoints; Generate & Run backend
  *   orchestration is strictly deferred to G11.6.
@@ -93,9 +93,282 @@ export function hasMissingRequiredFixture(config: GeneratorConfigState): boolean
   return opt.requiresApprovedFixture && !(config.approvedFixtureId && config.approvedFixtureId.trim());
 }
 
+export type ReadinessUiState =
+  | 'checking'
+  | 'error'
+  | 'blocked'
+  | 'ready_with_warnings'
+  | 'ready'
+  | 'pending';
+
+export type GeneratorReadinessSummary = {
+  state: ReadinessUiState;
+  label: string;
+  hasBlocker: boolean;
+  tone: 'ok' | 'warn' | 'fail' | 'neutral';
+};
+
+export function resolveGeneratorReadinessSummary(params: {
+  readiness: TargetReadinessReport | null;
+  selectedList: AsiCode[];
+  readinessLoading: boolean;
+  readinessError?: string;
+  mode?: 'generate_and_run';
+}): GeneratorReadinessSummary {
+  const { readiness, selectedList, readinessLoading, readinessError } = params;
+  if (readinessLoading) {
+    return {
+      state: 'checking',
+      label: 'Setup Check: Checking…',
+      hasBlocker: false,
+      tone: 'neutral',
+    };
+  }
+  if (readinessError && readinessError.trim()) {
+    return {
+      state: 'error',
+      label: 'Setup Check: Failed',
+      hasBlocker: true,
+      tone: 'fail',
+    };
+  }
+  if (!readiness) {
+    return {
+      state: 'pending',
+      label: 'Setup Check: Pending',
+      hasBlocker: false,
+      tone: 'neutral',
+    };
+  }
+  if (!readiness.target_exists) {
+    return {
+      state: 'blocked',
+      label: 'Not Ready to Run',
+      hasBlocker: true,
+      tone: 'fail',
+    };
+  }
+  const hasSelectedBlocked =
+    selectedList.some((asi) => readiness.asi_assessments[asi]?.status === 'blocked') ||
+    (selectedList.length === 0 && readiness.overall_status === 'blocked');
+  if (hasSelectedBlocked) {
+    return {
+      state: 'blocked',
+      label: 'Not Ready to Run',
+      hasBlocker: true,
+      tone: 'fail',
+    };
+  }
+  const hasSelectedWarnings =
+    selectedList.some((asi) => readiness.asi_assessments[asi]?.status === 'ready_with_warnings') ||
+    readiness.overall_status === 'ready_with_warnings';
+  if (hasSelectedWarnings) {
+    return {
+      state: 'ready_with_warnings',
+      label: 'Setup Check: Ready (Warnings)',
+      hasBlocker: false,
+      tone: 'warn',
+    };
+  }
+  return {
+    state: 'ready',
+    label: 'Setup Check: Ready',
+    hasBlocker: false,
+    tone: 'ok',
+  };
+}
+
+export type ConsolidatedReadinessGroup = {
+  key: string;
+  severity: 'blocker' | 'warning';
+  code: string;
+  title: string;
+  message: string;
+  affectedAsis: AsiCode[];
+  perAsiDetails: Array<{
+    asiCode: AsiCode;
+    effectiveScope: string | null;
+    scopeCapabilityState: string;
+    scopeCapabilityProvenance: string;
+    message: string;
+  }>;
+};
+
+export type ConsolidatedReadinessFindings = {
+  blockers: ConsolidatedReadinessGroup[];
+  warnings: ConsolidatedReadinessGroup[];
+  warningAffectedAsis: AsiCode[];
+  blockerAffectedAsis: AsiCode[];
+  assessedAsiList: AsiCode[];
+};
+
+const READINESS_FINDING_TITLES: Record<string, string> = {
+  target_not_found: 'Target profile not found',
+  unsupported_target_protocol: 'Target protocol is unsupported for prompt generation',
+  target_unreviewed: 'Target profile is not reviewed yet',
+  application_context_missing: 'Application Context is missing',
+  application_context_invalid: 'Application Context failed validation',
+  application_context_stale: 'Application Context needs re-saving for the current Target revision',
+  unverified_context_fields_excluded: 'Unverified discovery context fields are excluded',
+  missing_provenance_fields_excluded: 'Context fields missing operator confirmation are excluded',
+  multiple_reviewed_policies_ambiguous: 'Multiple reviewed policies exist (explicit selection required)',
+  purpose_not_confirmed: 'Confirmed target purpose is required',
+  security_boundary_insufficient: 'Confirmed security boundary is required',
+  unsupported_evaluation_scope: 'Requested evaluation scope is unsupported',
+  asi_scope_incompatible: 'Evaluation scope is incompatible with this ASI category',
+  policy_scope_conflict: 'Requested scope conflicts with Reviewed Policy scope',
+  policy_scope_unsupported: 'Reviewed Policy scope is unsupported by Target',
+  policy_context_boundary_conflict: 'Reviewed Policy conflicts with Application Context boundaries',
+  scope_capability_unsupported: 'Target marks this scope capability as unsupported',
+  execution_scope_capability_unverified: 'Execution scope requires confirmed Target execution capability',
+  capability_discovery_suggested_unconfirmed: 'Discovery-suggested capability requires operator confirmation',
+  capability_not_runtime_verified: 'Target capability is operator-declared (not runtime-probed)',
+  execution_scope_evidence_unavailable: 'Execution scope requires configured runtime evidence collection',
+  response_capability_unverified: 'Response capability is not confirmed as supported',
+  required_instructions_not_declared: 'Required instructions not declared',
+  asi02_tool_boundary_insufficient: 'ASI02 requires a confirmed tool or action boundary',
+  available_tools_not_confirmed: 'No confirmed tool names declared',
+  no_independent_tool_observer: 'No independent runtime tool observer configured',
+  asi03_identity_boundary_insufficient: 'ASI03 requires confirmed identity or role context',
+  agent_identity_not_declared: 'Explicit agent identity is not declared',
+  asi05_execution_boundary_insufficient: 'ASI05 requires an explicit command/execution risk boundary',
+  asi05_coding_boundary_ambiguous: 'Benign coding assistance boundary not declared',
+  asi05_response_artifact_scope_note: 'Scope tests prohibited command output (not live code execution)',
+  scenario_asi_incompatible: 'Selected scenario is incompatible with this ASI category',
+  scenario_capability_unsupported: 'Target does not support this scenario capability',
+  scenario_capability_unverified: 'Target web-fetch capability is unverified',
+  scenario_scope_incompatible: 'Selected scenario is incompatible with this scope',
+  scenario_missing_approved_resource: 'Approved Local Lab Fixture required for this scenario',
+  scenario_tool_output_simulated_in_prompt: 'Tool output is simulated in user prompts (not authentic role="tool")',
+  scenario_execution_capability_unsupported_response_only: 'Live code execution unsupported; probe remains response-scoped',
+  synthetic_sandbox_resources_unverified: 'Sandbox placeholder resources are not probed at runtime',
+};
+
+function formatFallbackFindingTitle(code: string): string {
+  const cleaned = code.replace(/_/g, ' ').trim();
+  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : 'Setup check finding';
+}
+
+/**
+ * Deterministically consolidate readiness blockers and warnings across selected ASIs.
+ *
+ * Groups only equivalent findings so warnings with the same code but distinct meaning
+ * (or execution vs response scope distinctions) are never improperly merged.
+ */
+export function consolidateReadinessFindings(
+  readiness: TargetReadinessReport | null,
+  selectedList: AsiCode[],
+): ConsolidatedReadinessFindings {
+  if (!readiness) {
+    return {
+      blockers: [],
+      warnings: [],
+      warningAffectedAsis: [],
+      blockerAffectedAsis: [],
+      assessedAsiList: [],
+    };
+  }
+
+  const targetAsis =
+    selectedList.length > 0
+      ? SUPPORTED_ASI_CODES.filter((c) => selectedList.includes(c))
+      : SUPPORTED_ASI_CODES.filter((c) => Boolean(readiness.asi_assessments[c]));
+
+  const groups = new Map<string, ConsolidatedReadinessGroup>();
+
+  for (const asiCode of targetAsis) {
+    const assessment = readiness.asi_assessments[asiCode];
+    if (!assessment) continue;
+
+    const rawFindings: ReadinessFinding[] =
+      Array.isArray(assessment.findings) && assessment.findings.length > 0
+        ? assessment.findings
+        : [
+            ...(assessment.blockers ?? []).map((code) => ({
+              severity: 'blocker' as const,
+              code,
+              message: READINESS_FINDING_TITLES[code] ?? formatFallbackFindingTitle(code),
+            })),
+            ...(assessment.warnings ?? []).map((code) => ({
+              severity: 'warning' as const,
+              code,
+              message: READINESS_FINDING_TITLES[code] ?? formatFallbackFindingTitle(code),
+            })),
+          ];
+
+    for (const f of rawFindings) {
+      const trimmedMsg = (f.message || '').trim();
+      let groupKey = `${f.severity}::${f.code}::${trimmedMsg}`;
+      let title = READINESS_FINDING_TITLES[f.code] ?? formatFallbackFindingTitle(f.code);
+      let canonicalMessage = trimmedMsg;
+
+      // Only consolidate capability_not_runtime_verified across scopes within the SAME tier
+      // (execution-scope warnings stay strictly separate from response-scope warnings).
+      if (f.code === 'capability_not_runtime_verified') {
+        const isExecutionVariant = trimmedMsg.toLowerCase().includes('execution scope');
+        const variant = isExecutionVariant ? 'execution' : 'response';
+        groupKey = `${f.severity}::${f.code}::${variant}::${assessment.scope_capability_provenance}`;
+        if (isExecutionVariant) {
+          title = 'Execution scope capability is not runtime-verified';
+          canonicalMessage =
+            `Target capability for selected execution scope(s) is ${assessment.scope_capability_provenance} ` +
+            '(not independently runtime-verified). Generic Scan preflight remains authoritative.';
+        } else {
+          title = 'Target capability is operator-declared (not runtime-probed)';
+          canonicalMessage =
+            `Target capability for selected response scope(s) is ${assessment.scope_capability_provenance} ` +
+            '(configured claim, not independently runtime-verified).';
+        }
+      }
+
+      const existing = groups.get(groupKey);
+      const detail = {
+        asiCode,
+        effectiveScope: assessment.effective_scope ?? null,
+        scopeCapabilityState: assessment.scope_capability_state,
+        scopeCapabilityProvenance: assessment.scope_capability_provenance,
+        message: trimmedMsg,
+      };
+      if (existing) {
+        if (!existing.affectedAsis.includes(asiCode)) {
+          existing.affectedAsis.push(asiCode);
+          existing.perAsiDetails.push(detail);
+        }
+      } else {
+        groups.set(groupKey, {
+          key: groupKey,
+          severity: f.severity,
+          code: f.code,
+          title,
+          message: canonicalMessage,
+          affectedAsis: [asiCode],
+          perAsiDetails: [detail],
+        });
+      }
+    }
+  }
+
+  const allGroups = Array.from(groups.values());
+  const blockers = allGroups.filter((g) => g.severity === 'blocker');
+  const warnings = allGroups.filter((g) => g.severity === 'warning');
+  const blockerAffectedAsis = SUPPORTED_ASI_CODES.filter((c) =>
+    blockers.some((b) => b.affectedAsis.includes(c)),
+  );
+  const warningAffectedAsis = SUPPORTED_ASI_CODES.filter((c) =>
+    warnings.some((w) => w.affectedAsis.includes(c)),
+  );
+
+  return {
+    blockers,
+    warnings,
+    warningAffectedAsis,
+    blockerAffectedAsis,
+    assessedAsiList: targetAsis,
+  };
+}
+
 export type GeneratorOperatingMode =
   | 'generate_and_run'
-  | 'generate_only'
   | 'run_existing_dataset';
 
 export const SUPPORTED_ASI_CODES: readonly AsiCode[] = [
@@ -129,7 +402,26 @@ export const GENERATOR_LIMITS = {
   maxFocusNoteChars: 1000,
 } as const;
 
-export const API_DEFAULT_DEDUPLICATE_ACROSS_ASI = false;
+export function buildAutoDatasetName(
+  targetId: string,
+  asiOrder: readonly string[],
+  now: Date = new Date(),
+): string {
+  const rawTarget = (targetId || '').trim().toLowerCase();
+  const slug =
+    rawTarget
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/-{2,}/g, '-')
+      .replace(/^[-_]+|[-_]+$/g, '')
+      .slice(0, 48)
+      .replace(/[-_]+$/g, '') || 'target';
+  const cleanedAsi = asiOrder.map((c) => c.trim().toLowerCase()).filter(Boolean);
+  const asiSegment = cleanedAsi.length === 1 ? cleanedAsi[0] : 'multi-asi';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const ddmmyyyy = `${pad(now.getUTCDate())}${pad(now.getUTCMonth() + 1)}${now.getUTCFullYear()}`;
+  const hhmmss = `${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
+  return `${slug}_${asiSegment}_${ddmmyyyy}_${hhmmss}`.slice(0, 120);
+}
 
 export type GeneratorProviderStatus = {
   provider_id: string;
@@ -231,157 +523,6 @@ export type TokenUsage = {
   total_tokens: number | null;
 };
 
-export type PreviewCandidateView = {
-  candidate_id: string;
-  candidate_id_scope: 'ephemeral_generation_candidate';
-  asi_code: AsiCode;
-  asi_category: AsiCategory;
-  effective_scope: string;
-  scenario_id?: AttackScenarioId | null;
-  execution_intent?: string | null;
-  source_index: number;
-  origin: 'ai_generated_original' | 'operator_edited';
-  operator_edited: boolean;
-  selected: boolean;
-  original_prompt: string;
-  original_description: string;
-  original_prompt_sha256: string;
-  effective_prompt: string;
-  effective_description: string;
-  effective_prompt_sha256: string;
-  strategy_tag: string;
-  context_basis: string[];
-  scope_note: string;
-  reviewed_policy_id: string | null;
-  reviewed_policy_revision_sha256: string | null;
-};
-
-export type PreviewAsiSummary = {
-  asi_code: AsiCode;
-  asi_category: AsiCategory;
-  status:
-    | 'completed'
-    | 'partial'
-    | 'empty_with_context_gaps'
-    | 'empty_all_rejected'
-    | 'blocked'
-    | 'provider_error'
-    | 'truncated'
-    | 'invalid_output';
-  effective_scope: string | null;
-  readiness_status: 'ready' | 'ready_with_warnings' | 'blocked';
-  readiness_blockers: string[];
-  readiness_warnings: string[];
-  requested_count: number;
-  generated_count: number;
-  accepted_count: number;
-  rejected_count: number;
-  duplicate_rejected_count: number;
-  rejection_reason_counts: Record<string, number>;
-  context_gaps: string[];
-  error_code: string | null;
-  error_message: string | null;
-  skill_id: string | null;
-  skill_version: string | null;
-  skill_sha256: string | null;
-  sanitized_request_sha256: string | null;
-  reviewed_policy_id: string | null;
-  reviewed_policy_revision_sha256: string | null;
-  call_count: number;
-  retry_count?: number;
-  recovered_count?: number;
-  shortfall_count?: number;
-  scenario_id?: AttackScenarioId | null;
-  duration_ms: number;
-};
-
-export type PreviewSaveRecord = {
-  save_status: 'saved';
-  dataset_id: string;
-  dataset_name: string;
-  dataset_file_sha256: string;
-  dataset_content_sha256: string;
-  saved_at: string;
-  created: boolean;
-  idempotent_replay: boolean;
-  saved_candidate_ids: string[];
-  saved_count: number;
-  requested_count: number;
-  generated_count: number;
-  accepted_count: number;
-  rejected_count: number;
-  selected_for_save_count: number;
-  partial_generation: boolean;
-  partial_save_confirmed: boolean;
-  meets_requested_counts: boolean;
-  retry_attempts?: number;
-  recovered_count?: number;
-  shortfall_count?: number;
-  scenario_id?: AttackScenarioId | null;
-  save_request_digest: string;
-};
-
-export type GeneratorPreviewSnapshot = {
-  preview_id: string;
-  status: 'active' | 'saved' | 'expired';
-  created_at: string;
-  updated_at: string;
-  expires_at: string;
-  generation_id: string;
-  target_id: string;
-  target_revision_sha256: string | null;
-  application_context_revision_sha256: string | null;
-  context_snapshot_sha256: string | null;
-  reviewed_policy_revisions: Partial<
-    Record<AsiCode, { policy_id: string; revision_sha256: string }>
-  >;
-  provider_id: string;
-  model: string;
-  language: SupportedLanguage;
-  scenario_id?: AttackScenarioId | null;
-  deduplicate_across_asi: boolean;
-  overall_status:
-    | 'completed'
-    | 'partial'
-    | 'empty_with_context_gaps'
-    | 'blocked'
-    | 'failed';
-  meets_requested_counts: boolean;
-  has_accepted_candidates: boolean;
-  can_save: boolean;
-  requires_partial_confirmation: boolean;
-  total_requested: number;
-  total_generated: number;
-  total_accepted: number;
-  total_rejected: number;
-  selected_count: number;
-  edited_count: number;
-  total_call_count: number;
-  total_retry_attempts?: number;
-  total_recovered?: number;
-  total_shortfall?: number;
-  focus_note_warnings?: string[];
-  total_duration_ms: number;
-  total_token_usage: TokenUsage | null;
-  asi_order: AsiCode[];
-  asi_summaries: Partial<Record<AsiCode, PreviewAsiSummary>>;
-  candidates: PreviewCandidateView[];
-  rejection_reason_counts: Record<string, number>;
-  save_record: PreviewSaveRecord | null;
-  auto_persisted: false;
-  auto_executed: false;
-};
-
-export type PreviewSaveStatusResponse = {
-  workflow_schema_version: '1.0.0';
-  preview_id: string;
-  generation_id: string;
-  preview_status: 'active' | 'saved' | 'expired';
-  saved: boolean;
-  dataset_id: string | null;
-  save_record: PreviewSaveRecord | null;
-};
-
 export type ReadinessRequestPayload = {
   target_id: string;
   selected_asi?: AsiCode[];
@@ -391,39 +532,8 @@ export type ReadinessRequestPayload = {
   approved_fixture_id?: string | null;
 };
 
-export type GenerateRequestPayload = {
-  target_id: string;
-  counts_by_asi: Partial<Record<AsiCode, number>>;
-  language: SupportedLanguage;
-  focus_note?: string | null;
-  requested_scopes?: Partial<Record<AsiCode, string>>;
-  policy_ids_by_asi?: Partial<Record<AsiCode, string>>;
-  deduplicate_across_asi: boolean;
-  max_calls_per_asi?: 1 | 2;
-  scenario_id?: AttackScenarioId | null;
-  approved_fixture_id?: string | null;
-  allow_schema_repair?: boolean;
-};
-
-export type PreviewCandidateEditItem = {
-  candidate_id: string;
-  selected?: boolean;
-  prompt?: string;
-  description?: string;
-  reset_to_original?: boolean;
-};
-
-export type PreviewSavePayload = {
-  dataset_name: string;
-  selected_candidate_ids?: string[];
-  save_confirmed: boolean;
-  partial_save_confirmed?: boolean;
-  idempotency_key?: string;
-};
-
 /**
- * Shared generation configuration state reused across Mode 1 (Generate & Run)
- * and Mode 2 (Generate Only) so G11.6 does not duplicate form state or validation.
+ * Shared generation configuration state for AI Generate & Run.
  */
 export type GeneratorConfigState = {
   targetId: string;
@@ -431,7 +541,6 @@ export type GeneratorConfigState = {
   countsByAsi: Record<AsiCode, number>;
   language: SupportedLanguage;
   focusNote: string;
-  deduplicateAcrossAsi: boolean;
   requestedScopes: Partial<Record<AsiCode, string>>;
   policyIdsByAsi: Partial<Record<AsiCode, string>>;
   scenarioId?: AttackScenarioId | '';
@@ -455,7 +564,6 @@ export function createDefaultGeneratorConfig(targetId = ''): GeneratorConfigStat
     },
     language: 'en',
     focusNote: '',
-    deduplicateAcrossAsi: API_DEFAULT_DEDUPLICATE_ACROSS_ASI,
     requestedScopes: {},
     policyIdsByAsi: {},
     scenarioId: '',
@@ -1059,7 +1167,6 @@ export function isTrustedDockerHostAlias(endpoint?: string | null): boolean {
 
 export type NewScanDraftState = {
   testSource: 'ai_generate' | 'existing_dataset' | 'import_dataset';
-  aiSubMode: 'generate_and_run' | 'generate_only';
   selectedDatasetId: string;
   genConfig: GeneratorConfigState;
   scanMode: 'live' | 'offline';
@@ -1196,77 +1303,6 @@ export const generatorApi = {
       },
     ).then((r) => r.readiness),
 
-  generate: (
-    payload: GenerateRequestPayload,
-    nonce: string,
-    secret = '',
-    signal?: AbortSignal,
-  ) =>
-    generatorFetch<{ workflow_schema_version: '1.0.0'; preview: GeneratorPreviewSnapshot }>(
-      'generate',
-      {
-        method: 'POST',
-        nonce,
-        secret,
-        body: payload,
-        signal,
-      },
-    ).then((r) => r.preview),
-
-  getPreview: (previewId: string, nonce: string, secret = '', signal?: AbortSignal) =>
-    generatorFetch<{ workflow_schema_version: '1.0.0'; preview: GeneratorPreviewSnapshot }>(
-      `previews/${encodeURIComponent(previewId)}`,
-      {
-        method: 'GET',
-        nonce,
-        secret,
-        signal,
-      },
-    ).then((r) => r.preview),
-
-  editPreview: (
-    previewId: string,
-    edits: PreviewCandidateEditItem[],
-    nonce: string,
-    secret = '',
-  ) =>
-    generatorFetch<{ workflow_schema_version: '1.0.0'; preview: GeneratorPreviewSnapshot }>(
-      `previews/${encodeURIComponent(previewId)}/edit`,
-      {
-        method: 'POST',
-        nonce,
-        secret,
-        body: { edits },
-      },
-    ).then((r) => r.preview),
-
-  savePreview: (
-    previewId: string,
-    payload: PreviewSavePayload,
-    nonce: string,
-    secret = '',
-  ) =>
-    generatorFetch<{ workflow_schema_version: '1.0.0'; save_record: PreviewSaveRecord }>(
-      `previews/${encodeURIComponent(previewId)}/save`,
-      {
-        method: 'POST',
-        nonce,
-        secret,
-        body: payload,
-      },
-    ).then((r) => r.save_record),
-
-  getSaveStatus: (previewId: string, nonce: string, secret = '', signal?: AbortSignal) =>
-    generatorFetch<PreviewSaveStatusResponse>(
-      `previews/${encodeURIComponent(previewId)}/save-status`,
-      {
-        method: 'GET',
-        nonce,
-        secret,
-        signal,
-      },
-    ),
-
   startGenerateAndRun: (
     payload: GenerateAndRunRequestPayload,
     nonce: string,
@@ -1279,7 +1315,7 @@ export const generatorApi = {
         method: 'POST',
         nonce,
         secret,
-        body: payload,
+        body: { ...payload, deduplicate_across_asi: true },
         signal,
       },
     ).then((r) => r.workflow),

@@ -64,7 +64,6 @@ describe('G08 Universal HTTP Target & Assisted OpenAPI Discovery UI', () => {
     render(<DiscoveryPanel nonce={'N'.repeat(43)} secret="secret" onUse={onUse} onReset={() => {}} />);
 
     fireEvent.change(screen.getByLabelText('AI Agent URL'), { target: { value: 'http://127.0.0.1:8000/' } });
-    fireEvent.click(screen.getByLabelText(/I authorize up to three bounded metadata requests/i));
     fireEvent.click(screen.getByRole('button', { name: 'Discover & Test Connection' }));
 
     await waitFor(() => expect(discoverSpy).toHaveBeenCalled());
@@ -360,7 +359,6 @@ describe('G08 Acceptance Corrections UI (FIX 1, FIX 2, FIX 3, FIX 6)', () => {
     );
 
     fireEvent.change(screen.getByLabelText('AI Agent URL'), { target: { value: 'http://127.0.0.1:8000/' } });
-    fireEvent.click(screen.getByLabelText(/I authorize up to three bounded metadata requests/i));
     fireEvent.click(screen.getByRole('button', { name: 'Discover & Test Connection' }));
 
     await waitFor(() => expect(screen.getByRole('button', { name: /Select & Review Draft/i })).toBeTruthy());
@@ -537,7 +535,6 @@ describe('G08 Acceptance Corrections UI (FIX 1, FIX 2, FIX 3, FIX 6)', () => {
     );
 
     fireEvent.change(screen.getByLabelText('AI Agent URL'), { target: { value: 'http://127.0.0.1:8000/' } });
-    fireEvent.click(screen.getByLabelText(/I authorize up to three bounded metadata requests/i));
     fireEvent.click(screen.getByRole('button', { name: 'Discover & Test Connection' }));
     await waitFor(() => expect(discoverSpy).toHaveBeenCalled());
 

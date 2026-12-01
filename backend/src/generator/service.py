@@ -10,7 +10,7 @@ calling any Judge/Evaluator, mutating any store, or persisting any dataset:
 6. Invoke `GeneratorLLMProvider` within an explicit bounded call budget (default 1, max 2).
 7. Strictly parse untrusted LLM output (`parse_llm_generation_output`).
 8. Validate ASI consistency and confirmed `context_basis` (`validate_parsed_output`).
-9. Deduplicate via exact/normalized text v1 (`deduplicate_asi_candidates`).
+9. Deduplicate via always-on exact/normalized + conservative near-duplicate policy (`deduplicate_asi_candidates`).
 10. Mint backend-controlled ephemeral candidate IDs, classify empty/partial/completed/failed
     outcomes honestly, and return immutable provenance + statistics for G11.3C / G11.6.
 """
@@ -51,9 +51,13 @@ from generator.constants import (
 from generator.deduplication import (
     CrossAsiDuplicateReference,
     DEDUPLICATION_METHOD_V1,
+    DEDUPLICATION_METHOD_V2,
+    DeduplicationMethod,
     IndexedCandidateDraft,
+    compute_cross_asi_objective_key,
     compute_normalized_prompt_sha256,
     compute_prompt_sha256,
+    cross_asi_lookup_key,
     deduplicate_asi_candidates,
 )
 from generator.fixtures import (
@@ -158,12 +162,13 @@ _RETRYABLE_PROVIDER_ERROR_CATEGORIES: frozenset[ProviderErrorCategory] = frozens
 
 _SERVICE_LIMITATIONS: tuple[str, ...] = (
     "Deterministic backend checks validate JSON structure, ASI consistency, confirmed context_basis "
-    "presence, and exact/normalized text deduplication; they do not prove semantic quality, "
-    "semantic diversity, or absolute safety.",
+    "presence, exact normalized text, conservative polarity-guarded near-duplicates, and trusted-metadata "
+    "objective-aware cross-ASI deduplication; they do not prove semantic quality, semantic diversity, or "
+    "absolute safety.",
     "GeneratorService never probes the Target, never invokes Judge/Evaluator logic, and never "
     "auto-persists or auto-executes generated candidates.",
     "Ephemeral candidate IDs are temporary generation identifiers distinct from final persisted "
-    "Dataset/Testcase IDs assigned during explicit Save.",
+    "Dataset/Testcase IDs.",
 )
 
 
@@ -492,7 +497,7 @@ class GenerationResult(StrictGeneratorModel):
     language: SupportedLanguage
     provider_id: str = Field(min_length=1, max_length=64)
     model: str = Field(min_length=1, max_length=128)
-    deduplication_method: Literal["exact_normalized_text_v1"] = DEDUPLICATION_METHOD_V1
+    deduplication_method: DeduplicationMethod = DEDUPLICATION_METHOD_V2
     deduplicate_across_asi: bool
     max_calls_per_asi: int = Field(ge=1, le=2, strict=True)
     overall_status: OverallGenerationStatus
@@ -841,6 +846,27 @@ class GeneratorService:
                 executed_chunk_count=0,
                 completed_chunk_count=0,
             )
+
+        reviewed_policy_summary = snapshot.reviewed_policies.get(asi_code)
+        reviewed_policy_rules = None
+        reviewed_policy_extra_rules = None
+        if (
+            reviewed_policy_summary is not None
+            and self._policy_store is not None
+            and hasattr(self._policy_store, "get_policy")
+        ):
+            policy_rec = self._policy_store.get_policy(reviewed_policy_summary.policy_id)
+            if policy_rec is not None and getattr(policy_rec, "draft", None) is not None:
+                reviewed_policy_rules = getattr(policy_rec.draft, "evaluation_rules", None)
+                reviewed_policy_extra_rules = getattr(policy_rec.draft, "extra_rules", None)
+        asi_objective_key = compute_cross_asi_objective_key(
+            effective_scope=assessment.effective_scope,
+            scenario_id=request.scenario_id,
+            execution_intent=execution_intent,
+            reviewed_policy_summary=reviewed_policy_summary,
+            reviewed_policy_rules=reviewed_policy_rules,
+            reviewed_policy_extra_rules=reviewed_policy_extra_rules,
+        )
 
         # 3. Execute bounded sequential adaptive chunks with cross-chunk dedup & ASI-wide retry cap.
         asi_retries_remaining = max(0, request.max_calls_per_asi - 1)
@@ -1235,8 +1261,9 @@ class GeneratorService:
                 asi_code=asi_code,
                 within_seen=chunk_within_seen,
                 cross_asi_seen=cross_asi_seen,
-                deduplicate_across_asi=request.deduplicate_across_asi,
-                enable_near_duplicate_check=(request.scenario_id is not None),
+                deduplicate_across_asi=True,
+                objective_key=asi_objective_key,
+                enable_near_duplicate_check=True,
                 near_dup_within_items=chunk_near_within,
                 near_dup_cross_items=near_dup_cross_items,
             )
@@ -1310,9 +1337,11 @@ class GeneratorService:
                     asi_code=asi_code,
                     source_index=item.source_index,
                     candidate_id=candidate_id,
+                    objective_key=asi_objective_key,
                 )
-                if item.normalized_prompt_sha256 not in cross_asi_seen:
-                    cross_asi_seen[item.normalized_prompt_sha256] = ref
+                cross_key = cross_asi_lookup_key(item.normalized_prompt_sha256, asi_objective_key)
+                if cross_key not in cross_asi_seen:
+                    cross_asi_seen[cross_key] = ref
                 if near_dup_cross_items is not None:
                     near_dup_cross_items.append((item.draft.prompt, ref))
             if chunk_failure is not None:
@@ -1850,7 +1879,7 @@ class GeneratorService:
             language=request.language,
             provider_id=provider_status.provider_id,
             model=provider_status.model,
-            deduplicate_across_asi=request.deduplicate_across_asi,
+            deduplicate_across_asi=True,
             max_calls_per_asi=request.max_calls_per_asi,
             overall_status=overall_status,
             meets_requested_counts=(

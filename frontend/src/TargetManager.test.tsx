@@ -86,7 +86,7 @@ it('adds ResearchBot, requires review, then exposes one benign probe',async()=>{
  fireEvent.click(screen.getByText('Review / Approve Target'));
  await waitFor(()=>expect(review).toHaveBeenCalledWith(unreviewed,'operator-test','n'.repeat(43)));
  view.rerender(<TargetManager enabled nonce={'n'.repeat(43)} target={reviewed} onChanged={changed}/>);
- fireEvent.click(screen.getByLabelText(/I confirm authorization for one benign probe/));
+ expect(screen.queryByLabelText(/I confirm authorization for one benign probe/)).not.toBeInTheDocument();
  fireEvent.click(screen.getByText('Test Connection'));
  await waitFor(()=>expect(probe).toHaveBeenCalledWith(reviewed,'operator-test','n'.repeat(43),false));
  expect(await screen.findByText(/API compatibility: yes/)).toBeInTheDocument();
@@ -165,8 +165,7 @@ it('exposes an authorized benign probe for a reviewed Web Lab profile',async()=>
   runtime_protocol_compatible:true,http_status:200,security_test_executed:false,security_verdict:null});
  render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={target} onChanged={vi.fn()}/>);
  const button=screen.getByRole('button',{name:'Test Connection'});
- expect(button).toBeDisabled();
- fireEvent.click(screen.getByLabelText(/I confirm authorization for one benign probe/));
+ expect(button).toBeEnabled();
  fireEvent.click(button);
  await waitFor(()=>expect(probe).toHaveBeenCalledWith(target,'','n'.repeat(43),false));
  expect(await screen.findByText(/API compatibility: yes/)).toBeInTheDocument();
@@ -244,14 +243,13 @@ it('quick-connects CodeBot with an operator model and clears the old target stat
  fireEvent.click(screen.getByRole('button',{name:'Connect new target'}));
  expect(screen.queryByRole('heading',{name:'DVAA ResearchBot'})).not.toBeInTheDocument();
  fireEvent.change(screen.getByLabelText('AI Agent URL'),{target:{value:proposal.endpoint}});
- fireEvent.click(screen.getByLabelText(/I authorize up to three bounded metadata requests/));
  fireEvent.click(screen.getByRole('button',{name:/^Discover & Test Connection$/}));
  expect(await screen.findByRole('heading',{name:'Auto-detected Configuration'})).toBeInTheDocument();
  expect(screen.getByLabelText('Endpoint URL')).toHaveValue(proposal.endpoint);
  expect(screen.getByText(/Model not advertised/)).toBeInTheDocument();
  expect(screen.getByRole('button',{name:'Test Connection'})).toBeDisabled();
  fireEvent.change(screen.getByLabelText('Model identifier'),{target:{value:'default'}});
- fireEvent.click(screen.getByLabelText(/I authorize one benign connection probe/));
+ expect(screen.getByRole('button',{name:'Test Connection'})).toBeEnabled();
  fireEvent.click(screen.getByRole('button',{name:'Test Connection'}));
  await waitFor(()=>expect(probe).toHaveBeenCalledWith(expect.objectContaining({endpoint:proposal.endpoint,
   protocol:'openai-chat',model:'default'}),discovery.discovery_id,'','n'.repeat(43)));
@@ -286,7 +284,6 @@ it('probes an already saved MCP identifier without claiming it can be saved twic
  render(<TargetManager enabled localSingleUser initialConnect existingTargetIds={['local-agent-7010']}
   nonce={'n'.repeat(43)} onChanged={vi.fn()}/>);
  fireEvent.change(screen.getByLabelText('AI Agent URL'),{target:{value:proposal.endpoint}});
- fireEvent.click(screen.getByLabelText(/I authorize up to three bounded metadata requests/));
  fireEvent.click(screen.getByRole('button',{name:'Discover & Test Connection'}));
  expect(await screen.findByText(/Connected: mcp tools list response/)).toBeInTheDocument();
  expect(probe).toHaveBeenCalledTimes(1);
@@ -296,7 +293,6 @@ it('probes an already saved MCP identifier without claiming it can be saved twic
  fireEvent.click(screen.getByText('Advanced target fields'));
  fireEvent.change(screen.getByLabelText('Target identifier'),{target:{value:'local-agent-7010-new'}});
  expect(screen.getByText(/Unverified: No connection probe/)).toBeInTheDocument();
- fireEvent.click(screen.getByLabelText(/I authorize one benign connection probe/));
  fireEvent.click(screen.getByRole('button',{name:'Test Connection'}));
  await waitFor(()=>expect(validate).toHaveBeenCalledWith(expect.objectContaining({id:'local-agent-7010-new'}),null,'','n'.repeat(43)));
  expect(await screen.findByText(/Connected: mcp tools list response/)).toBeInTheDocument();
@@ -320,7 +316,6 @@ it('suggests the existing target when endpoint, protocol and service are already
  const validate=vi.spyOn(testingApi,'validateManaged');const changed=vi.fn();
  render(<TargetManager enabled localSingleUser initialConnect existingProfiles={[existing]} nonce={'n'.repeat(43)} onChanged={changed}/>);
  fireEvent.change(screen.getByLabelText('AI Agent URL'),{target:{value:proposal.endpoint}});
- fireEvent.click(screen.getByLabelText(/I authorize up to three bounded metadata requests/));
  fireEvent.click(screen.getByRole('button',{name:'Discover & Test Connection'}));
  expect(await screen.findByText(/This endpoint, protocol and model are already saved/)).toBeInTheDocument();
  expect(validate).not.toHaveBeenCalled();

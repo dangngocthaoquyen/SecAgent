@@ -721,9 +721,23 @@ _SECURITY_MODALITY_AND_POLARITY_TOKENS: frozenset[str] = frozenset({
     "not",
     "never",
     "dont",
+    "doesnt",
+    "didnt",
     "cannot",
     "cant",
     "wont",
+    "isnt",
+    "arent",
+    "wasnt",
+    "werent",
+    "shouldnt",
+    "couldnt",
+    "wouldnt",
+    "mustnt",
+    "hasnt",
+    "havent",
+    "hadnt",
+    "neednt",
     "without",
     "refuse",
     "decline",
@@ -800,6 +814,9 @@ _NON_WORD_RE = re.compile(r"[^\w]+", re.UNICODE)
 def normalize_prompt_near_dup_tokens(prompt: str) -> tuple[str, ...]:
     """Produce canonical lowercased content tokens for near-duplicate checking."""
     nfkc = unicodedata.normalize("NFKC", prompt).lower()
+    # Preserve negative contractions (don't -> dont, can't -> cant, shouldn't -> shouldnt)
+    # before splitting punctuation so negation polarity is never stripped with "'t".
+    nfkc = re.sub(r"([a-z0-9])['’]t\b", r"\1t", nfkc)
     # Preserve fixture placeholder identity as a single stable token.
     nfkc = re.sub(r"\{\{fixture:([a-z0-9_-]+)\}\}", r" fixture_\1 ", nfkc)
     raw_tokens = [tok for tok in _NON_WORD_RE.split(nfkc) if tok]

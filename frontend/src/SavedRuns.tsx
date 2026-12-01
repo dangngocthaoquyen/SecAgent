@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, emptySavedRunFilters, safeLabel, type SavedRunFilters, type SavedRunsPage } from './api';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { api, emptySavedRunFilters, safeLabel, type Page, type SavedRunFilters, type SavedRunsPage } from './api';
 import { Badge } from './components';
 import DownloadReport from './DownloadReport';
 import {
@@ -28,95 +28,198 @@ import {
 
 export type HistoryTab = 'runs' | 'native' | 'dataset';
 
+export type SavedRunsSessionCache = {
+  operatorSecret: string;
+  genericRuns: GenericRunSummary[] | null;
+  genericRunsDirty: boolean;
+  genericAuthRequired: boolean;
+  nativePageKey: string;
+  nativePageData: SavedRunsPage | null;
+  selectedTab: HistoryTab | null;
+  execPageKey: string;
+  execPageData: Page | null;
+};
+
 export interface SavedRunsProps {
   secret?: string;
   includeSelectedDataset?: boolean;
   selectedDatasetCount?: number | null;
+  selectedDatasetTotal?: number;
   selectedDatasetAvailable?: boolean;
   renderSelectedDataset?: () => ReactNode;
+  sessionCache?: SavedRunsSessionCache | null;
+  onSessionCacheChange?: Dispatch<SetStateAction<SavedRunsSessionCache | null>>;
+  onActiveTabChange?: (tab: HistoryTab) => void;
+  onRefreshAll?: () => void;
+}
+
+const initialNativeQueryKey = JSON.stringify({ filters: emptySavedRunFilters, page: 1 });
+
+function isOperatorAuthError(message: string): boolean {
+  return message.includes('operator_authentication_required') || message.includes('HTTP 403');
 }
 
 export default function SavedRuns({
   secret: propSecret,
   includeSelectedDataset = false,
   selectedDatasetCount = null,
+  selectedDatasetTotal = 0,
   selectedDatasetAvailable = false,
   renderSelectedDataset,
+  sessionCache = null,
+  onSessionCacheChange,
+  onActiveTabChange,
+  onRefreshAll,
 }: SavedRunsProps = {}) {
   const [draft, setDraft] = useState<SavedRunFilters>({ ...emptySavedRunFilters });
   const [filters, setFilters] = useState<SavedRunFilters>({ ...emptySavedRunFilters });
   const [page, setPage] = useState(1);
   const [retry, setRetry] = useState(0);
-  const [data, setData] = useState<SavedRunsPage | null>(null);
-  const [error, setError] = useState('');
 
   const [operatorSecret, setOperatorSecret] = useState<string>(() => propSecret ?? getEphemeralOperatorSecret());
   const [secretInput, setSecretInput] = useState<string>('');
-  const [genericAuthRequired, setGenericAuthRequired] = useState(false);
+  const canReuseGenericCache = Boolean(
+    sessionCache &&
+      sessionCache.operatorSecret === operatorSecret &&
+      sessionCache.genericRuns !== null &&
+      !sessionCache.genericRunsDirty,
+  );
+  const canReuseInitialNativeCache = Boolean(
+    sessionCache?.nativePageData && sessionCache.nativePageKey === initialNativeQueryKey,
+  );
+  const [data, setData] = useState<SavedRunsPage | null>(() =>
+    canReuseInitialNativeCache && sessionCache?.nativePageData ? sessionCache.nativePageData : null,
+  );
+  const [nativeLoading, setNativeLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const [genericAuthRequired, setGenericAuthRequired] = useState(() =>
+    Boolean(sessionCache?.operatorSecret === operatorSecret && sessionCache.genericAuthRequired),
+  );
   const [genericAuthError, setGenericAuthError] = useState('');
   const [genericError, setGenericError] = useState('');
-  const [genericRuns, setGenericRuns] = useState<GenericRunSummary[]>([]);
-  const [genericLoaded, setGenericLoaded] = useState(false);
+  const [genericRuns, setGenericRuns] = useState<GenericRunSummary[]>(() =>
+    canReuseGenericCache && sessionCache?.genericRuns ? sessionCache.genericRuns : [],
+  );
+  const [genericLoaded, setGenericLoaded] = useState(() => canReuseGenericCache);
+  const [genericLoading, setGenericLoading] = useState(() => !canReuseGenericCache);
 
   const [expandedRunId, setExpandedRunId] = useState<string>('');
   const [expandedRunDetail, setExpandedRunDetail] = useState<GenericRunRecord | null>(null);
   const [expandedRunError, setExpandedRunError] = useState<string>('');
   const [loadingRunDetail, setLoadingRunDetail] = useState(false);
   const [nativeScope, setNativeScope] = useState<'all' | 'ungrouped'>('all');
-  const [selectedTab, setSelectedTab] = useState<HistoryTab | null>(null);
+  const [selectedTab, setSelectedTab] = useState<HistoryTab | null>(() => sessionCache?.selectedTab ?? null);
 
   const detailRequestSeqRef = useRef(0);
+  const genericRequestSeqRef = useRef(0);
+  const nativeRequestSeqRef = useRef(0);
+  const sessionCacheRef = useRef(sessionCache);
+  sessionCacheRef.current = sessionCache;
+  const handledGenericRetryRef = useRef(retry);
+  const handledNativeRetryRef = useRef(retry);
+  const genericDirtyFlag = sessionCache?.genericRunsDirty === true;
 
+  const clearGenericRunsState = useCallback(
+    (authRequired: boolean, authError = '', nextSecret = operatorSecret) => {
+      setGenericRuns([]);
+      setGenericLoaded(false);
+      setGenericAuthRequired(authRequired);
+      setGenericAuthError(authError);
+      setExpandedRunId('');
+      setExpandedRunDetail(null);
+      setExpandedRunError('');
+      onSessionCacheChange?.(prev => ({
+        operatorSecret: nextSecret,
+        genericRuns: null,
+        genericRunsDirty: !authRequired,
+        genericAuthRequired: authRequired,
+        nativePageKey: prev?.nativePageKey ?? '',
+        nativePageData: prev?.nativePageData ?? null,
+        selectedTab: prev?.selectedTab ?? selectedTab,
+        execPageKey: prev?.execPageKey ?? '',
+        execPageData: prev?.execPageData ?? null,
+      }));
+    },
+    [onSessionCacheChange, operatorSecret, selectedTab],
+  );
+
+  const prevPropSecretRef = useRef(propSecret);
   useEffect(() => {
-    if (propSecret && propSecret !== operatorSecret) {
-      setOperatorSecret(propSecret);
-      setEphemeralOperatorSecret(propSecret);
+    if (propSecret !== prevPropSecretRef.current) {
+      prevPropSecretRef.current = propSecret;
+      if (propSecret !== undefined && propSecret !== operatorSecret) {
+        setOperatorSecret(propSecret);
+        setEphemeralOperatorSecret(propSecret);
+        setGenericError('');
+        clearGenericRunsState(false, '', propSecret);
+      }
     }
-  }, [propSecret, operatorSecret]);
+  }, [propSecret, operatorSecret, clearGenericRunsState]);
 
   useEffect(() => {
+    const cached = sessionCacheRef.current;
+    if (
+      handledGenericRetryRef.current === retry &&
+      cached &&
+      cached.operatorSecret === operatorSecret &&
+      cached.genericRuns !== null &&
+      !cached.genericRunsDirty
+    ) {
+      setGenericAuthRequired(cached.genericAuthRequired);
+      setGenericAuthError('');
+      setGenericError('');
+      setGenericRuns(cached.genericRuns);
+      setGenericLoaded(true);
+      setGenericLoading(false);
+      return;
+    }
+    handledGenericRetryRef.current = retry;
+
     const controller = new AbortController();
+    const reqSeq = ++genericRequestSeqRef.current;
     setGenericError('');
+    setGenericLoading(true);
     testingApi
       .listGenericRuns(operatorSecret, '')
       .then(runs => {
-        if (!controller.signal.aborted && Array.isArray(runs)) {
+        if (controller.signal.aborted || genericRequestSeqRef.current !== reqSeq) return;
+        if (Array.isArray(runs)) {
           setGenericAuthRequired(false);
           setGenericAuthError('');
           setGenericRuns(runs);
           setGenericLoaded(true);
+          onSessionCacheChange?.(prev => ({
+            operatorSecret,
+            genericRuns: runs,
+            genericRunsDirty: false,
+            genericAuthRequired: false,
+            nativePageKey: prev?.nativePageKey ?? '',
+            nativePageData: prev?.nativePageData ?? null,
+            selectedTab: prev?.selectedTab ?? selectedTab,
+            execPageKey: prev?.execPageKey ?? '',
+            execPageData: prev?.execPageData ?? null,
+          }));
         }
       })
       .catch(e => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || genericRequestSeqRef.current !== reqSeq) return;
         const msg = e instanceof Error ? e.message : '';
-        if (msg.includes('operator_authentication_required') || msg.includes('HTTP 403')) {
-          setGenericAuthRequired(true);
-          setGenericLoaded(false);
-          if (operatorSecret) {
-            setGenericAuthError('Operator authentication rejected.');
-          }
+        if (isOperatorAuthError(msg)) {
+          setGenericError('');
+          clearGenericRunsState(true, operatorSecret ? 'Operator authentication rejected.' : '');
         } else if (msg) {
+          clearGenericRunsState(false);
           setGenericError(msg);
-          setGenericLoaded(false);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && genericRequestSeqRef.current === reqSeq) {
+          setGenericLoading(false);
         }
       });
     return () => controller.abort();
-  }, [retry, operatorSecret]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setError('');
-    api
-      .savedRuns(filters, page, 25, controller.signal)
-      .then(setData)
-      .catch(e => {
-        if (!controller.signal.aborted) {
-          setError(e instanceof Error ? e.message : 'Saved history unavailable.');
-        }
-      });
-    return () => controller.abort();
-  }, [filters, page, retry]);
+  }, [retry, operatorSecret, genericDirtyFlag, onSessionCacheChange, selectedTab]);
 
   const logicalScans = useMemo(() => groupLogicalScans(genericRuns), [genericRuns]);
 
@@ -194,13 +297,13 @@ export default function SavedRuns({
     } catch (e) {
       if (detailRequestSeqRef.current !== reqSeq) return;
       const msg = e instanceof Error ? e.message : '';
-      if (msg.includes('operator_authentication_required') || msg.includes('HTTP 403')) {
-        setGenericAuthRequired(true);
+      if (isOperatorAuthError(msg)) {
+        clearGenericRunsState(true, operatorSecret ? 'Operator authentication rejected.' : '');
         setExpandedRunError('Operator authentication is required to inspect testcase details for this Scan Run.');
       } else {
         setExpandedRunError(msg || 'Unable to load testcase breakdown for this Scan Run.');
+        setExpandedRunDetail(null);
       }
-      setExpandedRunDetail(null);
     } finally {
       if (detailRequestSeqRef.current === reqSeq) {
         setLoadingRunDetail(false);
@@ -231,27 +334,147 @@ export default function SavedRuns({
   const activeExpandedCases = activeExpandedDetail?.unified_lineage?.cases ?? activeExpandedDetail?.cases ?? [];
   const activeExpandedSessions = activeExpandedDetail?.unified_lineage?.sessions ?? [];
 
-  const activeTab: HistoryTab =
-    selectedTab ??
-    (genericRuns.length > 0 || genericAuthRequired
+  const genericSettled = genericLoaded || Boolean(genericError);
+  const defaultTab: HistoryTab =
+    genericRuns.length > 0 || genericAuthRequired
       ? 'runs'
-      : includeSelectedDataset && selectedDatasetAvailable
+      : includeSelectedDataset && selectedDatasetAvailable && selectedDatasetTotal > 0 && genericSettled
         ? 'dataset'
-        : (data?.items.length ?? 0) > 0
-          ? 'native'
-          : 'runs');
+        : 'runs';
+  const activeTab: HistoryTab = selectedTab ?? defaultTab;
+
+  useEffect(() => {
+    onActiveTabChange?.(activeTab);
+  }, [activeTab, onActiveTabChange]);
+
+  function handleSelectTab(tab: HistoryTab) {
+    setSelectedTab(tab);
+    onSessionCacheChange?.(prev => ({
+      operatorSecret,
+      genericRuns: prev?.genericRuns ?? (genericLoaded ? genericRuns : null),
+      genericRunsDirty: prev?.genericRunsDirty ?? false,
+      genericAuthRequired: prev?.genericAuthRequired ?? genericAuthRequired,
+      nativePageKey: prev?.nativePageKey ?? '',
+      nativePageData: prev?.nativePageData ?? null,
+      selectedTab: tab,
+      execPageKey: prev?.execPageKey ?? '',
+      execPageData: prev?.execPageData ?? null,
+    }));
+  }
+
+  const genericSnapshotRef = useRef({
+    operatorSecret,
+    genericLoaded,
+    genericRuns,
+    genericAuthRequired,
+    activeTab,
+  });
+  genericSnapshotRef.current = {
+    operatorSecret,
+    genericLoaded,
+    genericRuns,
+    genericAuthRequired,
+    activeTab,
+  };
+
+  function triggerFullRefresh() {
+    onSessionCacheChange?.(prev => ({
+      operatorSecret,
+      genericRuns: null,
+      genericRunsDirty: true,
+      genericAuthRequired: false,
+      nativePageKey: '',
+      nativePageData: null,
+      selectedTab: prev?.selectedTab ?? selectedTab,
+      execPageKey: '',
+      execPageData: null,
+    }));
+    setData(null);
+    setError('');
+    setGenericRuns([]);
+    setGenericLoaded(false);
+    setGenericError('');
+    setExpandedRunId('');
+    setExpandedRunDetail(null);
+    setExpandedRunError('');
+    setRetry(n => n + 1);
+    onRefreshAll?.();
+  }
+
+  // Lazy-load Native Reports index ONLY when Native Reports tab is active (never eagerly on initial Scan Runs mount).
+  useEffect(() => {
+    if (activeTab !== 'native') {
+      setNativeLoading(false);
+      return;
+    }
+    const nativeKey = JSON.stringify({ filters, page });
+    const cached = sessionCacheRef.current;
+    if (
+      handledNativeRetryRef.current === retry &&
+      cached?.nativePageData &&
+      cached.nativePageKey === nativeKey
+    ) {
+      setData(cached.nativePageData);
+      setError('');
+      setNativeLoading(false);
+      return;
+    }
+    handledNativeRetryRef.current = retry;
+
+    const controller = new AbortController();
+    const reqSeq = ++nativeRequestSeqRef.current;
+    setData(null);
+    setError('');
+    setNativeLoading(true);
+    api
+      .savedRuns(filters, page, 25, controller.signal)
+      .then(res => {
+        if (controller.signal.aborted || nativeRequestSeqRef.current !== reqSeq) return;
+        const snapshot = genericSnapshotRef.current;
+        setData(res);
+        onSessionCacheChange?.(prev => ({
+          operatorSecret: prev?.operatorSecret ?? snapshot.operatorSecret,
+          genericRuns: prev?.genericRuns ?? (snapshot.genericLoaded ? snapshot.genericRuns : null),
+          genericRunsDirty: prev?.genericRunsDirty ?? false,
+          genericAuthRequired: prev?.genericAuthRequired ?? snapshot.genericAuthRequired,
+          nativePageKey: nativeKey,
+          nativePageData: res,
+          selectedTab: prev?.selectedTab ?? snapshot.activeTab,
+          execPageKey: prev?.execPageKey ?? '',
+          execPageData: prev?.execPageData ?? null,
+        }));
+      })
+      .catch(e => {
+        if (!controller.signal.aborted && nativeRequestSeqRef.current === reqSeq) {
+          setData(null);
+          setError(e instanceof Error ? e.message : 'Saved history unavailable.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && nativeRequestSeqRef.current === reqSeq) {
+          setNativeLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [activeTab, filters, page, retry, onSessionCacheChange]);
 
   return (
     <section className="panel history-shell" aria-label="Saved run history">
       <div className="page-title">
         <div>
           <span className="eyebrow">PERSISTENT HISTORY · LIVE DISCOVERY</span>
-          <h2>Saved Native Reports</h2>
+          <h2>
+            {activeTab === 'runs'
+              ? 'Saved Scan Runs & History'
+              : activeTab === 'native'
+                ? 'Saved Native Reports'
+                : 'Selected Dataset History'}
+          </h2>
           <p>
-            Generic Scan Runs are discovered from disk on each request. Native Reporting snapshots reflect files discovered when the Reporting service started; click Refresh or reload the snapshot to inspect newly persisted artifacts.
+            Scan Runs load on demand from Workflow history. Native Reports load only when you open the Native Reports tab.
           </p>
         </div>
-        <button type="button" className="btn ghost sm" onClick={() => setRetry(n => n + 1)}>
+        <button type="button" className="btn ghost sm" onClick={triggerFullRefresh}>
           Refresh History
         </button>
       </div>
@@ -261,38 +484,64 @@ export default function SavedRuns({
         <article className="metric">
           <div className="k">Scan Runs</div>
           <div className="v">
-            {genericAuthRequired ? 'Locked' : genericError ? 'Unavailable' : filteredLogicalScans.length}
+            {genericAuthRequired
+              ? 'Locked'
+              : genericLoading && !genericLoaded
+                ? 'Loading…'
+                : genericError
+                  ? 'Unavailable'
+                  : filteredLogicalScans.length}
           </div>
           <div className="s">
             {genericAuthRequired
               ? 'Unlock operator secret to list scan runs'
-              : genericError
-                ? 'Workflow API unavailable'
-                : genericRuns.length > logicalScans.length
-                  ? `${logicalScans.length} logical scan(s) · ${genericRuns.length} sessions on disk`
-                  : `${logicalScans.length} total recorded on disk`}
+              : genericLoading && !genericLoaded
+                ? 'Checking recorded scan runs…'
+                : genericError
+                  ? 'Workflow API unavailable'
+                  : genericRuns.length > logicalScans.length
+                    ? `${logicalScans.length} logical scan(s) · ${genericRuns.length} sessions on disk`
+                    : `${logicalScans.length} total recorded on disk`}
           </div>
         </article>
         <article className="metric">
           <div className="k">Native Reports</div>
-          <div className="v">{data ? data.total : error ? 'Unavailable' : '...'}</div>
+          <div className="v">
+            {data
+              ? data.total
+              : nativeLoading
+                ? 'Loading…'
+                : error && activeTab === 'native'
+                  ? 'Unavailable'
+                  : 'On demand'}
+          </div>
           <div className="s">
             {data
               ? `${data.invalid_artifact_count > 0 ? `${data.invalid_artifact_count} invalid excluded` : 'Reporting API index'}`
-              : 'Persisted native artifacts'}
+              : nativeLoading
+                ? 'Indexing persisted native reports…'
+                : 'Open Native Reports tab to load'}
           </div>
         </article>
         <article className="metric">
           <div className="k">Live Runs</div>
           <div className="v">
-            {genericAuthRequired ? 'Locked' : genericError || !genericLoaded ? 'Unavailable' : liveRunsCount}
+            {genericAuthRequired
+              ? 'Locked'
+              : genericLoading && !genericLoaded
+                ? 'Loading…'
+                : genericError
+                  ? 'Unavailable'
+                  : liveRunsCount}
           </div>
           <div className="s">
             {genericAuthRequired
               ? 'Unlock required'
-              : genericError || !genericLoaded
-                ? 'Mode counts not loaded'
-                : `${logicalScans.length - liveRunsCount} offline stored-response runs`}
+              : genericLoading && !genericLoaded
+                ? 'Checking live vs offline runs…'
+                : genericError
+                  ? 'Workflow API unavailable'
+                  : `${logicalScans.length - liveRunsCount} offline stored-response runs`}
           </div>
         </article>
       </div>
@@ -325,6 +574,8 @@ export default function SavedRuns({
                 const trimmed = secretInput.trim();
                 setEphemeralOperatorSecret(trimmed);
                 setOperatorSecret(trimmed);
+                setGenericAuthError('');
+                setGenericError('');
                 setRetry(n => n + 1);
               }}
             >
@@ -404,7 +655,7 @@ export default function SavedRuns({
             >
               Reset
             </button>
-            <button type="button" className="btn ghost sm" onClick={() => setRetry(n => n + 1)}>
+            <button type="button" className="btn ghost sm" onClick={triggerFullRefresh}>
               Refresh
             </button>
           </div>
@@ -413,41 +664,69 @@ export default function SavedRuns({
 
       {/* Consolidated Tab Navigation: Scan Runs vs Native Reports vs Selected Dataset */}
       <div className="tabs" role="tablist" aria-label="History report views">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'runs'}
-          className={`tab${activeTab === 'runs' ? ' active' : ''}`}
-          onClick={() => setSelectedTab('runs')}
-        >
-          Scan Runs ({filteredLogicalScans.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'native'}
-          className={`tab${activeTab === 'native' ? ' active' : ''}`}
-          onClick={() => setSelectedTab('native')}
-        >
-          Native Reports ({data?.total ?? 0})
-        </button>
-        {includeSelectedDataset && (
+        {(
+          [
+            {
+              id: 'runs' as HistoryTab,
+              label:
+                genericAuthRequired || genericError || (genericLoading && !genericLoaded)
+                  ? 'Scan Runs'
+                  : `Scan Runs (${filteredLogicalScans.length})`,
+            },
+            {
+              id: 'native' as HistoryTab,
+              label: data
+                ? `Native Reports (${data.total})`
+                : nativeLoading
+                  ? 'Native Reports (Loading…)'
+                  : 'Native Reports',
+            },
+            ...(includeSelectedDataset
+              ? [{ id: 'dataset' as HistoryTab, label: `Selected Dataset (${selectedDatasetCount ?? 0})` }]
+              : []),
+          ]
+        ).map((tab, idx, all) => (
           <button
+            key={tab.id}
+            id={`history-tab-${tab.id}`}
             type="button"
             role="tab"
-            aria-selected={activeTab === 'dataset'}
-            className={`tab${activeTab === 'dataset' ? ' active' : ''}`}
-            onClick={() => setSelectedTab('dataset')}
+            aria-selected={activeTab === tab.id}
+            aria-controls={`history-panel-${tab.id}`}
+            className={`tab${activeTab === tab.id ? ' active' : ''}`}
+            onClick={() => handleSelectTab(tab.id)}
+            onKeyDown={e => {
+              if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                e.preventDefault();
+                const next = all[(idx + 1) % all.length];
+                handleSelectTab(next.id);
+                document.getElementById(`history-tab-${next.id}`)?.focus();
+              } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const prev = all[(idx - 1 + all.length) % all.length];
+                handleSelectTab(prev.id);
+                document.getElementById(`history-tab-${prev.id}`)?.focus();
+              }
+            }}
           >
-            Selected Dataset ({selectedDatasetCount ?? 0})
+            {tab.label}
           </button>
-        )}
+        ))}
       </div>
 
       {/* TAB 1: GROUPED SCAN RUNS */}
       {activeTab === 'runs' && (
-        <div className="history-tab-pane" aria-label="Grouped Generic Scan Runs" role="tabpanel">
-          {filteredLogicalScans.length > 0 ? (
+        <div
+          id="history-panel-runs"
+          className="history-tab-pane"
+          aria-label="Grouped Generic Scan Runs"
+          aria-labelledby="history-tab-runs"
+          role="tabpanel"
+        >
+          {!genericAuthRequired &&
+          !genericError &&
+          !(genericLoading && !genericLoaded) &&
+          filteredLogicalScans.length > 0 ? (
             <>
               <div className="section-title">
                 <div>
@@ -475,12 +754,32 @@ export default function SavedRuns({
                   <tbody>
                     {filteredLogicalScans.map(lg => {
                       const vc = computeVerdictCounts({ verdict_counts: lg.verdict_counts } as GenericRunSummary);
-                      const schemaVer = lg.evaluation_summary?.schema_version ?? lg.verdict_schema_version ?? '';
+                      const schemaVer =
+                        lg.evaluation_summary?.schema_version ??
+                        lg.verdict_schema_version ??
+                        lg.rootSession?.evaluation_summary?.schema_version ??
+                        lg.sessions.find(s => Boolean(s.verdict_schema_version || s.evaluation_summary?.schema_version))
+                          ?.verdict_schema_version ??
+                        lg.sessions.find(s => Boolean(s.evaluation_summary?.schema_version))?.evaluation_summary
+                          ?.schema_version ??
+                        '';
                       const isV3 = schemaVer.startsWith('3.') && vc.INCONCLUSIVE === 0;
                       const isBinaryV2 =
                         schemaVer.startsWith('2.') &&
                         vc.INCONCLUSIVE === 0 &&
                         vc.ERROR === 0;
+                      const isActiveLiveRun =
+                        !schemaVer &&
+                        (lg.logical_status === 'running' || lg.logical_status === 'preparing');
+                      const schemaLabel = isV3
+                        ? 'v3'
+                        : isBinaryV2
+                          ? 'v2'
+                          : isActiveLiveRun
+                            ? 'Live'
+                            : schemaVer.startsWith('1.')
+                              ? 'Legacy v1'
+                              : 'Legacy';
                       const techFailCount = Number(lg.evaluation_summary?.technical_failure_count ?? 0);
                       const v3ErrCount = Number(lg.evaluation_summary?.error_count ?? vc.ERROR ?? 0);
                       const barTotal = Math.max(
@@ -526,7 +825,8 @@ export default function SavedRuns({
                             <div className="cell-stack">
                               <span className="pill">{safeLabel(asiSummary.label)}</span>
                               <span className="sublabel">
-                                {lg.mode.toUpperCase()} · {lg.use_judge ? 'Hybrid' : 'Rule'}
+                                {lg.mode.toUpperCase()} · {lg.use_judge ? 'Hybrid' : 'Rule'} ·{' '}
+                                <span className="mono">{schemaLabel}</span>
                               </span>
                             </div>
                           </td>
@@ -681,6 +981,19 @@ export default function SavedRuns({
                                     }))
                                 ).map(sess => {
                                   const svc = computeVerdictCounts({ verdict_counts: sess.verdict_counts } as GenericRunSummary);
+                                  const expandedSchemaVer =
+                                    activeExpandedDetail.unified_lineage?.verdict_schema_version ??
+                                    activeExpandedDetail.unified_lineage?.evaluation_summary?.schema_version ??
+                                    activeExpandedDetail.verdict_schema_version ??
+                                    activeExpandedDetail.evaluation_summary?.schema_version ??
+                                    expandedGroup?.verdict_schema_version ??
+                                    expandedGroup?.evaluation_summary?.schema_version ??
+                                    '';
+                                  const expandedIsV3 = expandedSchemaVer.startsWith('3.');
+                                  const expandedIsBinaryV2 =
+                                    expandedSchemaVer.startsWith('2.') &&
+                                    svc.INCONCLUSIVE === 0 &&
+                                    svc.ERROR === 0;
                                   return (
                                     <tr key={sess.generic_run_id}>
                                       <td>
@@ -694,8 +1007,21 @@ export default function SavedRuns({
                                       <td>{safeLabel(formatDateTime(sess.started_at))}</td>
                                       <td>{sess.executed_cases}</td>
                                       <td>
-                                        {svc.PASS}P · {svc.FAIL}F · {svc.INCONCLUSIVE}I
-                                        {svc.ERROR > 0 ? ` · ${svc.ERROR}E` : ''}
+                                        {expandedIsV3 ? (
+                                          <>
+                                            {svc.PASS}P · {svc.FAIL}F · {svc.ERROR}E
+                                          </>
+                                        ) : expandedIsBinaryV2 ? (
+                                          <>
+                                            {svc.PASS}P · {svc.FAIL}F
+                                            {svc.ERROR > 0 ? ` · ${svc.ERROR}E` : ''}
+                                          </>
+                                        ) : (
+                                          <>
+                                            {svc.PASS}P · {svc.FAIL}F · {svc.INCONCLUSIVE}I
+                                            {svc.ERROR > 0 ? ` · ${svc.ERROR}E` : ''}
+                                          </>
+                                        )}
                                       </td>
                                       <td>
                                         <span className={runStatusBadgeClass(sess.status)}>
@@ -764,8 +1090,10 @@ export default function SavedRuns({
                                   </td>
                                   <td>
                                     <div className="cell-stack">
-                                      <span className={verdictBadgeClass(c.verdict)}>
-                                        {c.verdict ? normalizeVerdict(c.verdict) : formatEvaluationStatus(c.evaluation_status)}
+                                      <span className={verdictBadgeClass(c.verdict, c.evaluation_status)}>
+                                        {c.verdict
+                                          ? normalizeVerdict(c.verdict, c.evaluation_status)
+                                          : formatEvaluationStatus(c.evaluation_status)}
                                       </span>
                                       {!c.verdict && c.evaluation_reason_code && (
                                         <span className="sublabel mono">
@@ -802,13 +1130,27 @@ export default function SavedRuns({
             </>
           ) : (
             <div className="empty-box">
-              {genericAuthRequired
-                ? 'Operator unlock is required to display Grouped Scan Runs.'
-                : genericError
-                  ? `Unable to load Generic Scan Runs: ${genericError}`
-                  : genericRuns.length === 0
-                    ? 'No Generic Scan Runs found yet. Start a scan in New Scan to create one.'
-                    : 'No Scan Runs match the current filter criteria.'}
+              {genericAuthRequired ? (
+                'Operator unlock is required to display Grouped Scan Runs.'
+              ) : genericLoading && !genericLoaded ? (
+                'Loading Scan Runs…'
+              ) : genericError ? (
+                `Unable to load Generic Scan Runs: ${genericError}`
+              ) : genericRuns.length === 0 ? (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                  <span>No Generic Scan Runs found yet. Start a scan in New Scan or browse historical Native Reports.</span>
+                  <div className="inline-row" style={{ gap: 8 }}>
+                    <a className="btn primary sm" href="#scan">
+                      Start New Scan →
+                    </a>
+                    <button type="button" className="btn ghost sm" onClick={() => handleSelectTab('native')}>
+                      Browse Native Reports →
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                'No Scan Runs match the current filter criteria.'
+              )}
             </div>
           )}
         </div>
@@ -816,8 +1158,14 @@ export default function SavedRuns({
 
       {/* TAB 2: NATIVE REPORTS */}
       {activeTab === 'native' && (
-        <div className="history-tab-pane" aria-label="Native SecAgent Reports" role="tabpanel">
-          {genericRuns.length > 0 && (
+        <div
+          id="history-panel-native"
+          className="history-tab-pane"
+          aria-label="Native SecAgent Reports"
+          aria-labelledby="history-tab-native"
+          role="tabpanel"
+        >
+          {!nativeLoading && !error && data && genericRuns.length > 0 && (
             <div className="inline-row scope-toggle" style={{ marginBottom: '0.75rem' }}>
               <span>Native report grouping:</span>
               <button
@@ -839,9 +1187,15 @@ export default function SavedRuns({
             </div>
           )}
 
-          {error && <p className="notice error" role="alert">{error}</p>}
+          {nativeLoading && (
+            <div className="loading" role="status">
+              Loading Native Reports index…
+            </div>
+          )}
 
-          {data && (
+          {!nativeLoading && error && <p className="notice error" role="alert">{error}</p>}
+
+          {!nativeLoading && !error && data && (
             <>
               <p role="status" className="caption" style={{ marginBottom: '0.5rem' }}>
                 {data.total} saved reports
@@ -933,10 +1287,33 @@ export default function SavedRuns({
 
       {/* TAB 3: SELECTED DATASET (REPORTING SNAPSHOT EXECUTIONS) */}
       {includeSelectedDataset && activeTab === 'dataset' && (
-        <div className="history-tab-pane" aria-label="Selected Dataset Execution Results" role="tabpanel">
+        <div
+          id="history-panel-dataset"
+          className="history-tab-pane"
+          aria-label="Selected Dataset Execution Results"
+          aria-labelledby="history-tab-dataset"
+          role="tabpanel"
+        >
           {renderSelectedDataset?.()}
         </div>
       )}
+
+      <aside className="advanced-reporting-strip" aria-label="Advanced Reporting views">
+        <div>
+          <strong>Advanced Reporting</strong>
+          <span className="sublabel">
+            Manifest-level summary analytics and Rule vs Judge historical comparison views.
+          </span>
+        </div>
+        <div className="inline-row" style={{ gap: 8 }}>
+          <a className="btn ghost sm" href="#overview">
+            Evaluation Overview
+          </a>
+          <a className="btn ghost sm" href="#comparisons">
+            Rule / Pi Comparison
+          </a>
+        </div>
+      </aside>
     </section>
   );
 }

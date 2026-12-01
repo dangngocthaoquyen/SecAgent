@@ -1,6 +1,5 @@
 import {useCallback,useEffect,useMemo,useRef,useState,type ChangeEvent} from 'react';
 import GenerateAndRunPrepPanel from './GenerateAndRunPrepPanel';
-import GeneratorOnlyPanel from './GeneratorOnlyPanel';
 import ScanPreviewPanel from './ScanPreviewPanel';
 import ScanResumePanel from './ScanResumePanel';
 import {
@@ -33,7 +32,6 @@ import {
  type GeneratorJudgeStatus,
  type GeneratorProviderStatus,
  type NewScanDraftState,
- type PreviewSaveRecord,
  type StageStatus,
  type TargetReadinessReport,
 } from './generatorApi';
@@ -93,6 +91,7 @@ export default function SecurityScanWizard({
  onDraftChange,
  onSelectTarget,
  onNavigate,
+ onScanActivity,
  maxPollRetries=5,
 }:{
  initialRunId?:string;
@@ -104,13 +103,13 @@ export default function SecurityScanWizard({
  onDraftChange?:(next:NewScanDraftState)=>void;
  onSelectTarget?:(targetId:string)=>void;
  onNavigate?:(next:string)=>void;
+ onScanActivity?:()=>void;
  maxPollRetries?:number;
 }={}){
  const [step,setStep]=useState<ScanStep>(initialRunId||initialWorkflowId?3:1);
  const [testSource,setTestSource]=useState<TestSource>(
-  initialSource??(initialDatasetId?'existing_dataset':(draft?.testSource??'existing_dataset')),
+  initialSource??(initialDatasetId?'existing_dataset':(draft?.testSource??'ai_generate')),
  );
- const [aiSubMode,setAiSubMode]=useState<'generate_and_run'|'generate_only'>(draft?.aiSubMode??'generate_and_run');
  const [nonce,setNonce]=useState('');
  const [secret,setSecret]=useState(()=>getEphemeralOperatorSecret());
  const [unlocked,setUnlocked]=useState(()=>Boolean(getEphemeralOperatorSecret()));
@@ -278,7 +277,11 @@ export default function SecurityScanWizard({
     scanModeDatasetIdRef.current='';
    }
    if(handoff.target_id)setSelectedTargetId(handoff.target_id);
-   if(handoff.source)setTestSource(handoff.source);
+   if(handoff.source){
+    setTestSource(handoff.source);
+   }else if(handoff.dataset_id){
+    setTestSource('existing_dataset');
+   }
    if(Array.isArray(handoff.testcase_ids)&&handoff.testcase_ids.length>0){
     setPendingTestcaseIds(handoff.testcase_ids);
     pendingTestcaseIdsRef.current=handoff.testcase_ids;
@@ -292,6 +295,9 @@ export default function SecurityScanWizard({
    if(pendingSub.dataset_id){
     setSelectedDatasetId(pendingSub.dataset_id);
     selectedDatasetIdRef.current=pendingSub.dataset_id;
+    if(!handoff?.source&&!initialSource&&!draft?.testSource){
+     setTestSource('existing_dataset');
+    }
    }
    setScanMode(pendingSub.mode);
    setScanModeExplicit(true);
@@ -451,6 +457,7 @@ export default function SecurityScanWizard({
      setActiveRunId(curr=>curr===wf.run_id?curr:wf.run_id!);
     }
     if(TERMINAL_WORKFLOW_STATUSES.has(wf.status)){
+     onScanActivity?.();
      clearActiveWorkflowId();
      setStoppingRun(false);
      stopInFlightRef.current=false;
@@ -570,7 +577,6 @@ export default function SecurityScanWizard({
   if(!onDraftChange)return;
   onDraftChange({
    testSource,
-   aiSubMode,
    selectedDatasetId,
    genConfig,
    scanMode,
@@ -584,7 +590,6 @@ export default function SecurityScanWizard({
  },[
   onDraftChange,
   testSource,
-  aiSubMode,
   selectedDatasetId,
   genConfig,
   scanMode,
@@ -927,6 +932,7 @@ export default function SecurityScanWizard({
  }
 
  function handleWorkflowStarted(wf:GenerateAndRunSnapshot){
+  onScanActivity?.();
   resetResumeState();
   setError('');
   setWorkflowSnapshot(wf);
@@ -1071,18 +1077,6 @@ export default function SecurityScanWizard({
   }
  }
 
- function handleInlineDatasetSaved(rec:PreviewSaveRecord){
-  setImportNotice(`Saved AI-generated dataset "${rec.dataset_name}" (${rec.saved_count} testcases) to Dataset Library.`);
-  if(nonce){
-   testingApi.listDatasets(secret,nonce)
-    .then(rows=>{
-     setDatasets(rows);
-     setSelectedDatasetId(rec.dataset_id);
-    })
-    .catch(()=>{});
-  }
- }
-
  async function loadPreview(modeOverride?:'live'|'offline',judgeOverride?:boolean,caseIdsOverride?:string[]){
   if(isActionLocked()||!selectedTargetId||!selectedDatasetId||!activeDatasetDetail||!nonce)return;
   const effectiveMode=modeOverride??scanMode;
@@ -1151,6 +1145,7 @@ export default function SecurityScanWizard({
    },secret,nonce);
    clearPendingScanSubmission();
    updatePendingSubmission(null);
+   onScanActivity?.();
    setRunRecord(rec);
    setActiveRunId(rec.generic_run_id);
    const st=rec.status??'completed';
@@ -1348,6 +1343,7 @@ export default function SecurityScanWizard({
     nonce,
    );
    resetResumeState();
+   onScanActivity?.();
    pollFailureCount.current=0;
    setPollConnectionLost(false);
    setPollStopped(false);
@@ -1422,9 +1418,9 @@ export default function SecurityScanWizard({
      <p>Select a configured Target, choose a test source (AI Generate, Existing Dataset, or Import), and monitor live execution progress through final results.</p>
     </div>
     <div className="scan-stepper" role="navigation" aria-label="Scan steps">
-     <span className={`step-badge ${step===1?'active':step>1?'done':''}`}>1 · Target &amp; Test Source</span>
-     <span className={`step-badge ${step===2?'active':step>2?'done':''}`}>2 · Scan Preview</span>
-     <span className={`step-badge ${step===3?'active':''}`}>3 · {isAnyActiveInStep3?'Live Progress':'Run & Results'}</span>
+     <span className={`step-badge ${step===1?'active':step>1?'done':''}`} aria-current={step===1?'step':undefined}>1 · Target &amp; Test Source</span>
+     <span className={`step-badge ${step===2?'active':step>2?'done':''}`} aria-current={step===2?'step':undefined}>2 · Scan Preview</span>
+     <span className={`step-badge ${step===3?'active':''}`} aria-current={step===3?'step':undefined}>3 · {isAnyActiveInStep3?'Live Progress':'Run & Results'}</span>
     </div>
    </div>
 
@@ -1595,20 +1591,36 @@ export default function SecurityScanWizard({
       style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(210px, 1fr))',gap:10,marginBottom:'0.95rem'}}
      >
       {([
-       {id:'ai_generate' as TestSource,title:'1. AI Generate New Testcases',desc:'Generate context-aware OWASP ASI testcases & run automatically (or preview & save).'},
-       {id:'existing_dataset' as TestSource,title:'2. Use Existing Dataset',desc:'Run any saved AI-generated or imported dataset without calling AI Generator.'},
-       {id:'import_dataset' as TestSource,title:'3. Import Testcases',desc:'Upload a JSON/JSONL/YAML testcase file directly into this scan flow.'},
-      ]).map(src=>{
+       {id:'ai_generate' as TestSource,title:'1. AI Generate New Testcases',desc:'Generate OWASP ASI testcases, automatically save the dataset, then execute and evaluate the approved scan.'},
+       {id:'existing_dataset' as TestSource,title:'2. Use Existing Dataset',desc:'Run an existing saved Test Set without calling the AI Generator.'},
+       {id:'import_dataset' as TestSource,title:'3. Import Testcases',desc:'Upload a JSON, JSONL, or YAML testcase file directly into this scan.'},
+      ]).map((src,idx,all)=>{
        const active=testSource===src.id;
        return (
         <button
          key={src.id}
+         id={`source-tab-${src.id}`}
          type="button"
          role="tab"
          aria-selected={active}
+         aria-controls={`source-panel-${src.id}`}
          data-testid={`source-tab-${src.id}`}
          disabled={isSubmissionLocked}
          onClick={()=>setTestSource(src.id)}
+         onKeyDown={e=>{
+          if(isSubmissionLocked)return;
+          if(e.key==='ArrowRight'||e.key==='ArrowDown'){
+           e.preventDefault();
+           const next=all[(idx+1)%all.length];
+           setTestSource(next.id);
+           document.getElementById(`source-tab-${next.id}`)?.focus();
+          }else if(e.key==='ArrowLeft'||e.key==='ArrowUp'){
+           e.preventDefault();
+           const prev=all[(idx-1+all.length)%all.length];
+           setTestSource(prev.id);
+           document.getElementById(`source-tab-${prev.id}`)?.focus();
+          }
+         }}
          style={{
           textAlign:'left',
           whiteSpace:'normal',
@@ -1627,106 +1639,71 @@ export default function SecurityScanWizard({
 
      {/* Source 1: AI Generate New Testcases */}
      {testSource==='ai_generate'&&(
-      <div className="card" data-testid="source-panel-ai_generate">
+      <div
+       className="card"
+       id="source-panel-ai_generate"
+       role="tabpanel"
+       aria-labelledby="source-tab-ai_generate"
+       data-testid="source-panel-ai_generate"
+      >
        <div className="card-head-row" style={{marginBottom:'0.75rem'}}>
         <div>
-         <h3 style={{margin:0}}>AI Generate New Testcases</h3>
+         <h3 style={{margin:0}}>AI Generate &amp; Run</h3>
          <p className="caption" style={{margin:'4px 0 0'}}>
-          Generate &amp; Run transitions directly into the shared Live Scan Progress &amp; Results view.
+          Creates tailored testcases, saves an auto-named Test Set automatically, and launches evaluation cleanly into Live Progress &amp; Results.
          </p>
-        </div>
-        <div role="group" aria-label="AI generation mode" style={{display:'flex',gap:8}}>
-         <button
-          type="button"
-          className={aiSubMode==='generate_and_run'?'btn primary sm':'btn ghost sm'}
-          data-testid="ai-submode-generate_and_run"
-          aria-pressed={aiSubMode==='generate_and_run'}
-          onClick={()=>setAiSubMode('generate_and_run')}
-         >
-          Generate &amp; Run
-         </button>
-         <button
-          type="button"
-          className={aiSubMode==='generate_only'?'btn primary sm':'btn ghost sm'}
-          data-testid="ai-submode-generate_only"
-          aria-pressed={aiSubMode==='generate_only'}
-          onClick={()=>setAiSubMode('generate_only')}
-         >
-          Generate Only (Preview &amp; Save)
-         </button>
         </div>
        </div>
 
-       {aiSubMode==='generate_and_run'?(
-        <GenerateAndRunPrepPanel
-         targets={targets}
-         config={genConfig}
-         onChangeConfig={next=>{
-          setGenConfig(next);
-          if(next.targetId&&next.targetId!==selectedTargetId){
-           setSelectedTargetId(next.targetId);
-           onSelectTarget?.(next.targetId);
-          }
-         }}
-         nonce={nonce}
-         secret={secret}
-         generateAndRunAvailable={genAndRunAvailable}
-         providerStatus={genProviderStatus}
-         judgeStatus={genJudgeStatus}
-         providerStatusError={genProviderError}
-         readiness={genReadiness}
-         readinessLoading={genReadinessLoading}
-         readinessError={genReadinessError}
-         onCheckReadiness={handleCheckGenReadiness}
-         onSwitchToGenerateOnly={()=>setAiSubMode('generate_only')}
-         onSwitchToRunExisting={()=>setTestSource('existing_dataset')}
-         onOpenDatasetLibrary={()=>{if(onNavigate)onNavigate('datasets');else location.hash='datasets';}}
-         onOpenRunReport={rid=>{void openExistingRun(rid);}}
-         onWorkflowStarted={handleWorkflowStarted}
-         onOpenActiveWorkflow={openActiveExecution}
-         externalActiveReservation={activeTargetReservation}
-         compactMode={true}
-         hideInlinePipeline={true}
-         initialEvaluationMode={genEvalMode}
-         initialEvaluationModeExplicit={genEvalModeExplicit}
-         onChangeEvaluationMode={next=>{
-          setGenEvalMode(next);
-          setGenEvalModeExplicit(true);
-         }}
-        />
-       ):(
-        <GeneratorOnlyPanel
-         targets={targets}
-         config={genConfig}
-         onChangeConfig={next=>{
-          setGenConfig(next);
-          if(next.targetId&&next.targetId!==selectedTargetId){
-           setSelectedTargetId(next.targetId);
-           onSelectTarget?.(next.targetId);
-          }
-         }}
-         nonce={nonce}
-         secret={secret}
-         providerStatus={genProviderStatus}
-         providerStatusError={genProviderError}
-         readiness={genReadiness}
-         readinessLoading={genReadinessLoading}
-         readinessError={genReadinessError}
-         onCheckReadiness={handleCheckGenReadiness}
-         onDatasetSaved={handleInlineDatasetSaved}
-         onOpenDatasetLibrary={()=>{if(onNavigate)onNavigate('datasets');else location.hash='datasets';}}
-         compactMode={true}
-        />
-       )}
+       <GenerateAndRunPrepPanel
+        targets={targets}
+        config={genConfig}
+        onChangeConfig={next=>{
+         setGenConfig(next);
+         if(next.targetId&&next.targetId!==selectedTargetId){
+          setSelectedTargetId(next.targetId);
+          onSelectTarget?.(next.targetId);
+         }
+        }}
+        nonce={nonce}
+        secret={secret}
+        generateAndRunAvailable={genAndRunAvailable}
+        providerStatus={genProviderStatus}
+        judgeStatus={genJudgeStatus}
+        providerStatusError={genProviderError}
+        readiness={genReadiness}
+        readinessLoading={genReadinessLoading}
+        readinessError={genReadinessError}
+        onCheckReadiness={handleCheckGenReadiness}
+        onSwitchToRunExisting={()=>setTestSource('existing_dataset')}
+        onOpenDatasetLibrary={()=>{if(onNavigate)onNavigate('datasets');else location.hash='datasets';}}
+        onOpenRunReport={rid=>{void openExistingRun(rid);}}
+        onWorkflowStarted={handleWorkflowStarted}
+        onOpenActiveWorkflow={openActiveExecution}
+        externalActiveReservation={activeTargetReservation}
+        compactMode={true}
+        hideInlinePipeline={true}
+        initialEvaluationMode={genEvalMode}
+        initialEvaluationModeExplicit={genEvalModeExplicit}
+        onChangeEvaluationMode={next=>{
+         setGenEvalMode(next);
+         setGenEvalModeExplicit(true);
+        }}
+       />
       </div>
      )}
 
      {/* Source 2: Use Existing Dataset */}
      {testSource==='existing_dataset'&&(
-      <>
+      <div id="source-panel-existing_dataset" role="tabpanel" aria-labelledby="source-tab-existing_dataset">
        <div className="card">
         <div className="card-head-row">
-         <h3>Test Dataset</h3>
+         <div>
+          <h3 style={{margin:0}}>Test Set Selection</h3>
+          <p className="caption" style={{margin:'4px 0 0'}}>
+           Choose an existing saved or imported Test Set, verify readiness in Step 2 Preview, then start scanning.
+          </p>
+         </div>
          <div style={{display:'flex',gap:8}}>
           <button type="button" className="btn ghost sm" onClick={()=>setTestSource('import_dataset')}>
            Import Testcases →
@@ -1738,6 +1715,7 @@ export default function SecurityScanWizard({
          <select
           id="scan-dataset-select"
           value={selectedDatasetId}
+          aria-describedby={scanModeNotice?'scan-mode-notice':undefined}
           disabled={isSubmissionLocked}
           onChange={e=>{
            if(isActionLocked())return;
@@ -1799,7 +1777,7 @@ export default function SecurityScanWizard({
          </div>
         )}
         {scanModeNotice&&(
-         <div className="notice info" role="status" data-testid="scan-mode-notice" style={{marginTop:'0.75rem'}}>
+         <div id="scan-mode-notice" className="notice info" role="status" data-testid="scan-mode-notice" style={{marginTop:'0.75rem'}}>
           {scanModeNotice}
          </div>
         )}
@@ -1833,27 +1811,34 @@ export default function SecurityScanWizard({
          {busy?'Checking Readiness...':'Continue to Scan Preview →'}
         </button>
        </div>
-      </>
+      </div>
      )}
 
      {/* Source 3: Inline Import Testcases */}
      {testSource==='import_dataset'&&(
-      <div className="card" data-testid="inline-import-panel">
+      <div
+       className="card"
+       id="source-panel-import_dataset"
+       role="tabpanel"
+       aria-labelledby="source-tab-import_dataset"
+       data-testid="inline-import-panel"
+      >
        <div className="card-head-row">
         <div>
          <h3 style={{margin:0}}>Import Testcase File</h3>
-         <p className="caption" style={{margin:'4px 0 0'}}>
-          Upload a SecAgent JSON envelope or Promptfoo export (max 5 MB, up to 100 cases). The imported dataset is automatically selected for Scan Preview.
+         <p id="inline-import-help" className="caption" style={{margin:'4px 0 0'}}>
+          Upload a SecAgent JSON envelope or Promptfoo export (max 5 MB, up to 100 cases). The imported Test Set is selected automatically for Scan Preview.
          </p>
         </div>
         <a className="btn ghost sm" href="#datasets">Open Dataset Library →</a>
        </div>
-       {importError&&<div className="notice error" role="alert" style={{marginTop:'0.65rem'}}>{importError}</div>}
+       {importError&&<div id="inline-import-error" className="notice error" role="alert" style={{marginTop:'0.65rem'}}>{importError}</div>}
        <div style={{marginTop:'0.75rem',display:'flex',gap:10,alignItems:'center',flexWrap:'wrap'}}>
         <input
          ref={importInputRef}
          type="file"
          aria-label="Upload testcase dataset file"
+         aria-describedby={importError?'inline-import-help inline-import-error':'inline-import-help'}
          accept=".json,.jsonl,.yaml,.yml,application/json"
          disabled={importBusy||!nonce}
          onChange={e=>{void handleInlineImportFile(e);}}

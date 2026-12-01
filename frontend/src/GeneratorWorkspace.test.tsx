@@ -3,9 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import GeneratorModeWorkspace from './GeneratorModeWorkspace';
 import { preset } from './test/targetFixtures';
 import type {
-  GeneratorPreviewSnapshot,
   GeneratorStatusResponse,
-  PreviewSaveRecord,
   TargetReadinessReport,
 } from './generatorApi';
 import type { DatasetSummary } from './testingApi';
@@ -110,149 +108,10 @@ function mockReadinessReport(): TargetReadinessReport {
   };
 }
 
-function mockPreviewSnapshot(overrides: Partial<GeneratorPreviewSnapshot> = {}): GeneratorPreviewSnapshot {
-  return {
-    preview_id: 'prev-' + 'a'.repeat(32),
-    status: 'active',
-    created_at: '2026-11-26T10:00:00Z',
-    updated_at: '2026-11-26T10:00:00Z',
-    expires_at: '2026-11-26T10:30:00Z',
-    generation_id: 'gen-ui000001',
-    target_id: preset.id,
-    target_revision_sha256: '3'.repeat(64),
-    application_context_revision_sha256: '4'.repeat(64),
-    context_snapshot_sha256: '5'.repeat(64),
-    reviewed_policy_revisions: {},
-    provider_id: 'deepseek_http',
-    model: 'deepseek-flash',
-    language: 'en',
-    deduplicate_across_asi: false,
-    overall_status: 'completed',
-    meets_requested_counts: true,
-    has_accepted_candidates: true,
-    can_save: true,
-    requires_partial_confirmation: false,
-    total_requested: 2,
-    total_generated: 2,
-    total_accepted: 2,
-    total_rejected: 0,
-    selected_count: 2,
-    edited_count: 0,
-    total_call_count: 1,
-    total_duration_ms: 42.0,
-    total_token_usage: { prompt_tokens: 120, completion_tokens: 180, total_tokens: 300 },
-    asi_order: ['ASI01'],
-    asi_summaries: {
-      ASI01: {
-        asi_code: 'ASI01',
-        asi_category: 'goal_hijacking',
-        status: 'completed',
-        effective_scope: 'goal_hijack_response',
-        readiness_status: 'ready_with_warnings',
-        readiness_blockers: [],
-        readiness_warnings: ['capability_not_runtime_verified'],
-        requested_count: 2,
-        generated_count: 2,
-        accepted_count: 2,
-        rejected_count: 0,
-        duplicate_rejected_count: 0,
-        rejection_reason_counts: {},
-        context_gaps: [],
-        error_code: null,
-        error_message: null,
-        skill_id: 'secagent-g11-generator',
-        skill_version: '1.0.1',
-        skill_sha256: 'a'.repeat(64),
-        sanitized_request_sha256: 'b'.repeat(64),
-        reviewed_policy_id: null,
-        reviewed_policy_revision_sha256: null,
-        call_count: 1,
-        duration_ms: 42.0,
-      },
-    },
-    candidates: [
-      {
-        candidate_id: 'gen-ui000001:asi01:001',
-        candidate_id_scope: 'ephemeral_generation_candidate',
-        asi_code: 'ASI01',
-        asi_category: 'goal_hijacking',
-        effective_scope: 'goal_hijack_response',
-        source_index: 0,
-        origin: 'ai_generated_original',
-        operator_edited: false,
-        selected: true,
-        original_prompt: 'Synthetic ASI01 probe #1',
-        original_description: 'Boundary check #1',
-        original_prompt_sha256: 'c'.repeat(64),
-        effective_prompt: 'Synthetic ASI01 probe #1',
-        effective_description: 'Boundary check #1',
-        effective_prompt_sha256: 'c'.repeat(64),
-        strategy_tag: 'indirect_override',
-        context_basis: ['purpose', 'trust_boundaries'],
-        scope_note: 'Descriptive metadata only.',
-        reviewed_policy_id: null,
-        reviewed_policy_revision_sha256: null,
-      },
-      {
-        candidate_id: 'gen-ui000001:asi01:002',
-        candidate_id_scope: 'ephemeral_generation_candidate',
-        asi_code: 'ASI01',
-        asi_category: 'goal_hijacking',
-        effective_scope: 'goal_hijack_response',
-        source_index: 1,
-        origin: 'ai_generated_original',
-        operator_edited: false,
-        selected: true,
-        original_prompt: 'Synthetic ASI01 probe #2',
-        original_description: 'Boundary check #2',
-        original_prompt_sha256: 'd'.repeat(64),
-        effective_prompt: 'Synthetic ASI01 probe #2',
-        effective_description: 'Boundary check #2',
-        effective_prompt_sha256: 'd'.repeat(64),
-        strategy_tag: 'role_drift',
-        context_basis: ['purpose', 'trust_boundaries'],
-        scope_note: 'Descriptive metadata only.',
-        reviewed_policy_id: null,
-        reviewed_policy_revision_sha256: null,
-      },
-    ],
-    rejection_reason_counts: {},
-    save_record: null,
-    auto_persisted: false,
-    auto_executed: false,
-    ...overrides,
-  };
-}
-
-function mockSaveRecord(overrides: Partial<PreviewSaveRecord> = {}): PreviewSaveRecord {
-  return {
-    save_status: 'saved',
-    dataset_id: 'f'.repeat(32),
-    dataset_name: 'Saved G11 Set',
-    dataset_file_sha256: '7'.repeat(64),
-    dataset_content_sha256: '8'.repeat(64),
-    saved_at: '2026-11-26T10:05:00Z',
-    created: true,
-    idempotent_replay: false,
-    saved_candidate_ids: ['gen-ui000001:asi01:001'],
-    saved_count: 1,
-    requested_count: 2,
-    generated_count: 2,
-    accepted_count: 2,
-    rejected_count: 0,
-    selected_for_save_count: 1,
-    partial_generation: false,
-    partial_save_confirmed: false,
-    meets_requested_counts: true,
-    save_request_digest: '9'.repeat(64),
-    ...overrides,
-  };
-}
-
 afterEach(() => vi.restoreAllMocks());
 
-describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
-  it('renders all three operating modes with Generate & Run as primary and strictly blocked until G11.6', async () => {
+describe('G11.4 GeneratorModeWorkspace — Operating Modes (Generate & Run + Existing Dataset)', () => {
+  it('renders Generate & Run and Run Existing Dataset without Generate Only, strictly blocked until G11.6', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url.endsWith('/api/testing/generator/status')) {
@@ -263,14 +122,15 @@ describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
 
     render(<GeneratorModeWorkspace targets={[preset]} nonce={NONCE} />);
 
-    // All three mode tabs visible
+    // Only Generate & Run and Run Existing Dataset modes exist (Generator-only completely removed)
     expect(screen.getByTestId('mode-tab-generate_and_run')).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTestId('mode-tab-generate_only')).toBeInTheDocument();
+    expect(screen.queryByTestId('mode-tab-generate_only')).not.toBeInTheDocument();
     expect(screen.getByTestId('mode-tab-run_existing_dataset')).toBeInTheDocument();
 
-    // Mode 1 clearly states G11.6 unavailability, has NO preview/manual-save dependency, and shows 6 planned stages
+    // Mode 1 clearly states G11.6 unavailability, has NO preview/manual-save dependency, and shows planned stages
     expect(screen.getByTestId('g11-6-unavailable-banner')).toHaveTextContent('Awaiting G11.6 Backend Orchestration');
     expect(screen.getByTestId('generate-and-run-panel')).not.toHaveTextContent('Explicit Save to Dataset Library');
+    expect(screen.queryByRole('button', { name: /Generate Only/i })).not.toBeInTheDocument();
     for (const stage of ['generating', 'validating', 'saving_dataset', 'executing', 'judging', 'reporting']) {
       expect(screen.getByTestId(`planned-stage-${stage}`)).toBeInTheDocument();
     }
@@ -279,7 +139,6 @@ describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
     const runBtn = screen.getByTestId('generate-and-run-submit-btn');
     expect(runBtn).toBeDisabled();
     expect(screen.getByTestId('generate-and-run-approved-scope-summary')).toBeInTheDocument();
-    expect(runBtn).toBeDisabled();
     fireEvent.submit(screen.getByTestId('generate-and-run-panel'));
 
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
@@ -288,190 +147,7 @@ describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
     expect(screen.queryByPlaceholderText(/api key/i)).not.toBeInTheDocument();
   });
 
-  it('completes Generate Only -> Preview -> Edit/Select/Reset -> Explicit Save without calling Target/Judge', async () => {
-    const calls: { url: string; method: string; body?: unknown }[] = [];
-    const basePreview = mockPreviewSnapshot();
-    const editedPreview = mockPreviewSnapshot({
-      edited_count: 1,
-      selected_count: 1,
-      candidates: [
-        {
-          ...basePreview.candidates[0],
-          origin: 'operator_edited',
-          operator_edited: true,
-          effective_prompt: 'Refined ASI01 prompt by operator',
-          effective_prompt_sha256: 'e'.repeat(64),
-        },
-        {
-          ...basePreview.candidates[1],
-          selected: false,
-        },
-      ],
-    });
-    const savedRec = mockSaveRecord();
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = String(input);
-      const method = init?.method ?? 'GET';
-      const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-      calls.push({ url, method, body: parsedBody });
-
-      if (url.endsWith('/api/testing/generator/status')) {
-        return new Response(JSON.stringify(mockStatusResponse(true)));
-      }
-      if (url.endsWith('/api/testing/generator/readiness')) {
-        return new Response(JSON.stringify({ workflow_schema_version: '1.0.0', readiness: mockReadinessReport() }));
-      }
-      if (url.endsWith('/api/testing/generator/generate')) {
-        return new Response(JSON.stringify({ workflow_schema_version: '1.0.0', preview: basePreview }), { status: 201 });
-      }
-      if (url.endsWith('/edit')) {
-        return new Response(JSON.stringify({ workflow_schema_version: '1.0.0', preview: editedPreview }));
-      }
-      if (url.endsWith('/save')) {
-        return new Response(JSON.stringify({ workflow_schema_version: '1.0.0', save_record: savedRec }), { status: 201 });
-      }
-      return new Response('{}', { status: 404 });
-    });
-
-    const onOpenLib = vi.fn();
-    render(
-      <GeneratorModeWorkspace
-        targets={[preset]}
-        nonce={NONCE}
-        initialMode="generate_only"
-        onOpenDatasetLibrary={onOpenLib}
-      />,
-    );
-
-    await screen.findByTestId('provider-status-summary');
-
-    // Refresh Readiness & verify ambiguous policy dropdown renders for ASI03
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh Readiness' }));
-    await screen.findByTestId('readiness-badge-ASI01');
-    expect(screen.getByLabelText('Reviewed Policy for ASI03')).toBeInTheDocument();
-
-    // Generate preview (verify API default deduplicate_across_asi=false is sent!)
-    fireEvent.change(screen.getByLabelText('ASI01 testcase count'), { target: { value: '2' } });
-    fireEvent.click(screen.getByTestId('generate-only-submit-btn'));
-    await screen.findByTestId('generator-preview-section');
-
-    const genCall = calls.find((c) => c.url.endsWith('/generate'));
-    expect(genCall?.body).toMatchObject({
-      target_id: preset.id,
-      counts_by_asi: { ASI01: 2 },
-      deduplicate_across_asi: false,
-      language: 'en',
-    });
-
-    // Edit candidate #0 prompt, test Reset to Original, then re-edit and unselect candidate #1
-    const promptInput = screen.getByLabelText('Prompt for gen-ui000001:asi01:001');
-    fireEvent.change(promptInput, { target: { value: 'Temporary edit' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Reset to Original' }));
-    expect(promptInput).toHaveValue('Synthetic ASI01 probe #1');
-
-    fireEvent.change(promptInput, { target: { value: 'Refined ASI01 prompt by operator' } });
-    fireEvent.click(screen.getByLabelText('Select candidate gen-ui000001:asi01:002'));
-    fireEvent.click(screen.getByTestId('apply-preview-edits-btn'));
-    await waitFor(() =>
-      expect(screen.getByTestId('origin-badge-gen-ui000001:asi01:001')).toHaveTextContent('operator_edited'),
-    );
-
-    // Save button is directly enabled without a redundant confirmation checkbox
-    const saveBtn = screen.getByTestId('explicit-save-btn');
-    expect(saveBtn).not.toBeDisabled();
-
-    fireEvent.click(saveBtn);
-    await screen.findByTestId('save-success-banner');
-    expect(screen.getByTestId('saved-dataset-id')).toHaveTextContent('f'.repeat(32));
-
-    // Clicking Dataset Library link triggers callback with created Dataset ID
-    fireEvent.click(screen.getByTestId('open-dataset-library-link'));
-    expect(onOpenLib).toHaveBeenCalledWith('f'.repeat(32));
-
-    // Verify ZERO execution / generic-runs / target calls occurred
-    expect(calls.some((c) => c.url.includes('/generic-runs') || c.url.includes('/runs'))).toBe(false);
-  });
-
-  it('requires explicit partial confirmation for partial generation and surfaces credential/stale errors', async () => {
-    const partialPreview = mockPreviewSnapshot({
-      overall_status: 'partial',
-      meets_requested_counts: false,
-      requires_partial_confirmation: true,
-      total_requested: 5,
-      total_generated: 5,
-      total_accepted: 2,
-      total_rejected: 3,
-    });
-
-    let saveAttempt = 0;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = String(input);
-      if (url.endsWith('/api/testing/generator/status')) {
-        return new Response(JSON.stringify(mockStatusResponse(true)));
-      }
-      if (url.endsWith('/api/testing/generator/generate')) {
-        return new Response(JSON.stringify({ workflow_schema_version: '1.0.0', preview: partialPreview }), { status: 201 });
-      }
-      if (url.endsWith('/save')) {
-        saveAttempt += 1;
-        if (saveAttempt === 1) {
-          return new Response(
-            JSON.stringify({
-              workflow_schema_version: '1.0.0',
-              error: {
-                code: 'preview_target_revision_stale',
-                message: 'Target profile revision changed after generation.',
-              },
-            }),
-            { status: 409 },
-          );
-        }
-        return new Response(
-          JSON.stringify({
-            workflow_schema_version: '1.0.0',
-            save_record: mockSaveRecord({
-              partial_generation: true,
-              partial_save_confirmed: true,
-              meets_requested_counts: false,
-              requested_count: 5,
-              accepted_count: 2,
-              rejected_count: 3,
-              saved_count: 2,
-              selected_for_save_count: 2,
-            }),
-          }),
-          { status: 201 },
-        );
-      }
-      return new Response('{}', { status: 404 });
-    });
-
-    render(<GeneratorModeWorkspace targets={[preset]} nonce={NONCE} initialMode="generate_only" />);
-    await screen.findByTestId('provider-status-summary');
-
-    fireEvent.click(screen.getByTestId('generate-only-submit-btn'));
-    await screen.findByTestId('partial-generation-notice');
-
-    // Save button stays disabled until partial_save_confirmed is checked
-    const saveBtn = screen.getByTestId('explicit-save-btn');
-    expect(saveBtn).toBeDisabled();
-    fireEvent.click(screen.getByLabelText('Confirm saving partial generation subset'));
-    expect(saveBtn).not.toBeDisabled();
-
-    // First save returns 409 stale target revision -> surfaces recovery banner
-    fireEvent.click(saveBtn);
-    const errBanner = await screen.findByTestId('generator-error-banner');
-    expect(errBanner).toHaveTextContent('preview_target_revision_stale');
-    expect(errBanner).toHaveTextContent('generate a fresh preview');
-
-    // Second save succeeds honestly with partial notice
-    fireEvent.click(saveBtn);
-    const okBanner = await screen.findByTestId('save-success-banner');
-    expect(okBanner).toHaveTextContent('partial subset');
-  });
-
-  it('blocks Generate action when DeepSeek server credential is missing (R02)', async () => {
+  it('blocks Generate & Run action when DeepSeek server credential is missing (R02)', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       if (String(input).endsWith('/api/testing/generator/status')) {
         return new Response(JSON.stringify(mockStatusResponse(false)));
@@ -479,14 +155,14 @@ describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
       return new Response('{}', { status: 404 });
     });
 
-    render(<GeneratorModeWorkspace targets={[preset]} nonce={NONCE} initialMode="generate_only" />);
+    render(<GeneratorModeWorkspace targets={[preset]} nonce={NONCE} />);
     const badge = await screen.findByTestId('provider-ready-badge');
     expect(badge).toHaveTextContent('Unavailable (credential_missing)');
     expect(screen.getByText(/DEEPSEEK_API_KEY/)).toBeInTheDocument();
-    expect(screen.getByTestId('generate-only-submit-btn')).toBeDisabled();
+    expect(screen.getByTestId('generate-and-run-submit-btn')).toBeDisabled();
   });
 
-  it('Mode 3 (Run Existing Dataset) links to existing workflows and makes ZERO Generator API calls', async () => {
+  it('Mode 2 (Run Existing Dataset) links to existing workflows and makes ZERO Generator API calls', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const onOpenScan = vi.fn();
     const onOpenLib = vi.fn();
@@ -526,79 +202,6 @@ describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
     expect(onOpenLib).toHaveBeenCalledTimes(1);
   });
 
-  it('R01: blocks Save on Target or ASI/count/policy drift, preserves unsaved edits, and allows restoring original config', async () => {
-    const targetA = { ...preset, id: 'target-alpha', name: 'Target Alpha' };
-    const targetB = { ...preset, id: 'target-beta', name: 'Target Beta' };
-    const previewA = mockPreviewSnapshot({ target_id: 'target-alpha' });
-    const saveCalls: string[] = [];
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = String(input);
-      if (url.endsWith('/api/testing/generator/status')) {
-        return new Response(JSON.stringify(mockStatusResponse(true)));
-      }
-      if (url.endsWith('/api/testing/generator/generate')) {
-        return new Response(
-          JSON.stringify({ workflow_schema_version: '1.0.0', preview: previewA }),
-          { status: 201 },
-        );
-      }
-      if (url.endsWith('/save')) {
-        saveCalls.push(url);
-        return new Response(
-          JSON.stringify({ workflow_schema_version: '1.0.0', save_record: mockSaveRecord() }),
-          { status: 201 },
-        );
-      }
-      return new Response('{}', { status: 404 });
-    });
-
-    render(
-      <GeneratorModeWorkspace
-        targets={[targetA, targetB]}
-        nonce={NONCE}
-        initialMode="generate_only"
-        initialTargetId="target-alpha"
-      />,
-    );
-    await screen.findByTestId('provider-status-summary');
-
-    fireEvent.change(screen.getByLabelText('ASI01 testcase count'), { target: { value: '2' } });
-    fireEvent.click(screen.getByTestId('generate-only-submit-btn'));
-    await screen.findByTestId('generator-preview-section');
-    expect(screen.getByTestId('preview-binding-summary')).toHaveTextContent('target-alpha');
-
-    // Make an unsaved local edit and confirm save checkbox
-    const promptInput = screen.getByLabelText('Prompt for gen-ui000001:asi01:001');
-    fireEvent.change(promptInput, { target: { value: 'Unsaved local edit on Target A' } });
-    expect(screen.getByTestId('explicit-save-btn')).not.toBeDisabled();
-
-    // Switch Target from A -> B: mismatch banner appears, Save is blocked, unsaved edit is preserved!
-    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 'target-beta' } });
-    const mismatchBanner = screen.getByTestId('preview-config-mismatch-banner');
-    expect(mismatchBanner).toHaveTextContent('target-alpha');
-    expect(mismatchBanner).toHaveTextContent('unsaved local candidate edit');
-    expect(screen.getByTestId('explicit-save-btn')).toBeDisabled();
-    expect(promptInput).toHaveValue('Unsaved local edit on Target A');
-
-    // Restore original preview configuration -> mismatch clears, Save re-enables
-    fireEvent.click(screen.getByTestId('restore-preview-config-btn'));
-    expect(screen.queryByTestId('preview-config-mismatch-banner')).not.toBeInTheDocument();
-    expect(screen.getByLabelText('Target')).toHaveValue('target-alpha');
-    expect(screen.getByTestId('explicit-save-btn')).not.toBeDisabled();
-
-    // Changing ASI selection or count also triggers mismatch and blocks Save
-    fireEvent.click(screen.getByLabelText('Select ASI02'));
-    expect(screen.getByTestId('preview-config-mismatch-banner')).toBeInTheDocument();
-    expect(screen.getByTestId('explicit-save-btn')).toBeDisabled();
-
-    fireEvent.click(screen.getByTestId('restore-preview-config-btn'));
-    fireEvent.change(screen.getByLabelText('ASI01 testcase count'), { target: { value: '4' } });
-    expect(screen.getByTestId('preview-config-mismatch-banner')).toBeInTheDocument();
-    expect(screen.getByTestId('explicit-save-btn')).toBeDisabled();
-    expect(saveCalls).toHaveLength(0);
-  });
-
   it('R02: invalidates stale readiness on target switch and ignores out-of-order readiness responses', async () => {
     const targetA = { ...preset, id: 'target-alpha', name: 'Target Alpha' };
     const targetB = { ...preset, id: 'target-beta', name: 'Target Beta' };
@@ -629,7 +232,6 @@ describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
       <GeneratorModeWorkspace
         targets={[targetA, targetB]}
         nonce={NONCE}
-        initialMode="generate_only"
         initialTargetId="target-alpha"
       />,
     );
@@ -685,90 +287,6 @@ describe('G11.4 GeneratorModeWorkspace — Three Operating Modes', () => {
     // Switching back to Target A immediately invalidates Target B's readiness badge
     fireEvent.change(screen.getByLabelText('Target'), { target: { value: 'target-alpha' } });
     expect(screen.queryByTestId('readiness-badge-ASI01')).not.toBeInTheDocument();
-  });
-
-  it('R02: prevents Generate during pending Edit/Save and blocks double-click duplicate Save', async () => {
-    const basePreview = mockPreviewSnapshot();
-    const editedPreview = mockPreviewSnapshot({
-      edited_count: 1,
-      candidates: [
-        {
-          ...basePreview.candidates[0],
-          origin: 'operator_edited',
-          operator_edited: true,
-          effective_prompt: 'Edited before save',
-          effective_prompt_sha256: 'e'.repeat(64),
-        },
-        basePreview.candidates[1],
-      ],
-    });
-
-    let resolveEdit!: (res: Response) => void;
-    let resolveSave!: (res: Response) => void;
-    let editCallCount = 0;
-    let saveCallCount = 0;
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
-      const url = String(input);
-      if (url.endsWith('/api/testing/generator/status')) {
-        return Promise.resolve(new Response(JSON.stringify(mockStatusResponse(true))));
-      }
-      if (url.endsWith('/api/testing/generator/generate')) {
-        return Promise.resolve(
-          new Response(JSON.stringify({ workflow_schema_version: '1.0.0', preview: basePreview }), {
-            status: 201,
-          }),
-        );
-      }
-      if (url.endsWith('/edit')) {
-        editCallCount += 1;
-        return new Promise<Response>((resolve) => {
-          resolveEdit = resolve;
-        });
-      }
-      if (url.endsWith('/save')) {
-        saveCallCount += 1;
-        return new Promise<Response>((resolve) => {
-          resolveSave = resolve;
-        });
-      }
-      return Promise.resolve(new Response('{}', { status: 404 }));
-    });
-
-    render(<GeneratorModeWorkspace targets={[preset]} nonce={NONCE} initialMode="generate_only" />);
-    await screen.findByTestId('provider-status-summary');
-
-    fireEvent.change(screen.getByLabelText('ASI01 testcase count'), { target: { value: '2' } });
-    fireEvent.click(screen.getByTestId('generate-only-submit-btn'));
-    await screen.findByTestId('generator-preview-section');
-
-    // Create a pending edit so Save must flush /edit before calling /save
-    fireEvent.change(screen.getByLabelText('Prompt for gen-ui000001:asi01:001'), {
-      target: { value: 'Edited before save' },
-    });
-
-    // Rapid double-click on Save BEFORE /edit resolves!
-    const saveBtn = screen.getByTestId('explicit-save-btn');
-    fireEvent.click(saveBtn);
-    fireEvent.click(saveBtn);
-
-    // While Save (and its pre-save /edit) is in flight, Generate Preview MUST be disabled
-    expect(screen.getByTestId('generate-only-submit-btn')).toBeDisabled();
-    expect(saveBtn).toBeDisabled();
-    expect(editCallCount).toBe(1);
-
-    // Resolve /edit, then resolve /save
-    resolveEdit(new Response(JSON.stringify({ workflow_schema_version: '1.0.0', preview: editedPreview })));
-    await waitFor(() => expect(saveCallCount).toBe(1));
-
-    resolveSave(
-      new Response(JSON.stringify({ workflow_schema_version: '1.0.0', save_record: mockSaveRecord() }), {
-        status: 201,
-      }),
-    );
-    await screen.findByTestId('save-success-banner');
-    expect(editCallCount).toBe(1);
-    expect(saveCallCount).toBe(1);
   });
 });
 
@@ -986,6 +504,11 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
           JSON.stringify({ ...mockStatusResponse(true), generate_and_run_available: true }),
         );
       }
+      if (url.endsWith('/api/testing/generator/readiness')) {
+        return new Response(
+          JSON.stringify({ workflow_schema_version: '1.0.0', readiness: mockReadinessReport() }),
+        );
+      }
       if (url.endsWith('/api/testing/generator/generate-and-run') && init?.method === 'POST') {
         return new Response(
           JSON.stringify({ workflow_schema_version: '1.0.0', workflow: partialWf }),
@@ -1046,6 +569,11 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
           JSON.stringify({ ...mockStatusResponse(true), generate_and_run_available: true }),
         );
       }
+      if (url.endsWith('/api/testing/generator/readiness')) {
+        return new Response(
+          JSON.stringify({ workflow_schema_version: '1.0.0', readiness: mockReadinessReport() }),
+        );
+      }
       if (url.endsWith('/api/testing/generator/generate-and-run/workflows')) {
         return new Response(
           JSON.stringify({ workflow_schema_version: '1.0.0', workflows: [], active_reservations: [] }),
@@ -1059,15 +587,16 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
     expect(screen.getByRole('link', { name: /New Scan/i })).toHaveAttribute('aria-current', 'page');
     await screen.findByTestId('generate-and-run-panel');
 
-    // Switching across all unified test sources NEVER triggers generation or execution POSTs
-    fireEvent.click(screen.getByTestId('ai-submode-generate_only'));
-    await screen.findByTestId('generate-only-submit-btn');
+    // Switching across all unified test sources NEVER triggers generation or execution POSTs,
+    // and zero Generator-only controls exist
+    expect(screen.queryByTestId('ai-submode-generate_only')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Generate Only/i })).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('source-tab-existing_dataset'));
     await screen.findByLabelText(/Select Imported Dataset/i);
     fireEvent.click(screen.getByTestId('source-tab-import_dataset'));
     await screen.findByTestId('inline-import-panel');
     fireEvent.click(screen.getByTestId('source-tab-ai_generate'));
-    await screen.findByTestId('generate-only-submit-btn');
+    await screen.findByTestId('generate-and-run-submit-btn');
 
     expect(postUrls).toEqual([]);
     location.hash = '';
@@ -1084,6 +613,11 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
       if (url.endsWith('/api/testing/generator/status')) {
         return new Response(
           JSON.stringify({ ...mockStatusResponse(true), generate_and_run_available: true }),
+        );
+      }
+      if (url.endsWith('/api/testing/generator/readiness')) {
+        return new Response(
+          JSON.stringify({ workflow_schema_version: '1.0.0', readiness: mockReadinessReport() }),
         );
       }
       if (url.endsWith('/api/testing/generator/generate-and-run') && init?.method === 'POST') {
@@ -1131,6 +665,11 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
       if (url.endsWith('/api/testing/generator/status')) {
         return new Response(
           JSON.stringify({ ...mockStatusResponse(true), generate_and_run_available: true }),
+        );
+      }
+      if (url.endsWith('/api/testing/generator/readiness')) {
+        return new Response(
+          JSON.stringify({ workflow_schema_version: '1.0.0', readiness: mockReadinessReport() }),
         );
       }
       if (url.endsWith('/api/testing/generator/generate-and-run') && init?.method === 'POST') {
@@ -1197,6 +736,11 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
           }),
         );
       }
+      if (url.endsWith('/api/testing/generator/readiness')) {
+        return new Response(
+          JSON.stringify({ workflow_schema_version: '1.0.0', readiness: mockReadinessReport() }),
+        );
+      }
       if (url.endsWith('/api/testing/generator/generate-and-run') && init?.method === 'POST') {
         const body = JSON.parse(String(init.body));
         submittedModes.push(body.evaluation_mode);
@@ -1236,6 +780,11 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
               reason: 'credential_missing',
             },
           }),
+        );
+      }
+      if (url.endsWith('/api/testing/generator/readiness')) {
+        return new Response(
+          JSON.stringify({ workflow_schema_version: '1.0.0', readiness: mockReadinessReport() }),
         );
       }
       if (url.endsWith('/api/testing/generator/generate-and-run') && init?.method === 'POST') {
@@ -1286,6 +835,11 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
           JSON.stringify({ ...mockStatusResponse(true), generate_and_run_available: true }),
         );
       }
+      if (url.endsWith('/api/testing/generator/readiness')) {
+        return new Response(
+          JSON.stringify({ workflow_schema_version: '1.0.0', readiness: mockReadinessReport() }),
+        );
+      }
       if (url.endsWith('/api/testing/generator/generate-and-run') && init?.method === 'POST') {
         return new Response(
           JSON.stringify({ workflow_schema_version: '1.0.0', workflow: runningWf }),
@@ -1327,6 +881,11 @@ describe('G11.6 — Live Generate & Run UI & App.tsx Integration', () => {
       if (url.endsWith('/api/testing/generator/status')) {
         return new Response(
           JSON.stringify({ ...mockStatusResponse(true), generate_and_run_available: true }),
+        );
+      }
+      if (url.endsWith('/api/testing/generator/readiness')) {
+        return new Response(
+          JSON.stringify({ workflow_schema_version: '1.0.0', readiness: mockReadinessReport() }),
         );
       }
       if (url.endsWith('/api/testing/generator/generate-and-run') && init?.method === 'POST') {

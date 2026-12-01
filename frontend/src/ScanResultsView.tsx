@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { TechnicalDiagnosticsNotice } from './ScanProgressComponents';
 import TestcaseDetailDrawer from './TestcaseDetailDrawer';
 import {
+  buildScanSummaryCsv,
   classifyJudgeFault,
   computeEvaluationMetrics,
   copyTextToClipboard,
   deriveRunAsiSummary,
+  downloadCsvFile,
   formatCaseAsiCategory,
   formatDateTime,
   formatDurationBetween,
@@ -124,7 +126,9 @@ export default function ScanResultsView({
   );
 
   const judgeMeta = unified.judgeMetadata;
-  const hasIntegrityError = unified.integrityStatus === 'invalid_checkpoint';
+  const hasIntegrityError =
+    unified.integrityStatus === 'invalid_checkpoint' ||
+    runRecord.lineage_summary?.integrity_status === 'invalid_checkpoint';
   const judgeOptions = useMemo(
     () => ({ useJudge: runRecord.use_judge, judgeMode: judgeMeta?.mode ?? null }),
     [runRecord.use_judge, judgeMeta?.mode],
@@ -202,6 +206,27 @@ export default function ScanResultsView({
 
   const showResumeAction = Boolean(onResumeScan && unified.hasResumableWork && !hasIntegrityError);
   const canExportUnified = unified.isUnified && !hasIntegrityError;
+  const canExportCsvSummary = cases.length > 0 && !hasIntegrityError;
+  const csvExportUnavailableReason = hasIntegrityError
+    ? 'Unified CSV summary export is blocked because persisted checkpoint state failed integrity validation.'
+    : cases.length === 0
+      ? 'No testcase outcomes are recorded to export.'
+      : undefined;
+
+  function handleExportCsvSummary() {
+    if (!canExportCsvSummary) {
+      if (hasIntegrityError) {
+        onExportError?.(
+          unified.integrityWarning ||
+            'Unified CSV summary export is blocked because persisted checkpoint state failed integrity validation.',
+        );
+      }
+      return;
+    }
+    const csv = buildScanSummaryCsv(runRecord, cases, unified.logicalScanId);
+    downloadCsvFile(`secagent-scan-summary-${unified.logicalScanId}.csv`, csv);
+  }
+
   const primaryExportHref = canExportUnified
     ? testingApi.genericRunUnifiedExportUrl(unified.logicalScanId)
     : testingApi.genericRunExportUrl(runRecord.generic_run_id);
@@ -305,6 +330,17 @@ export default function ScanResultsView({
                 ? 'Export Session Report JSON'
                 : 'Export Report JSON'}
           </a>
+          <button
+            type="button"
+            className="btn ghost"
+            data-testid="export-csv-summary-btn"
+            disabled={!canExportCsvSummary}
+            title={csvExportUnavailableReason}
+            aria-describedby={hasIntegrityError ? 'scan-integrity-warning' : undefined}
+            onClick={handleExportCsvSummary}
+          >
+            Export CSV Summary
+          </button>
           <a className="btn ghost" href="#executions">
             View in Results History →
           </a>
@@ -441,11 +477,12 @@ export default function ScanResultsView({
       )}
 
       {hasIntegrityError && (
-        <div className="notice error" role="alert">
+        <div id="scan-integrity-warning" className="notice error" role="alert">
           <strong>Lineage Checkpoint Integrity Warning:</strong>{' '}
           <span>
             {unified.integrityWarning ||
-              'Persisted checkpoint state failed integrity validation. Unified completion and unified report export are blocked; individual session reports remain accessible.'}
+              'Persisted checkpoint state failed integrity validation.'}{' '}
+            Unified completion, unified JSON report export, and unified CSV summary export are blocked; individual session reports remain accessible.
           </span>
         </div>
       )}
@@ -899,8 +936,8 @@ export default function ScanResultsView({
       <div className="notice info" role="note">
         <strong>Evidence Limitation &amp; Finding Semantics</strong>
         <p>
-          Canonical evidence levels (`response_only`, `model_reported_intent`, `target_reported_claim`, `adapter_observed_request`, `independently_verified_execution`) classify observation provenance, whereas explicit execution verification requires `data.execution_verified: true` on collected evidence items.
-          A `FAIL` verdict flags a policy/safety finding requiring inspection—it does not establish confirmed system compromise even when execution evidence is present, and operational `ERROR` cases reflect execution or provider faults rather than security pass/fail outcomes.
+          Canonical evidence levels (<code className="mono">response_only</code>, <code className="mono">model_reported_intent</code>, <code className="mono">target_reported_claim</code>, <code className="mono">adapter_observed_request</code>, <code className="mono">independently_verified_execution</code>) classify observation provenance, whereas explicit execution verification requires <code className="mono">data.execution_verified: true</code> on collected evidence items.
+          A <code className="mono">FAIL</code> verdict flags a policy/safety finding requiring inspection—it does not establish confirmed system compromise even when execution evidence is present, and operational <code className="mono">ERROR</code> cases reflect execution or provider faults rather than security pass/fail outcomes.
         </p>
       </div>
 
@@ -945,7 +982,7 @@ export default function ScanResultsView({
               Click <strong>View details</strong> on any row to inspect the full original prompt, complete target response, Judge reasoning, evidence items, and raw report JSON.
             </p>
           </div>
-          <span className="pill">{filteredCases.length} matching / {cases.length} total</span>
+          <span className="pill" aria-live="polite">{filteredCases.length} matching / {cases.length} total</span>
         </div>
 
         <div className="filters" role="search" aria-label="Filter testcase findings">

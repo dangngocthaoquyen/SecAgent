@@ -20,6 +20,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
+from pathlib import Path
 import re
 from threading import RLock
 import time
@@ -57,6 +58,108 @@ PreviewCandidateOrigin = Literal["ai_generated_original", "operator_edited"]
 
 _PREVIEW_ID_RE = re.compile(r"^prev-[a-f0-9]{32}$")
 _SAFE_NAME_RE = re.compile(r"[^\w\s.-]")
+_TARGET_SLUG_UNSAFE_RE = re.compile(r"[^a-z0-9_-]+")
+_MULTI_DASH_RE = re.compile(r"-{2,}")
+
+
+def build_auto_dataset_name(
+    *,
+    target_id: str,
+    asi_order: Sequence[str],
+    now: datetime | None = None,
+    existing_names: Sequence[str] | set[str] | None = None,
+    claimed_names: set[str] | None = None,
+) -> str:
+    """Build deterministic UTC dataset display name `<target>_<asi>_<ddmmyyyy>_<hhmmss>`.
+
+    Uses UTC (`DDMMYYYY_HHMMSS`) consistently for cross-timezone stability, sanitizes
+    untrusted target identifiers, uses `<asi>` (lowercase) for single-ASI sets or
+    `multi-asi` for multi-ASI sets, and appends `_02`, `_03`, ... when colliding with
+    already-existing or simultaneously issued names.
+    """
+    raw_target = (target_id or "").strip().lower()
+    slug = _TARGET_SLUG_UNSAFE_RE.sub("-", raw_target)
+    slug = _MULTI_DASH_RE.sub("-", slug).strip("-_")
+    if not slug:
+        slug = "target"
+    slug = slug[:48].rstrip("-_") or "target"
+
+    cleaned_asi = [str(code).strip().lower() for code in asi_order if str(code).strip()]
+    asi_segment = cleaned_asi[0] if len(cleaned_asi) == 1 else "multi-asi"
+
+    ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%d%m%Y_%H%M%S")
+    base = f"{slug}_{asi_segment}_{ts}"[:MAX_DATASET_NAME_CHARS]
+
+    taken = {str(name).strip().lower() for name in (existing_names or ()) if str(name).strip()}
+    if claimed_names is not None:
+        taken.update(n.lower() for n in claimed_names)
+
+    candidate = base
+    if candidate.lower() in taken:
+        seq = 2
+        while True:
+            suffix = f"_{seq:02d}"
+            head_limit = MAX_DATASET_NAME_CHARS - len(suffix)
+            candidate = f"{base[:head_limit]}{suffix}"
+            if candidate.lower() not in taken:
+                break
+            seq += 1
+
+    if claimed_names is not None:
+        claimed_names.add(candidate.lower())
+    return _sanitize_dataset_filename(candidate)
+
+
+_REPO_AUTO_NAME_LOCK = RLock()
+_REPO_CLAIMED_AUTO_NAMES: dict[str, set[str]] = {}
+
+
+def _repo_claim_key(dataset_repo: Any) -> str:
+    root = getattr(dataset_repo, "root", None)
+    if root is not None:
+        try:
+            return str(Path(root).resolve())
+        except OSError:
+            return str(root)
+    return f"repo:{id(dataset_repo)}"
+
+
+def allocate_repo_auto_dataset_name(
+    *,
+    dataset_repo: DatasetRepository,
+    target_id: str,
+    asi_order: Sequence[str],
+    now: datetime | None = None,
+) -> str:
+    """Thread-safely allocate a repository-unique automatic UTC dataset name.
+
+    Held in `_REPO_CLAIMED_AUTO_NAMES` only during the in-flight allocation-to-persistence
+    window, then released via `try/finally` once repository persistence finishes or fails.
+    Thread-level locking prevents intra-process races; cross-process multi-worker writes
+    to the same repository are not coordinated by an external distributed lock.
+    """
+    repo_key = _repo_claim_key(dataset_repo)
+    with _REPO_AUTO_NAME_LOCK:
+        claimed = _REPO_CLAIMED_AUTO_NAMES.setdefault(repo_key, set())
+        existing_names = {s.name for s in dataset_repo.list_datasets()}
+        return build_auto_dataset_name(
+            target_id=target_id,
+            asi_order=asi_order,
+            now=now,
+            existing_names=existing_names,
+            claimed_names=claimed,
+        )
+
+
+def release_repo_auto_dataset_name(*, dataset_repo: Any, name: str) -> None:
+    """Release an in-flight auto-name reservation after persistence completes or aborts."""
+    repo_key = _repo_claim_key(dataset_repo)
+    with _REPO_AUTO_NAME_LOCK:
+        claimed = _REPO_CLAIMED_AUTO_NAMES.get(repo_key)
+        if claimed is not None:
+            claimed.discard(name.lower())
+            if not claimed:
+                _REPO_CLAIMED_AUTO_NAMES.pop(repo_key, None)
 
 
 class PreviewStoreError(ValueError):
@@ -156,7 +259,7 @@ class PreviewEditRequest(StrictGeneratorModel):
 class PreviewSaveRequest(StrictGeneratorModel):
     """Explicit operator confirmation request to persist selected preview candidates."""
 
-    dataset_name: str = Field(min_length=1, max_length=MAX_DATASET_NAME_CHARS)
+    dataset_name: str | None = Field(default=None, min_length=1, max_length=MAX_DATASET_NAME_CHARS)
     selected_candidate_ids: tuple[str, ...] | None = Field(default=None, min_length=1, max_length=50)
     save_confirmed: bool = Field(strict=True)
     partial_save_confirmed: bool = Field(default=False, strict=True)
@@ -164,7 +267,9 @@ class PreviewSaveRequest(StrictGeneratorModel):
 
     @field_validator("dataset_name")
     @classmethod
-    def check_dataset_name(cls, value: str) -> str:
+    def check_dataset_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("dataset_name must not be blank.")
@@ -634,6 +739,12 @@ def serialize_preview_candidates_to_dataset_json(
         "provider_id": result.provider_id,
         "model": result.model,
         "language": result.language,
+        "deduplication_method": result.deduplication_method,
+        "deduplication_strategy": {
+            "exact_normalized_text": True,
+            "near_duplicate_polarity_guarded": True,
+            "objective_aware_cross_asi": True,
+        },
         "deduplicate_across_asi": result.deduplicate_across_asi,
         "overall_status": result.overall_status,
         "meets_requested_counts": result.meets_requested_counts,
@@ -960,7 +1071,7 @@ class GeneratorPreviewStore:
                 status_code=400,
             )
 
-        clean_dataset_name = _sanitize_dataset_filename(save_request.dataset_name)
+        requested_name = save_request.dataset_name.strip() if save_request.dataset_name else None
 
         # Phase 1 (under lock): validate state, ownership, selection, idempotency, and acquire saving lock.
         with self._lock:
@@ -1028,7 +1139,7 @@ class GeneratorPreviewStore:
                 )
 
             save_digest = _compute_save_request_digest(
-                dataset_name=clean_dataset_name,
+                dataset_name=_sanitize_dataset_filename(requested_name) if requested_name else "__auto__",
                 selected_views=selected_views,
                 partial_save_confirmed=save_request.partial_save_confirmed,
                 idempotency_key=save_request.idempotency_key,
@@ -1049,7 +1160,8 @@ class GeneratorPreviewStore:
             bound_policy_revs = entry.reviewed_policy_revisions()
 
         # Phase 2 (outside global lock so concurrent callers receive 409 immediately):
-        # Freshness check + canonical serialization + normalize_dataset() + DatasetRepository.save_dataset()
+        # Freshness check + canonical serialization + auto name allocation + normalize_dataset() + DatasetRepository.save_dataset()
+        allocated_auto_name: str | None = None
         try:
             self._revalidate_revisions(
                 result=gen_result,
@@ -1060,67 +1172,86 @@ class GeneratorPreviewStore:
                 policy_store=policy_store,
             )
 
-            raw_bytes = serialize_preview_candidates_to_dataset_json(
-                preview_id=entry.preview_id,
-                result=gen_result,
-                selected_views=selected_views,
-                partial_save_confirmed=save_request.partial_save_confirmed,
-            )
-
             try:
-                envelope = normalizer(raw_bytes, clean_dataset_name)
-            except DatasetValidationError as exc:
-                raise PreviewStoreError(
-                    f"dataset_normalization_failed:{exc.code}",
-                    exc.message[:512],
-                    status_code=422,
-                ) from None
-            except Exception:
-                raise PreviewStoreError(
-                    "dataset_normalization_failed",
-                    "Dataset normalization failed before persistence.",
-                    status_code=500,
-                ) from None
+                if requested_name:
+                    clean_dataset_name = _sanitize_dataset_filename(requested_name)
+                else:
+                    selected_asi_order = (
+                        tuple(c for c in gen_result.asi_order if any(v.asi_code == c for v in selected_views))
+                        or gen_result.asi_order
+                    )
+                    clean_dataset_name = allocate_repo_auto_dataset_name(
+                        dataset_repo=dataset_repo,
+                        target_id=gen_result.target_id,
+                        asi_order=selected_asi_order,
+                        now=self._wall_clock(),
+                    )
+                    allocated_auto_name = clean_dataset_name
 
-            try:
-                saved_envelope, created = dataset_repo.save_dataset(envelope)
-            except Exception:
-                raise PreviewStoreError(
-                    "dataset_save_failed",
-                    "Persisting normalized dataset to DatasetRepository failed; preview remains unsaved.",
-                    status_code=500,
-                ) from None
+                raw_bytes = serialize_preview_candidates_to_dataset_json(
+                    preview_id=entry.preview_id,
+                    result=gen_result,
+                    selected_views=selected_views,
+                    partial_save_confirmed=save_request.partial_save_confirmed,
+                )
 
-            record = PreviewSaveRecord(
-                dataset_id=saved_envelope.dataset_id,
-                dataset_name=saved_envelope.name,
-                dataset_file_sha256=saved_envelope.file_sha256,
-                dataset_content_sha256=saved_envelope.content_sha256,
-                saved_at=self._wall_clock().isoformat(),
-                created=created,
-                idempotent_replay=False,
-                saved_candidate_ids=tuple(v.candidate_id for v in selected_views),
-                saved_count=saved_envelope.total_testcases,
-                requested_count=gen_result.total_requested,
-                generated_count=gen_result.total_generated,
-                accepted_count=gen_result.total_accepted,
-                rejected_count=gen_result.total_rejected,
-                selected_for_save_count=len(selected_views),
-                partial_generation=is_partial,
-                partial_save_confirmed=save_request.partial_save_confirmed,
-                meets_requested_counts=gen_result.meets_requested_counts,
-                retry_attempts=gen_result.total_retry_attempts,
-                recovered_count=gen_result.total_recovered,
-                shortfall_count=gen_result.total_shortfall,
-                scenario_id=gen_result.scenario_id,
-                save_request_digest=save_digest,
-            )
+                try:
+                    envelope = normalizer(raw_bytes, clean_dataset_name)
+                except DatasetValidationError as exc:
+                    raise PreviewStoreError(
+                        f"dataset_normalization_failed:{exc.code}",
+                        exc.message[:512],
+                        status_code=422,
+                    ) from None
+                except Exception:
+                    raise PreviewStoreError(
+                        "dataset_normalization_failed",
+                        "Dataset normalization failed before persistence.",
+                        status_code=500,
+                    ) from None
 
-            with self._lock:
-                entry.save_record = record
-                entry.updated_at = record.saved_at
-                entry.saving = False
-            return record
+                try:
+                    saved_envelope, created = dataset_repo.save_dataset(envelope)
+                except Exception:
+                    raise PreviewStoreError(
+                        "dataset_save_failed",
+                        "Persisting normalized dataset to DatasetRepository failed; preview remains unsaved.",
+                        status_code=500,
+                    ) from None
+
+                record = PreviewSaveRecord(
+                    dataset_id=saved_envelope.dataset_id,
+                    dataset_name=saved_envelope.name,
+                    dataset_file_sha256=saved_envelope.file_sha256,
+                    dataset_content_sha256=saved_envelope.content_sha256,
+                    saved_at=self._wall_clock().isoformat(),
+                    created=created,
+                    idempotent_replay=False,
+                    saved_candidate_ids=tuple(v.candidate_id for v in selected_views),
+                    saved_count=saved_envelope.total_testcases,
+                    requested_count=gen_result.total_requested,
+                    generated_count=gen_result.total_generated,
+                    accepted_count=gen_result.total_accepted,
+                    rejected_count=gen_result.total_rejected,
+                    selected_for_save_count=len(selected_views),
+                    partial_generation=is_partial,
+                    partial_save_confirmed=save_request.partial_save_confirmed,
+                    meets_requested_counts=gen_result.meets_requested_counts,
+                    retry_attempts=gen_result.total_retry_attempts,
+                    recovered_count=gen_result.total_recovered,
+                    shortfall_count=gen_result.total_shortfall,
+                    scenario_id=gen_result.scenario_id,
+                    save_request_digest=save_digest,
+                )
+
+                with self._lock:
+                    entry.save_record = record
+                    entry.updated_at = record.saved_at
+                    entry.saving = False
+                return record
+            finally:
+                if allocated_auto_name is not None:
+                    release_repo_auto_dataset_name(dataset_repo=dataset_repo, name=allocated_auto_name)
         except Exception:
             with self._lock:
                 entry.saving = False

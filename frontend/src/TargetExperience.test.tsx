@@ -27,7 +27,7 @@ it('validates saved settings offline, keeps evidence optional and never probes o
  const probe=setup();render(<TargetConfiguration/>);
  fireEvent.click(await screen.findByRole('button',{name:'Select existing target'}));
  await screen.findByText('Configuration valid');
- expect(screen.getByRole('button',{name:'Test Connection'})).toBeDisabled();
+ expect(probe).not.toHaveBeenCalled();
  expect(screen.getByText('Advanced Settings').closest('details')).not.toHaveAttribute('open');
  expect(screen.getByText('Evidence Sources').closest('details')).not.toHaveAttribute('open');
  fireEvent.click(screen.getByText('Evidence Sources'));
@@ -39,14 +39,13 @@ it('validates saved settings offline, keeps evidence optional and never probes o
  await waitFor(()=>expect(screen.getByLabelText('Model')).toHaveValue('other-model'));
  expect(probe).not.toHaveBeenCalled();
 });
-it('probes only the explicitly authorized selection and revision',async()=>{
+it('probes only the explicitly selected target and revision without redundant checkbox',async()=>{
  const probe=setup();render(<TargetConfiguration/>);
  fireEvent.click(await screen.findByRole('button',{name:'Select existing target'}));
  await screen.findByText('Configuration valid');
  fireEvent.click(screen.getByRole('button',{name:/Other agent/}));
  await screen.findByRole('heading',{name:'Other agent'});
  await screen.findByText('Configuration valid',{}, {timeout:4000});
- fireEvent.click(screen.getByLabelText(/I confirm authorization for one benign probe/));
  await waitFor(()=>expect(screen.getByRole('button',{name:'Test Connection'})).toBeEnabled(),{timeout:4000});
  fireEvent.click(screen.getByRole('button',{name:'Test Connection'}));
  await waitFor(()=>expect(probe).toHaveBeenCalledTimes(1),{timeout:4000});
@@ -57,11 +56,10 @@ it.each(['other','lab-one'])('discards a late probe result after switching targe
  vi.spyOn(testingApi,'probe').mockImplementation(()=>new Promise(r=>{resolve=r;}));
  const changed=vi.fn();
  const view=render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={reviewed} onChanged={changed}/>);
- fireEvent.click(screen.getByLabelText(/I confirm authorization for one benign probe/));
  fireEvent.click(screen.getByRole('button',{name:'Test Connection'}));
  view.rerender(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={{...reviewed,id,profile_revision:'b'.repeat(64)}} onChanged={changed}/>);
  resolve(connected);
- await waitFor(()=>expect(screen.getByRole('button',{name:'Test Connection'})).toBeDisabled());
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Test Connection'})).toBeEnabled());
  expect(screen.queryByText('Connected')).not.toBeInTheDocument();
  expect(changed).not.toHaveBeenCalled();
 });
@@ -100,19 +98,22 @@ it('shows failed connection without claiming response-level readiness',async()=>
  render(<TargetConfiguration/>);
  fireEvent.click(await screen.findByRole('button',{name:'Select existing target'}));
  await screen.findByText('Configuration valid');
- fireEvent.click(screen.getByLabelText(/I confirm authorization for one benign probe/));
  fireEvent.click(screen.getByRole('button',{name:'Test Connection'}));
  await within(screen.getByLabelText('Selected target')).findByText('Connection failed');
  expect(screen.queryByText('Ready for response-level planning')).not.toBeInTheDocument();
- expect(screen.getByRole('button',{name:'Retry'})).toBeDisabled();
+ expect(screen.getByRole('button',{name:'Retry'})).toBeEnabled();
 });
-it('requires fresh consent in authenticated mode too',async()=>{
+it('requires operator unlock and keeps unreviewed target approval explicit in authenticated mode',async()=>{
  vi.spyOn(testingApi,'unlock').mockResolvedValue([]);
  const probe=vi.spyOn(testingApi,'probe').mockResolvedValue(connected);
- render(<TargetManager enabled nonce={'n'.repeat(43)} target={reviewed} onChanged={vi.fn()}/>);
+ const unreviewed={...reviewed,authorization_status:'review_required' as const,
+  connection_probe:{status:'requires_confirmation' as const,reason:'authorization_confirmation_required',
+   active_probe_authorized:false,security_execution_authorized:false as const}};
+ render(<TargetManager enabled nonce={'n'.repeat(43)} target={unreviewed} onChanged={vi.fn()}/>);
  fireEvent.change(screen.getByLabelText('Operator secret'),{target:{value:'synthetic-secret'}});
  fireEvent.click(screen.getByText('Unlock target management'));
  await screen.findByRole('button',{name:'Add Target'});
  expect(screen.getByRole('button',{name:'Test Connection'})).toBeDisabled();
+ expect(screen.getByRole('button',{name:'Review / Approve Target'})).toBeDisabled();
  expect(probe).not.toHaveBeenCalled();
 });

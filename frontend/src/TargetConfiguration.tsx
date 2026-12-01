@@ -32,7 +32,7 @@ export default function TargetConfiguration({initialTargetId='',onSelectDataset}
  const responseScope=target?.protocol==='openai-chat'||target?.protocol==='http-json';
  const configValid=result?.configuration_status==='valid';
  return <div className="detail-page target-configuration">
-  <div className="page-title"><div><span className="eyebrow">TARGET SETUP</span><h1>Connect AI Agent</h1><p>Discover a local agent, confirm its connection, then authorize the saved profile for testing.</p></div><button className="text-button" onClick={()=>{invalidate();desiredTarget.current=selected;setRevision(n=>n+1);}}>Reload targets</button></div>
+  <div className="page-title"><div><span className="eyebrow">TARGET SETUP</span><h1>Connect AI Agent</h1><p>Connect a local target, test its connection, and review before scanning.</p></div><button className="text-button" onClick={()=>{invalidate();desiredTarget.current=selected;setRevision(n=>n+1);}}>Reload targets</button></div>
   {error&&<div className="notice error" role="alert"><strong>Configuration unavailable</strong><p>{error}</p></div>}
   {!catalog&&!error&&<p role="status">Loading target catalog...</p>}
   {catalog&&<section className="panel target-main" aria-label="Target selection and connection">

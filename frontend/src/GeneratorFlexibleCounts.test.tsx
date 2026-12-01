@@ -1,7 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
-import GeneratorOnlyPanel from './GeneratorOnlyPanel';
 import GenerateAndRunPrepPanel from './GenerateAndRunPrepPanel';
 import {
   GENERATOR_LIMITS,
@@ -133,24 +132,6 @@ const READY_READINESS: TargetReadinessReport = {
   },
 };
 
-function GenerateOnlyHarness() {
-  const [config, setConfig] = useState<GeneratorConfigState>(() =>
-    createDefaultGeneratorConfig('flex-target'),
-  );
-  return (
-    <GeneratorOnlyPanel
-      targets={[SAMPLE_TARGET]}
-      config={config}
-      onChangeConfig={setConfig}
-      nonce={'n'.repeat(43)}
-      providerStatus={READY_PROVIDER}
-      readiness={READY_READINESS}
-      readinessLoading={false}
-      onCheckReadiness={() => {}}
-    />
-  );
-}
-
 function GenerateAndRunHarness() {
   const [config, setConfig] = useState<GeneratorConfigState>(() =>
     createDefaultGeneratorConfig('flex-target'),
@@ -244,53 +225,91 @@ describe('Generator Flexible Per-ASI Counts (Phase 1)', () => {
     expect(over51.error).toContain('ASI03 count must be an integer between 1 and 50.');
   });
 
-  it('enforces flexible 1..50 counts, live total/errors, and unchecked-ASI preservation in Generate Only', async () => {
-    const genSpy = vi.spyOn(generatorApi, 'generate').mockResolvedValue({
-      preview_id: 'prev-' + 'a'.repeat(32),
-      status: 'active',
+  it('enforces flexible 1..50 counts, live total/errors, and unchecked-ASI preservation in Generate & Run', async () => {
+    vi.spyOn(generatorApi, 'listGenerateAndRunWorkflows').mockResolvedValue({
+      workflow_schema_version: '1.0.0',
+      workflows: [],
+      active_reservations: [],
+    });
+    const startSpy = vi.spyOn(generatorApi, 'startGenerateAndRun').mockResolvedValue({
+      workflow_id: 'gnr-' + 'a'.repeat(32),
+      mode: 'generate_and_run',
+      submission_id: '1'.repeat(32),
+      idempotent_replay: false,
+      status: 'running',
+      current_stage: 'generating',
       created_at: '2026-11-27T00:00:00Z',
       updated_at: '2026-11-27T00:00:00Z',
-      expires_at: '2026-11-27T00:30:00Z',
-      generation_id: 'gen-1234567890abcdef',
+      completed_at: null,
       target_id: 'flex-target',
       target_revision_sha256: 'a'.repeat(64),
       application_context_revision_sha256: 'b'.repeat(64),
       context_snapshot_sha256: 'c'.repeat(64),
-      reviewed_policy_revisions: {},
+      selected_asi: ['ASI03'],
+      requested_scopes: {},
+      policy_ids_by_asi: {},
+      language: 'en',
+      evaluation_mode: 'hybrid',
+      initial_evaluation_mode: 'hybrid',
+      execution_mode: 'live',
+      allow_partial_execution: false,
+      stages: [],
+      generation_id: null,
       provider_id: 'mock',
       model: 'mock-generator-v1',
-      language: 'en',
-      deduplicate_across_asi: false,
-      overall_status: 'completed',
-      meets_requested_counts: true,
-      has_accepted_candidates: true,
-      can_save: true,
-      requires_partial_confirmation: false,
-      total_requested: 50,
-      total_generated: 50,
-      total_accepted: 50,
-      total_rejected: 0,
-      selected_count: 50,
-      edited_count: 0,
-      total_call_count: 1,
-      total_duration_ms: 10,
-      total_token_usage: null,
-      asi_order: ['ASI03'],
-      asi_summaries: {},
-      candidates: [],
+      generation_overall_status: null,
+      requested_count: 50,
+      generated_count: 0,
+      accepted_count: 0,
+      rejected_count: 0,
+      meets_requested_counts: false,
+      partial_generation: false,
       rejection_reason_counts: {},
-      save_record: null,
+      asi_generation_summaries: {},
+      generation_token_usage: null,
+      quality_summary: null,
       auto_persisted: false,
-      auto_executed: false,
+      dataset_id: null,
+      dataset_name: null,
+      dataset_file_sha256: null,
+      testcase_ids: [],
+      partial_execution: false,
+      preflight_selected_cases: 0,
+      preflight_ready_count: 0,
+      preflight_skipped_count: 0,
+      preflight_unsupported_count: 0,
+      preflight_skipped_reasons: [],
+      run_id: null,
+      run_status: null,
+      executed_cases: 0,
+      total_cases: 0,
+      progress_percent: 0,
+      verdict_counts: {},
+      evidence_summary: {},
+      judge_metadata: null,
+      cases_summary: [],
+      dataset_url: null,
+      report_url: null,
+      report_export_url: null,
+      error_stage: null,
+      error_code: null,
+      error_message: null,
+      evaluation_error_code: null,
+      rerun_supported: false,
+      resume_supported: false,
+      resume_endpoint: null,
+      resume_note: '',
+      rerun_history: [],
+      provenance: {},
     });
 
-    render(<GenerateOnlyHarness />);
+    render(<GenerateAndRunHarness />);
     const asi01Check = screen.getByLabelText('Select ASI01');
     const asi03Check = screen.getByLabelText('Select ASI03');
     const asi05Check = screen.getByLabelText('Select ASI05');
     const asi03Input = screen.getByLabelText('ASI03 testcase count') as HTMLInputElement;
     const asi05Input = screen.getByLabelText('ASI05 testcase count') as HTMLInputElement;
-    const submitBtn = screen.getByTestId('generate-only-submit-btn');
+    const submitBtn = screen.getByTestId('generate-and-run-submit-btn');
 
     expect(asi03Input.max).toBe('50');
 
@@ -311,7 +330,7 @@ describe('Generator Flexible Per-ASI Counts (Phase 1)', () => {
     expect(asi05Input.value).toBe('30');
     expect(submitBtn).not.toBeDisabled();
 
-    // Entering 51 on ASI03 -> shows Total: 51 / 50 and blocks Generate
+    // Entering 51 on ASI03 -> shows Total: 51 / 50 and blocks Generate & Run
     fireEvent.change(asi03Input, { target: { value: '51' } });
     expect(screen.getByTestId('total-requested-count')).toHaveTextContent('Total: 51 / 50');
     expect(screen.getByRole('alert')).toHaveTextContent('ASI03 count must be an integer between 1 and 50.');
@@ -323,8 +342,8 @@ describe('Generator Flexible Per-ASI Counts (Phase 1)', () => {
     expect(submitBtn).not.toBeDisabled();
 
     fireEvent.click(submitBtn);
-    await waitFor(() => expect(genSpy).toHaveBeenCalledTimes(1));
-    expect(genSpy.mock.calls[0][0].counts_by_asi).toEqual({ ASI03: 50 });
+    await waitFor(() => expect(startSpy).toHaveBeenCalledTimes(1));
+    expect(startSpy.mock.calls[0][0].counts_by_asi).toEqual({ ASI03: 50 });
   });
 
   it('blocks Generate & Run when total exceeds 50 and submits ASI05=50 cleanly', async () => {

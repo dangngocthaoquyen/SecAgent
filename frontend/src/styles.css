@@ -630,7 +630,7 @@ label {
 .filters label:nth-child(2) {
   flex: 1.5;
 }
-input,
+input:not([type="checkbox"]):not([type="radio"]),
 select {
   background: #fff;
   border: 1px solid #d4dde8;
@@ -641,6 +641,17 @@ select {
   min-width: 0;
   max-width: 100%;
   height: 38px;
+}
+input[type="checkbox"],
+input[type="radio"] {
+  appearance: auto;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0;
+  margin: 0;
+  flex: none;
 }
 .filters button {
   height: 38px;
@@ -2698,5 +2709,185 @@ dialog.detail-drawer::backdrop {
   .pagebar {
     flex-direction: column;
     align-items: flex-start;
+  }
+  .header-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+}
+
+.target-form-group {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin: 4px 0 10px;
+  background: var(--surface-soft);
+  display: grid;
+  gap: 10px;
+}
+.target-form-group > legend {
+  padding: 0 6px;
+  font-weight: 700;
+  font-size: 0.92rem;
+  color: var(--ink);
+}
+.step-badge[aria-current="step"] {
+  box-shadow: 0 0 0 2px var(--teal-soft);
+}
+@media (max-width: 480px) {
+  .verdict-chart {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+/* Generator ASI Grid, Checkbox Normalization & Consolidated Readiness Disclosure (R03) */
+.generator-config-form input[type="checkbox"] {
+  appearance: auto;
+  width: 17px;
+  height: 17px;
+  min-width: 17px;
+  min-height: 17px;
+  padding: 0;
+  margin: 0;
+  flex: none;
+}
+.asi-table-grid {
+  display: grid;
+  gap: 8px;
+}
+.asi-row-card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 12px;
+  background: var(--surface);
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.asi-row-card.is-unchecked {
+  background: var(--surface-soft);
+  color: var(--muted);
+}
+.asi-row-main {
+  display: grid;
+  grid-template-columns: minmax(230px, 1.55fr) 114px minmax(195px, 1fr) 112px;
+  gap: 10px 14px;
+  align-items: center;
+}
+.asi-row-main.no-scope {
+  grid-template-columns: minmax(240px, 1.8fr) 114px 112px;
+}
+.scan-step-panel label.asi-row-check,
+.generator-config-form label.asi-row-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 0;
+  min-width: 0;
+}
+.asi-row-card.is-unchecked .asi-row-check {
+  color: #475569;
+  font-weight: 500;
+}
+.scan-step-panel label.asi-row-field,
+.generator-config-form label.asi-row-field {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  margin: 0;
+  min-width: 0;
+}
+.asi-row-field input[type="number"] {
+  width: 70px;
+  height: 34px;
+  padding: 5px 8px;
+  font-size: 13px;
+}
+.asi-row-field select {
+  width: 100%;
+  height: 34px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+}
+.asi-row-status {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+}
+.asi-row-policy-fix {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.readiness-consolidated-stack {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+.readiness-warnings-disclosure {
+  border: 1px solid #fde68a;
+  background: #fffbeb;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: #78350f;
+}
+.readiness-warnings-disclosure > summary {
+  cursor: pointer;
+  font-weight: 600;
+  list-style-position: inside;
+}
+.readiness-warnings-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+}
+.readiness-tech-details {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.45);
+  font-size: 12px;
+  color: var(--muted);
+}
+.readiness-tech-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.advanced-reporting-strip {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+@media (max-width: 900px) {
+  .asi-row-main,
+  .asi-row-main.no-scope {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px 12px;
+  }
+  .asi-row-check {
+    grid-column: 1 / 2;
+  }
+  .asi-row-status {
+    grid-column: 2 / 3;
+    justify-content: flex-end;
+  }
+  .asi-row-field {
+    grid-column: 1 / -1;
   }
 }

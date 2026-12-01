@@ -277,8 +277,9 @@ describe('ScanResultsView and TestcaseDetailDrawer UI Contracts', () => {
     expect(await screen.findByText('1082079f46d3')).toBeInTheDocument();
     expect(screen.queryByText('LEGACY-001')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: /Native Reports \(1\)/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /Native Reports/ }));
     expect(await screen.findByText('LEGACY-001')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Native Reports \(1\)/ })).toHaveAttribute('aria-selected', 'true');
     expect(postUrls).toEqual([]);
   });
 

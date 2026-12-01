@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
 import {
   api,
   emptyFilters,
@@ -9,7 +9,7 @@ import {
 } from "./api";
 import { Badge, Notice } from "./components";
 import DownloadReport from "./DownloadReport";
-import SavedRuns from "./SavedRuns";
+import SavedRuns, { type HistoryTab, type SavedRunsSessionCache } from "./SavedRuns";
 
 export default function Executions({
   summary,
@@ -17,38 +17,78 @@ export default function Executions({
   snapshotError = "",
   onRetrySnapshot,
   onConnection,
+  historyCache = null,
+  onHistoryCacheChange,
 }: {
   summary: Summary | null;
   snapshotLoading?: boolean;
   snapshotError?: string;
   onRetrySnapshot?: () => void;
   onConnection: (ok: boolean) => void;
+  historyCache?: SavedRunsSessionCache | null;
+  onHistoryCacheChange?: Dispatch<SetStateAction<SavedRunsSessionCache | null>>;
 }) {
   const [draft, setDraft] = useState<Filters>({ ...emptyFilters });
   const [filters, setFilters] = useState<Filters>({ ...emptyFilters });
   const [page, setPage] = useState(1),
     [size, setSize] = useState(25),
     [retry, setRetry] = useState(0);
-  const [data, setData] = useState<Page | null>(null),
+  const [activeTab, setActiveTab] = useState<HistoryTab>(historyCache?.selectedTab ?? "runs");
+  const [data, setData] = useState<Page | null>(() => historyCache?.execPageData ?? null),
     [error, setError] = useState(""),
-    [busy, setBusy] = useState(true);
+    [busy, setBusy] = useState(false);
+
+  const execSeqRef = useRef(0);
+  const historyCacheRef = useRef(historyCache);
+  historyCacheRef.current = historyCache;
+  const handledRetryRef = useRef(retry);
 
   const snapshotSha = summary?.snapshot_sha256 ?? "";
 
   useEffect(() => {
+    if (activeTab !== "dataset") {
+      return undefined;
+    }
     if (!summary) {
       setBusy(false);
       setData(null);
       return undefined;
     }
+    if (summary.counts.recorded_execution_reports === 0) {
+      setBusy(false);
+      setError("");
+      setData({
+        snapshot_sha256: summary.snapshot_sha256,
+        page,
+        page_size: size,
+        total: 0,
+        items: [],
+      });
+      return undefined;
+    }
+    const execKey = JSON.stringify({ snapshotSha, filters, page, size });
+    const cached = historyCacheRef.current;
+    if (
+      handledRetryRef.current === retry &&
+      cached?.execPageData &&
+      cached.execPageKey === execKey
+    ) {
+      setData(cached.execPageData);
+      setError("");
+      setBusy(false);
+      return undefined;
+    }
+    handledRetryRef.current = retry;
+
     const controller = new AbortController();
+    const reqSeq = ++execSeqRef.current;
     setBusy(true);
     setError("");
     setData(null);
     api
       .executions(filters, page, size, controller.signal)
       .then((result) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || execSeqRef.current !== reqSeq) return;
         if (
           result.snapshot_sha256 !== summary.snapshot_sha256 ||
           result.page !== page ||
@@ -58,19 +98,30 @@ export default function Executions({
             "The selected reporting snapshot changed. Refresh the dataset from the header before continuing.",
           );
         setData(result);
+        onHistoryCacheChange?.((prev) => ({
+          operatorSecret: prev?.operatorSecret ?? "",
+          genericRuns: prev?.genericRuns ?? null,
+          genericRunsDirty: prev?.genericRunsDirty ?? false,
+          genericAuthRequired: prev?.genericAuthRequired ?? false,
+          nativePageKey: prev?.nativePageKey ?? "",
+          nativePageData: prev?.nativePageData ?? null,
+          selectedTab: prev?.selectedTab ?? activeTab,
+          execPageKey: execKey,
+          execPageData: result,
+        }));
         onConnection(true);
       })
       .catch((e) => {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && execSeqRef.current === reqSeq) {
           setError(e.message);
           onConnection(false);
         }
       })
       .finally(() => {
-        if (!controller.signal.aborted) setBusy(false);
+        if (!controller.signal.aborted && execSeqRef.current === reqSeq) setBusy(false);
       });
     return () => controller.abort();
-  }, [filters, page, size, retry, snapshotSha, summary, onConnection]);
+  }, [activeTab, filters, page, size, retry, snapshotSha, summary, onConnection, onHistoryCacheChange]);
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -89,9 +140,17 @@ export default function Executions({
     <SavedRuns
       includeSelectedDataset={true}
       selectedDatasetAvailable={Boolean(summary)}
+      selectedDatasetTotal={summary?.counts.recorded_execution_reports ?? 0}
       selectedDatasetCount={
         data?.total ?? summary?.counts.recorded_execution_reports ?? 0
       }
+      sessionCache={historyCache}
+      onSessionCacheChange={onHistoryCacheChange}
+      onActiveTabChange={setActiveTab}
+      onRefreshAll={() => {
+        onHistoryCacheChange?.((prev) => (prev ? { ...prev, execPageData: null, execPageKey: "" } : prev));
+        setRetry((n) => n + 1);
+      }}
       renderSelectedDataset={() => (
         <>
           <div className="page-title">

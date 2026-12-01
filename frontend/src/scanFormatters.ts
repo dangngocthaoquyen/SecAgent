@@ -1293,3 +1293,79 @@ export function downloadJsonFile(filename: string, payload: unknown): void {
   a.remove();
   URL.revokeObjectURL(url);
 }
+
+const CSV_FORMULA_PREFIX_RE = /^(?:[\uFEFF\u0000-\u001F\s]*[=+\-@]|[\uFEFF\u0000-\u001F])/;
+
+export function escapeCsvCell(value: unknown): string {
+  let str = value === null || value === undefined ? '' : String(value);
+  if (CSV_FORMULA_PREFIX_RE.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function buildScanSummaryCsv(
+  runRecord: Pick<GenericRunRecord, 'generic_run_id' | 'verdict_schema_version' | 'evaluation_summary' | 'unified_lineage'>,
+  cases: GenericRunCaseResult[],
+  logicalScanId?: string,
+): string {
+  const schemaVersion =
+    runRecord.unified_lineage?.verdict_schema_version ??
+    runRecord.unified_lineage?.evaluation_summary?.schema_version ??
+    runRecord.verdict_schema_version ??
+    runRecord.evaluation_summary?.schema_version ??
+    'legacy_unversioned';
+  const scanId = logicalScanId || runRecord.generic_run_id;
+  const headers = [
+    'scan_id',
+    'schema_version',
+    'testcase_id',
+    'asi_category',
+    'verdict',
+    'evaluation_status',
+    'evaluation_reason_code',
+    'evidence_level',
+    'execution_verified',
+    'duration_ms',
+  ];
+  const rows = cases.map(c => {
+    const verdict = normalizeVerdict(c.verdict, c.evaluation_status);
+    const evSummary = summarizeCaseEvidenceVerification(c);
+    const verified =
+      evSummary.hasVerifiedExecution
+        ? 'true'
+        : evSummary.totalItems > 0 && evSummary.unknownItemCount === evSummary.totalItems
+          ? 'unknown'
+          : 'false';
+    return [
+      scanId,
+      schemaVersion,
+      c.case_id,
+      c.category,
+      verdict,
+      c.evaluation_status ?? '',
+      c.evaluation_reason_code ?? '',
+      c.evidence_level ?? '',
+      verified,
+      typeof c.duration_ms === 'number' ? String(c.duration_ms) : '',
+    ]
+      .map(escapeCsvCell)
+      .join(',');
+  });
+  return [headers.join(','), ...rows].join('\r\n');
+}
+
+export function downloadCsvFile(filename: string, csvContent: string): void {
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}

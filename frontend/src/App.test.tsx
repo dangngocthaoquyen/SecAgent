@@ -66,6 +66,7 @@ describe("Dashboard", () => {
     expect(fetcher.mock.calls.some(([url]) => String(url) === `/api/reports/runs/${runId}`)).toBe(true);
   });
   it("loads counts from reporting API and never counts archived assessment as execution", async () => {
+    location.hash = "#overview";
     const fetcher = mockApi();
     render(<App />);
     expect(
@@ -102,6 +103,7 @@ describe("Dashboard", () => {
     expect(screen.getAllByText("unknown")).toHaveLength(2);
   });
   it("shows failure and retries without synthetic fallback", async () => {
+    location.hash = "#overview";
     const fetcher = vi
       .spyOn(globalThis, "fetch")
       .mockRejectedValue(new Error("private"));
@@ -118,6 +120,7 @@ describe("Dashboard", () => {
     await screen.findByRole("heading", { name: "Evaluation overview" });
   });
   it("rejects snapshot mismatch", async () => {
+    location.hash = "#overview";
     vi.spyOn(globalThis, "fetch").mockImplementation(
       async (input) =>
         new Response(
@@ -281,6 +284,7 @@ describe("Dashboard", () => {
   it("renders ERROR MCP saved runs without crashing and filters by date_from/date_to/unknown", async () => {
     const fetcher = mockApi();
     render(<SavedRuns />);
+    fireEvent.click(await screen.findByRole("tab", { name: /Native Reports/ }));
     await screen.findByText("ASI05-DVAA-LAB-READ-001");
     expect(screen.getAllByText("ERROR").length).toBeGreaterThan(0);
     fireEvent.change(screen.getByLabelText("ASI"), { target: { value: "unknown" } });

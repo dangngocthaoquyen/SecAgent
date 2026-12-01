@@ -158,9 +158,9 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
   {record&&<p className="caption">Provenance: <strong>{record.provenance.replaceAll('_',' ')}</strong> · Binding: <strong>{status}</strong> · Revision: <code>{record.revision_sha256.slice(0,12)}</code></p>}
   {status==='stale'&&<p role="status">Target settings changed after this description was saved. Save again to bind it to the current target revision.</p>}
   <form className="target-form" onSubmit={save}>
-   {SECTIONS.map(sec=>(
+   {SECTIONS.slice(0,1).map(sec=>(
     <fieldset key={sec.title} className="app-context-section">
-     <legend><strong>{sec.title}</strong> — <small>{sec.subtitle}</small></legend>
+     <legend><span className="pill">Quick Setup</span> <strong>{sec.title}</strong> — <small>{sec.subtitle}</small></legend>
      {sec.fields.map(([key,label,placeholder])=>{
       const prov=draft.field_provenance?.[key];
       return <label key={key}>{label} {prov&&<span className="batch-cell-pill">{prov}</span>}
@@ -175,6 +175,32 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
      })}
     </fieldset>
    ))}
+   <details className="target-advanced" data-testid="app-context-advanced-sections">
+    <summary>
+     Detailed Security Boundaries &amp; Access Policies (Sections B–E ·{' '}
+     {SECTIONS.slice(1).flatMap(s=>s.fields).filter(([k])=>typeof draft[k]==='string'&&String(draft[k]).trim()).length}{' '}
+     / {SECTIONS.slice(1).flatMap(s=>s.fields).length} populated; preserved on save)
+    </summary>
+    <div style={{display:'grid',gap:12,marginTop:10}}>
+     {SECTIONS.slice(1).map(sec=>(
+      <fieldset key={sec.title} className="app-context-section">
+       <legend><strong>{sec.title}</strong> — <small>{sec.subtitle}</small></legend>
+       {sec.fields.map(([key,label,placeholder])=>{
+        const prov=draft.field_provenance?.[key];
+        return <label key={key}>{label} {prov&&<span className="batch-cell-pill">{prov}</span>}
+         <textarea rows={2} maxLength={1000} placeholder={placeholder} value={(draft[key] as string)??''} onChange={e=>{
+          const nextProv={...(draft.field_provenance??{})};
+          if(e.target.value.trim())nextProv[key]='operator_confirmed';
+          else delete nextProv[key];
+          setDraft({...draft,[key]:e.target.value,field_provenance:nextProv});
+          setMessage('');
+         }}/>
+        </label>;
+       })}
+      </fieldset>
+     ))}
+    </div>
+   </details>
    {secretWarning&&<p role="alert" data-testid="app-context-secret-warning" className="notice warn">Potential credential-like syntax detected (basic pattern check only — not exhaustive proof that secrets are absent). Remove API keys, tokens, passwords, or private keys before saving.</p>}
    <p className="caption">Confirmed Application Context may be transmitted to the configured external Generator LLM during testcase generation. Do not enter real credentials or secrets; server-side secret screening also rejects obvious patterns.</p>
    <button type="submit" disabled={busy}>Save Application Context</button>

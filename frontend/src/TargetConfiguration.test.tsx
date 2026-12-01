@@ -85,7 +85,7 @@ it.each(['unauthorized_endpoint','stale_profile_revision','credential_unavailabl
 });
 it('handles empty catalog',async()=>{mock({...catalog,targets:[]});render(<TargetConfiguration/>);await screen.findByText('No targets yet');expect(screen.queryByText('Validate Configuration')).not.toBeInTheDocument();});
 it('handles API unavailable without rendering raw errors',async()=>{vi.spyOn(globalThis,'fetch').mockRejectedValue(Error('secret-token'));render(<TargetConfiguration/>);await screen.findByRole('alert');expect(document.body.textContent).not.toContain('secret-token');});
-it('keeps reporting navigation operational',async()=>{mock();location.hash='#targets';render(<App/>);await screen.findByLabelText('Target');fireEvent.click(screen.getByRole('link',{name:'Evaluation Overview'}));await screen.findByRole('heading',{name:'Evaluation overview'});fireEvent.click(screen.getByRole('link',{name:'Targets'}));await screen.findByLabelText('Target');});
+it('keeps reporting navigation operational',async()=>{mock();location.hash='#targets';render(<App/>);await screen.findByLabelText('Target');fireEvent.click(screen.getByRole('link',{name:/Execution Results/}));await screen.findByRole('heading',{name:/Saved Scan Runs/});fireEvent.click(screen.getByRole('link',{name:'Evaluation Overview'}));await screen.findByRole('heading',{name:'Evaluation overview'});fireEvent.click(screen.getByRole('link',{name:'Targets'}));await screen.findByLabelText('Target');});
 it('invalidates a validated configuration immediately when changing target',async()=>{
  mock();render(<TargetConfiguration/>);await screen.findByText('Configuration valid');
  fireEvent.change(screen.getByLabelText('Target'),{target:{value:'lab-two'}});

@@ -43,6 +43,7 @@ from generator.constants import (
     MAX_FOCUS_NOTE_CHARS,
     SUPPORTED_ASI_CODES,
 )
+from generator.deduplication import DEDUPLICATION_METHOD_V2
 from generator.fixtures import FIXTURE_ID_PATTERN
 from generator.models import StrictGeneratorModel, normalize_asi_code
 from generator.orchestrator import (
@@ -70,7 +71,7 @@ from generator.service import (
 from generator.skills import GeneratorSkillError, GeneratorSkillLoader
 from workflow.dataset_repository import DatasetRepository
 
-GENERATOR_API_DEFAULT_DEDUPLICATE_ACROSS_ASI: bool = False
+GENERATOR_API_DEFAULT_DEDUPLICATE_ACROSS_ASI: bool = True
 DEFAULT_GENERATOR_MAX_BODY_BYTES: int = 256 * 1024  # 256 KiB
 DEFAULT_GENERATE_RATE_LIMIT_MAX: int = 30
 DEFAULT_GENERATE_RATE_LIMIT_WINDOW_SECONDS: float = 60.0
@@ -213,8 +214,8 @@ class ReadinessApiRequest(StrictGeneratorModel):
 class GenerateApiRequest(StrictGeneratorModel):
     """Validated JSON input for POST /api/testing/generator/generate.
 
-    Explicitly defaults `deduplicate_across_asi=False` so per-ASI evaluations remain
-    independent unless the operator opts into cross-ASI deduplication.
+    Legacy `deduplicate_across_asi=False` values are accepted for backward compatibility
+    but always normalized to `True` so deduplication stays active across every path.
     """
 
     target_id: str = Field(min_length=1, max_length=128)
@@ -254,7 +255,7 @@ class GenerateApiRequest(StrictGeneratorModel):
             focus_note=self.focus_note,
             requested_scopes=self.requested_scopes,
             policy_ids_by_asi=self.policy_ids_by_asi,
-            deduplicate_across_asi=self.deduplicate_across_asi,
+            deduplicate_across_asi=True,
             max_calls_per_asi=resolved_max_calls,
             timeout_seconds=self.timeout_seconds,
             scenario_id=self.scenario_id,
@@ -491,6 +492,7 @@ def register_generator_routes(app: Flask, ctx: GeneratorApiContext) -> None:
             },
             defaults={
                 "deduplicate_across_asi": GENERATOR_API_DEFAULT_DEDUPLICATE_ACROSS_ASI,
+                "deduplication_method": DEDUPLICATION_METHOD_V2,
                 "max_calls_per_asi": 1,
                 "language": "en",
             },

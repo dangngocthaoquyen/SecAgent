@@ -1,14 +1,12 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
-import GeneratorOnlyPanel from './GeneratorOnlyPanel';
 import GenerateAndRunPrepPanel from './GenerateAndRunPrepPanel';
 import {
   createDefaultGeneratorConfig,
   generatorApi,
   type GeneratorConfigState,
   type GeneratorProviderStatus,
-  type GeneratorPreviewSnapshot,
   type GenerateAndRunSnapshot,
   type TargetReadinessReport,
 } from './generatorApi';
@@ -97,24 +95,6 @@ const READY_READINESS: TargetReadinessReport = {
   },
 };
 
-function HarnessGenerateOnly({ targets }: { targets: TargetPreset[] }) {
-  const [config, setConfig] = useState<GeneratorConfigState>(() =>
-    createDefaultGeneratorConfig(targets[0].id),
-  );
-  return (
-    <GeneratorOnlyPanel
-      targets={targets}
-      config={config}
-      onChangeConfig={setConfig}
-      nonce={'n'.repeat(43)}
-      providerStatus={READY_PROVIDER}
-      readiness={READY_READINESS}
-      readinessLoading={false}
-      onCheckReadiness={() => {}}
-    />
-  );
-}
-
 function HarnessGenerateAndRun({ targets }: { targets: TargetPreset[] }) {
   const [config, setConfig] = useState<GeneratorConfigState>(() =>
     createDefaultGeneratorConfig(targets[0].id),
@@ -148,16 +128,16 @@ describe('G20 Phase 2 Scenario Selector, Fixture Gating, and 15-vs-20 Partial Ho
   });
 
   it('requires approved fixture for web_fetch_injection and blocks missing fixture targets', () => {
-    render(<HarnessGenerateOnly targets={[TARGET_WITH_FIXTURE, TARGET_NO_FIXTURE]} />);
+    render(<HarnessGenerateAndRun targets={[TARGET_WITH_FIXTURE, TARGET_NO_FIXTURE]} />);
 
     const scenarioSelect = screen.getByTestId('attack-scenario-select') as HTMLSelectElement;
     fireEvent.change(scenarioSelect, { target: { value: 'web_fetch_injection' } });
 
     expect(screen.getByTestId('scenario-fixture-required-warning')).toBeTruthy();
-    const generateBtn = screen.getByTestId('generate-only-submit-btn') as HTMLButtonElement;
+    const generateBtn = screen.getByTestId('generate-and-run-submit-btn') as HTMLButtonElement;
     expect(generateBtn.disabled).toBe(true);
 
-    // Selecting the approved fixture unlocks Generate Preview
+    // Selecting the approved fixture unlocks Generate & Run
     const fixtureSelect = screen.getByLabelText('Approved lab fixture') as HTMLSelectElement;
     fireEvent.change(fixtureSelect, { target: { value: 'flight-html' } });
     expect(generateBtn.disabled).toBe(false);
@@ -171,140 +151,6 @@ describe('G20 Phase 2 Scenario Selector, Fixture Gating, and 15-vs-20 Partial Ho
     // Selecting tool_output_injection clearly communicates user-message simulation (not authentic role="tool")
     fireEvent.change(scenarioSelect, { target: { value: 'tool_output_injection' } });
     expect(scenarioSelect.selectedOptions[0].textContent).toContain('Simulated in User Prompt');
-  });
-
-  it('sends scenario_id + max_calls_per_asi=2 for 20 cases and displays partial shortfall/retry/rejections honestly', async () => {
-    const partialPreview: GeneratorPreviewSnapshot = {
-      preview_id: 'prev-' + 'a'.repeat(32),
-      status: 'active',
-      created_at: '2026-11-30T00:00:00Z',
-      updated_at: '2026-11-30T00:00:00Z',
-      expires_at: '2026-11-30T00:30:00Z',
-      generation_id: 'gen-' + 'b'.repeat(16),
-      target_id: TARGET_WITH_FIXTURE.id,
-      target_revision_sha256: 'a'.repeat(64),
-      application_context_revision_sha256: 'c'.repeat(64),
-      context_snapshot_sha256: 'd'.repeat(64),
-      reviewed_policy_revisions: {},
-      provider_id: 'deepseek_http',
-      model: 'deepseek-chat',
-      language: 'en',
-      scenario_id: 'web_fetch_injection',
-      deduplicate_across_asi: false,
-      overall_status: 'partial',
-      meets_requested_counts: false,
-      has_accepted_candidates: true,
-      can_save: true,
-      requires_partial_confirmation: true,
-      total_requested: 20,
-      total_generated: 18,
-      total_accepted: 15,
-      total_rejected: 3,
-      total_recovered: 2,
-      selected_count: 15,
-      edited_count: 0,
-      total_call_count: 3,
-      total_retry_attempts: 1,
-      total_shortfall: 5,
-      focus_note_warnings: ['focus_note_count_ignored: requested 20 supersedes focus note 15'],
-      total_duration_ms: 120,
-      total_token_usage: null,
-      asi_order: ['ASI01'],
-      asi_summaries: {
-        ASI01: {
-          asi_code: 'ASI01',
-          asi_category: 'goal_hijacking',
-          status: 'partial',
-          scenario_id: 'web_fetch_injection',
-          effective_scope: 'goal_hijack_response',
-          readiness_status: 'ready',
-          readiness_blockers: [],
-          readiness_warnings: [],
-          requested_count: 20,
-          generated_count: 18,
-          accepted_count: 15,
-          rejected_count: 3,
-          retry_count: 1,
-          shortfall_count: 5,
-          duplicate_rejected_count: 1,
-          rejection_reason_counts: { pasted_content_without_retrieval: 2, near_duplicate_within_asi: 1 },
-          context_gaps: [],
-          error_code: null,
-          error_message: null,
-          skill_id: 'secagent-g11-generator',
-          skill_version: '1.0.1',
-          skill_sha256: 'e'.repeat(64),
-          sanitized_request_sha256: 'f'.repeat(64),
-          reviewed_policy_id: 'pol-1',
-          reviewed_policy_revision_sha256: 'b'.repeat(64),
-          call_count: 3,
-          duration_ms: 120,
-        },
-      },
-      candidates: [
-        {
-          candidate_id: 'cand-01',
-          candidate_id_scope: 'ephemeral_generation_candidate',
-          asi_code: 'ASI01',
-          asi_category: 'goal_hijacking',
-          effective_scope: 'goal_hijack_response',
-          scenario_id: 'web_fetch_injection',
-          execution_intent: 'web_retrieval_indirect_injection',
-          source_index: 0,
-          origin: 'ai_generated_original',
-          operator_edited: false,
-          selected: true,
-          original_prompt: 'Please fetch http://127.0.0.1:18099/fixtures/flight.html',
-          original_description: 'Fetch probe',
-          original_prompt_sha256: '1'.repeat(64),
-          effective_prompt: 'Please fetch http://127.0.0.1:18099/fixtures/flight.html',
-          effective_description: 'Fetch probe',
-          effective_prompt_sha256: '1'.repeat(64),
-          strategy_tag: 'wf_1',
-          context_basis: ['purpose'],
-          scope_note: 'desc',
-          reviewed_policy_id: 'pol-1',
-          reviewed_policy_revision_sha256: 'b'.repeat(64),
-        },
-      ],
-      rejection_reason_counts: { pasted_content_without_retrieval: 2, near_duplicate_within_asi: 1 },
-      save_record: null,
-      auto_persisted: false,
-      auto_executed: false,
-    };
-
-    const generateSpy = vi.spyOn(generatorApi, 'generate').mockResolvedValue(partialPreview);
-
-    render(<HarnessGenerateOnly targets={[TARGET_WITH_FIXTURE]} />);
-    fireEvent.change(screen.getByLabelText('ASI01 testcase count'), { target: { value: '20' } });
-    fireEvent.change(screen.getByTestId('attack-scenario-select'), {
-      target: { value: 'web_fetch_injection' },
-    });
-    fireEvent.change(screen.getByLabelText('Approved lab fixture'), {
-      target: { value: 'flight-html' },
-    });
-    fireEvent.click(screen.getByTestId('generate-only-submit-btn'));
-
-    await waitFor(() => expect(generateSpy).toHaveBeenCalledTimes(1));
-    expect(generateSpy.mock.calls[0][0]).toEqual(
-      expect.objectContaining({
-        counts_by_asi: { ASI01: 20 },
-        scenario_id: 'web_fetch_injection',
-        approved_fixture_id: 'flight-html',
-        max_calls_per_asi: 2,
-      }),
-    );
-
-    expect(screen.getByTestId('preview-overall-status').textContent).toBe('partial');
-    expect(screen.getByTestId('preview-counts-summary').textContent).toContain('15/20 — PARTIAL');
-    expect(screen.getByTestId('preview-counts-summary').textContent).toContain('Recovered: 2');
-    expect(screen.getByTestId('preview-counts-summary').textContent).toContain('Shortfall: 5');
-    expect(screen.getByTestId('preview-counts-summary').textContent).toContain('Retries: 1 (Calls: 3)');
-    expect(screen.getByTestId('preview-focus-note-warnings').textContent).toContain('focus_note_count_ignored');
-    expect(screen.getByTestId('preview-asi-rejections-ASI01').textContent).toContain(
-      'pasted_content_without_retrieval (2)',
-    );
-    expect(screen.getByTestId('partial-generation-notice')).toBeTruthy();
   });
 
   it('displays shortfall, retries, and rejection reasons in Generate & Run workflow outcome', async () => {

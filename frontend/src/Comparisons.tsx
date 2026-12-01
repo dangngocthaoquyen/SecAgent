@@ -45,14 +45,25 @@ export default function Comparisons({
     <div className="detail-page">
       <div className="page-title">
         <div>
-          <span className="eyebrow">EVALUATION CONTEXTS</span>
+          <span className="eyebrow">ADVANCED REPORTING · EVALUATION CONTEXTS</span>
           <h1>Rule / Pi comparison</h1>
           <p>
-            Recorded comparisons, not accuracy measurements or new security
+            Recorded comparisons from manifest-selected reports, not accuracy measurements or new security
             decisions.
           </p>
         </div>
+        <a className="btn ghost" href="#executions">
+          ← Back to Execution Results
+        </a>
       </div>
+      {data.production.length === 0 && data.archived.length === 0 && (
+        <div className="notice" role="status">
+          <strong>No manifest-selected Judge comparisons</strong>
+          <p>
+            The active Reporting API manifest selects 0 historical execution or archived assessment files, so no Rule vs Judge comparison dataset is loaded here. Per-scan Judge verdicts and diagnostics for executed scans remain available inside Execution Results.
+          </p>
+        </div>
+      )}
       {(["production", "archived"] as const).map((mode) => (
         <section className="panel" key={mode}>
           <h2>

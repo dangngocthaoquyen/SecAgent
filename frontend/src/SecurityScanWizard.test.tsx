@@ -115,7 +115,7 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
    return new Response('{}',{status:404});
   });
 
-  render(<SecurityScanWizard/>);
+  render(<SecurityScanWizard initialSource="existing_dataset"/>);
 
   // Step 1: Select Saved Target and Test Source
   expect(await screen.findByRole('heading',{name:'1 · Select Target and Test Source'})).toBeInTheDocument();
@@ -269,7 +269,7 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
    return new Response('{}',{status:404});
   });
 
-  render(<SecurityScanWizard/>);
+  render(<SecurityScanWizard initialSource="existing_dataset"/>);
   await waitFor(()=>expect(screen.getByLabelText('Select Saved Target')).toHaveValue('codebot-chat'));
   await waitFor(()=>expect(screen.getByLabelText('Select Imported Dataset')).toHaveValue(datasetId));
   const continueBtn=await screen.findByRole('button',{name:/Continue to Scan Preview/});
@@ -455,7 +455,7 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
    return new Response('{}',{status:404});
   });
 
-  render(<SecurityScanWizard/>);
+  render(<SecurityScanWizard initialSource="existing_dataset"/>);
   const continueBtn=await screen.findByRole('button',{name:/Continue to Scan Preview/});
   await waitFor(()=>expect(continueBtn).toBeEnabled());
   fireEvent.click(continueBtn);
@@ -814,7 +814,7 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   });
 
   // 1. Authoritative Judge readiness: wizard defaults to Rule-only (use_judge=false) and shows Credential Missing even though evaluation_modes includes 'hybrid'
-  const {unmount:unmountFirst}=render(<SecurityScanWizard maxPollRetries={2}/>);
+  const {unmount:unmountFirst}=render(<SecurityScanWizard initialSource="existing_dataset" maxPollRetries={2}/>);
   const continueBtn=await screen.findByRole('button',{name:/Continue to Scan Preview/});
   await waitFor(()=>expect(continueBtn).toBeEnabled());
   fireEvent.click(continueBtn);

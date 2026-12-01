@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Summary } from "./api";
 import { Notice } from "./components";
 import Overview from "./Overview";
 import Executions from "./Executions";
+import type { SavedRunsSessionCache } from "./SavedRuns";
 import ExecutionDetail from "./ExecutionDetail";
 import McpRunDetail from './McpRunDetail';
 import Comparisons from "./Comparisons";
@@ -14,10 +15,11 @@ import type { NewScanDraftState } from './generatorApi';
 function route() {
   const hash = location.hash.slice(1);
   return hash === 'scan' || hash.startsWith('scan/') || hash === 'targets' || hash === 'datasets' || hash === 'generator' || hash === "executions" ||
+    hash === "overview" ||
     hash === "comparisons" ||
     hash.startsWith("execution/") || hash.startsWith("run/") || hash.startsWith("mcp-run/") || hash.startsWith("batch/")
     ? hash
-    : "overview";
+    : "scan";
 }
 export default function App() {
   const [view, setView] = useState(route());
@@ -35,6 +37,11 @@ export default function App() {
     [loading, setLoading] = useState(true),
     [connected, setConnected] = useState(false),
     [revision, setRevision] = useState(0);
+  const [historyCache, setHistoryCache] = useState<SavedRunsSessionCache | null>(null);
+  const summaryRef = useRef<Summary | null>(null);
+  summaryRef.current = summary;
+  const loadedSummaryRevisionRef = useRef<number | null>(null);
+
   useEffect(() => {
     const listener = () => {
       if (location.hash !== "#main") setView(route());
@@ -44,6 +51,12 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (scanView || targetsView || batchView || datasetsView) return;
+    if (summaryRef.current !== null && loadedSummaryRevisionRef.current === revision) {
+      setLoading(false);
+      setConnected(true);
+      setError("");
+      return;
+    }
     const controller = new AbortController();
     setLoading(true);
     setSummary(null);
@@ -64,6 +77,7 @@ export default function App() {
           throw new Error(
             "Reporting snapshot is inconsistent. Retry after the reporting service has finished restarting.",
           );
+        loadedSummaryRevisionRef.current = revision;
         setSummary(data);
         setConnected(true);
       })
@@ -76,6 +90,9 @@ export default function App() {
     return () => controller.abort();
   }, [revision, scanView, targetsView, batchView, datasetsView]);
   const connection = useCallback((ok: boolean) => setConnected(ok), []);
+  const markHistoryDirty = useCallback(() => {
+    setHistoryCache(curr => (curr ? { ...curr, genericRunsDirty: true } : curr));
+  }, []);
   function navigate(next: string) {
     location.hash = next;
     setView(next);
@@ -87,9 +104,9 @@ export default function App() {
       </a>
       <aside className="sidebar">
         <a
-          href="#overview"
+          href="#scan"
           className="brand"
-          onClick={() => navigate("overview")}
+          onClick={() => navigate("scan")}
         >
           <span className="brand-mark" aria-hidden="true">
             S
@@ -110,32 +127,18 @@ export default function App() {
             <span aria-hidden="true">▤</span> Datasets
           </a>
         </nav>
-        <div className="nav-label">RESULTS &amp; REPORTS</div>
+        <div className="nav-label">RESULTS</div>
         <nav aria-label="Main navigation">
           <a
             href="#executions"
             aria-current={
-              view === "executions" || view.startsWith("execution/") || view.startsWith("run/") || view.startsWith("mcp-run/")
+              view === "executions" || view === "overview" || view === "comparisons" || view.startsWith("execution/") || view.startsWith("run/") || view.startsWith("mcp-run/")
                 ? "page"
                 : undefined
             }
             onClick={() => navigate("executions")}
           >
             <span aria-hidden="true">☷</span> Execution Results
-          </a>
-          <a
-            href="#overview"
-            aria-current={view === "overview" ? "page" : undefined}
-            onClick={() => navigate("overview")}
-          >
-            <span aria-hidden="true">◫</span> Evaluation Overview
-          </a>
-          <a
-            href="#comparisons"
-            aria-current={view === "comparisons" ? "page" : undefined}
-            onClick={() => navigate("comparisons")}
-          >
-            <span aria-hidden="true">⇄</span> Rule / Pi comparison
           </a>
         </nav>
         <div className="sidebar-foot">
@@ -177,7 +180,7 @@ export default function App() {
           </div>
         </header>
         <main id="main" tabIndex={-1}>
-          {scanView ? <SecurityScanWizard initialRunId={scanRunId} initialWorkflowId={scanWorkflowId} initialTargetId={selectedTargetId} initialSource={generatorAlias ? 'ai_generate' : undefined} draft={newScanDraft} onDraftChange={setNewScanDraft} onSelectTarget={setSelectedTargetId} onNavigate={navigate}/> : targetsView ? <TargetConfiguration initialTargetId={selectedTargetId} onSelectDataset={setSelectedTargetId}/> : datasetsView ? <DatasetLibrary initialTargetId={selectedTargetId}/> : batchView ? <BatchProgress id={view.slice('batch/'.length)}/> : <>
+          {scanView ? <SecurityScanWizard initialRunId={scanRunId} initialWorkflowId={scanWorkflowId} initialTargetId={selectedTargetId} initialSource={generatorAlias ? 'ai_generate' : undefined} draft={newScanDraft} onDraftChange={setNewScanDraft} onSelectTarget={setSelectedTargetId} onNavigate={navigate} onScanActivity={markHistoryDirty}/> : targetsView ? <TargetConfiguration initialTargetId={selectedTargetId} onSelectDataset={setSelectedTargetId}/> : datasetsView ? <DatasetLibrary initialTargetId={selectedTargetId}/> : batchView ? <BatchProgress id={view.slice('batch/'.length)}/> : <>
           <div className="dataset-line">
             <span>
               Selected reporting dataset{" "}
@@ -185,16 +188,17 @@ export default function App() {
             </span>
             <button
               className="text-button"
-              onClick={() => setRevision((n) => n + 1)}
+              onClick={() => {
+                setHistoryCache(null);
+                setRevision((n) => n + 1);
+              }}
               disabled={loading}
             >
               Reload API snapshot
             </button>
           </div>
           <p className="snapshot-help">
-            Reports are loaded when the API starts. Reloading retrieves that
-            snapshot; restart the reporting service to change the selected
-            files.
+            Manifest reports are loaded when Reporting starts; click Reload API snapshot to refresh.
           </p>
           {(view === "executions" || view.startsWith("execution/")) && (
             <div hidden={view !== "executions"}>
@@ -202,8 +206,13 @@ export default function App() {
                 summary={summary}
                 snapshotLoading={loading}
                 snapshotError={error}
-                onRetrySnapshot={() => setRevision((n) => n + 1)}
+                onRetrySnapshot={() => {
+                  setHistoryCache(null);
+                  setRevision((n) => n + 1);
+                }}
                 onConnection={connection}
+                historyCache={historyCache}
+                onHistoryCacheChange={setHistoryCache}
               />
             </div>
           )}
@@ -222,6 +231,8 @@ export default function App() {
                     <Overview
                       summary={summary}
                       openResults={() => navigate("executions")}
+                      startNewScan={() => navigate("scan")}
+                      manageTargets={() => navigate("targets")}
                     />
                   )}
                   {(view.startsWith("execution/") || view.startsWith("run/")) && (
@@ -244,13 +255,13 @@ export default function App() {
             )
           )}
           </>}
-          <footer>
-            SecAgent · Evaluation & Reporting{" "}
-            <span>
-              Historical records. Explicit evidence. Bounded operator authorization.
-            </span>
-          </footer>
         </main>
+        <footer>
+          SecAgent · Evaluation & Reporting{" "}
+          <span>
+            Historical records. Explicit evidence. Bounded operator authorization.
+          </span>
+        </footer>
       </div>
     </div>
   );

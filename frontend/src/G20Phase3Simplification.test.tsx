@@ -227,7 +227,6 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
       <GeneratorModeWorkspace
         targets={[targetA, targetB]}
         nonce={NONCE}
-        initialMode="generate_only"
         initialTargetId="target-a"
       />,
     );
@@ -826,7 +825,6 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
           approvedFixtureId: '',
           focusNote: '',
           language: 'en',
-          deduplicateAcrossAsi: false,
         }}
         onChangeConfig={() => {}}
         providerStatus={null}
@@ -917,7 +915,6 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
 
     const startGenericSpy = vi.spyOn(testingApi, 'startGenericRun');
     const startGenRunSpy = vi.spyOn(generatorApi, 'startGenerateAndRun');
-    const genOnlySpy = vi.spyOn(generatorApi, 'generate');
     const previewSpy = vi.spyOn(testingApi, 'previewGenericRun').mockImplementation(
       async (req): Promise<GenericRunPreview> => ({
         workflow_schema_version: '1.0.0',
@@ -959,6 +956,7 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
     // 1. Judge available -> operator explicitly selects Rule-only -> navigate away and return -> Rule-only MUST stay!
     window.location.hash = '#scan';
     render(<App />);
+    fireEvent.click(await screen.findByTestId('source-tab-existing_dataset'));
     await screen.findByText('1 testcases');
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /Continue to Scan Preview/i })).toBeEnabled(),
@@ -1010,7 +1008,7 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
     expect((screen.getByLabelText(/Evaluation Engine/) as HTMLSelectElement).value).toBe('hybrid');
     expect((screen.getByLabelText(/Execution Mode/) as HTMLSelectElement).value).toBe('offline');
 
-    // 3. Generator-only and Generate & Run compatibility: switch back, toggle AI Generate sub-modes without executing
+    // 3. AI Generate & Run compatibility: switch back and adjust planned mode without executing or exposing Generate-only
     fireEvent.click(screen.getByRole('button', { name: /← Change Target or Dataset/i }));
     fireEvent.click(screen.getByTestId('source-tab-ai_generate'));
     expect(await screen.findByLabelText(/Planned evaluation mode/)).toBeInTheDocument();
@@ -1019,13 +1017,12 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
     expect(await screen.findByLabelText('Target management')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: /New Scan/ }));
     expect(((await screen.findByLabelText(/Planned evaluation mode/)) as HTMLSelectElement).value).toBe('rule_only');
-    fireEvent.click(screen.getByTestId('ai-submode-generate_only'));
-    expect(await screen.findByTestId('generate-only-panel')).toBeInTheDocument();
+    expect(screen.queryByTestId('ai-submode-generate_only')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('generate-only-panel')).not.toBeInTheDocument();
 
     // No unexpected scan execution or generator execution occurred during navigation
     expect(startGenericSpy).not.toHaveBeenCalled();
     expect(startGenRunSpy).not.toHaveBeenCalled();
-    expect(genOnlySpy).not.toHaveBeenCalled();
   });
 
   it('safely falls back invalid restored offline mode to live with user notice when dataset lacks stored responses', async () => {
@@ -1115,7 +1112,6 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
       <SecurityScanWizard
         draft={{
           testSource: 'existing_dataset',
-          aiSubMode: 'generate_and_run',
           selectedDatasetId: liveOnlyDataset.dataset_id,
           genConfig: createDefaultGeneratorConfig(target.id),
           scanMode: 'offline',
@@ -1279,10 +1275,10 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
       ],
     });
 
-    render(<SecurityScanWizard />);
+    render(<SecurityScanWizard initialSource="existing_dataset" />);
     const select = (await screen.findByLabelText(/Select Imported Dataset/)) as HTMLSelectElement;
     await waitFor(() => expect(select.value).toBe(dsAId));
-    expect(resolveA).toBeTypeOf('function');
+    await waitFor(() => expect(resolveA).toBeTypeOf('function'));
 
     // Switch to Dataset B while Dataset A request is still pending
     fireEvent.change(select, { target: { value: dsBId } });
@@ -1475,7 +1471,7 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
       ],
     });
 
-    render(<SecurityScanWizard />);
+    render(<SecurityScanWizard initialSource="existing_dataset" />);
     const select = (await screen.findByLabelText(/Select Imported Dataset/)) as HTMLSelectElement;
 
     // 1. Load Dataset A completely -> Continue enabled

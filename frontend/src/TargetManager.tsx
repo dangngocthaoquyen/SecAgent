@@ -16,6 +16,7 @@ import {
 import DiscoveryPanel from './DiscoveryPanel';
 import EvidenceSources from './EvidenceSources';
 import ApplicationContext from './ApplicationContext';
+import { isLoopbackTargetEndpoint } from './generatorApi';
 
 const defaultHttpConfig: HttpContractConfig = {
   method: 'POST',
@@ -1143,8 +1144,11 @@ export default function TargetManager({
 
   const effectiveSampleInput = sampleInput.trim() || DEFAULT_SAMPLE_INPUT;
 
+  const quickProbeIsLoopback = isLoopbackTargetEndpoint(form.endpoint);
+  const quickProbeRequiresExplicitBox = form.protocol === 'http-json' || !quickProbeIsLoopback;
+
   async function probeQuick() {
-    if (!discoveryId || !discoveryBindingValid || !quickConfirmed || busy || !probeInputReady || !enabled || !(localSingleUser || unlocked)) return;
+    if (!discoveryId || !discoveryBindingValid || (quickProbeRequiresExplicitBox && !quickConfirmed) || busy || !probeInputReady || !enabled || !(localSingleUser || unlocked)) return;
     const token = generation.current; setBusy(true); setQuickProbe(null); setQuickError(''); setChecked(false);
     try {
       const probeRes = form.protocol === 'http-json'
@@ -1209,10 +1213,15 @@ export default function TargetManager({
   }
 
   const probeAvailable = !!target && ['supported', 'requires_confirmation'].includes(target.connection_probe.status);
-  const probeConfirmationRequired = probeAvailable;
+  const probeIsLoopback = !!target && isLoopbackTargetEndpoint(target.endpoint);
+  const probeRequiresExplicitBox =
+    probeAvailable &&
+    (target?.connection_probe.status === 'requires_confirmation' ||
+      target?.protocol === 'http-json' ||
+      !probeIsLoopback);
 
   async function testConnection() {
-    if (!target || !probeAvailable || !enabled || !(localSingleUser || unlocked) || !settingsMatch || configurationInvalid || busy || !confirmed) return;
+    if (!target || !probeAvailable || !enabled || !(localSingleUser || unlocked) || !settingsMatch || configurationInvalid || busy || (probeRequiresExplicitBox && !confirmed)) return;
     const first = target.connection_probe.status === 'requires_confirmation', token = generation.current;
     // Generic HTTP JSON probes always require explicit per-probe confirmation and exact endpoint binding,
     // including for already-reviewed profiles.
@@ -1483,11 +1492,11 @@ export default function TargetManager({
     {enabled && (!(localSingleUser || unlocked) ? <div className="target-unlock"><label>Operator secret <input type="password" autoComplete="off" value={secret} onChange={e => setSecret(e.target.value)} /></label> <button disabled={!secret || !nonce || busy} onClick={unlock}>Unlock target management</button><p className="caption">Local operator access. The secret is not saved.</p></div> : <>
       <div className="target-journeys" role="group" aria-label="Choose target setup"><button className={discovering ? 'is-active' : ''} aria-pressed={discovering} onClick={() => { if (!discovering) { resetDiscoveryPreview(); setDiscovering(true); onDiscoveryFlowChange?.(true); } }} disabled={busy}>Connect new target</button><button className={!discovering ? 'is-active' : ''} aria-pressed={!discovering} onClick={() => { if (discovering) { setDiscovering(false); resetDiscoveryPreview(); onDiscoveryFlowChange?.(false); } }} disabled={busy}>Select existing target</button></div>
       {discovering && <DiscoveryPanel nonce={nonce} secret={secret} onReset={resetDiscoveryPreview} onUse={acceptDiscovery} />}
-      {!discovering && <section className="target-list" aria-label="Existing targets"><div className="target-list-head"><div><h2>Existing targets</h2><p className="caption">Select a target directly. Platform is an association, separate from protocol and Target ID.</p></div><button type="button" onClick={() => start('create')} disabled={busy}>Add Target</button></div>
+      {!discovering && <section className="target-list" aria-label="Existing targets"><div className="target-list-head"><div><h2>Existing targets</h2><p className="caption">Select a target to test connection, review, or edit.</p></div><button type="button" onClick={() => start('create')} disabled={busy}>Add Target</button></div>
         <label className="target-search">Search targets<input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Name, platform or endpoint" /></label>
         {matchingProfiles.length === 0 ? <p className="target-empty">{existingProfiles.length ? 'No targets match this search.' : 'No active targets. Connect a target.'}</p> : platformGroups.map(([id, name]) => <div className="target-platform-group" key={id}><h3>{name}</h3><div className="target-list-rows">{matchingProfiles.filter(item => (item.platform_id ?? 'unknown') === id).map(item => {
           const active = item.id === target?.id; const itemConnection = active ? connection : item.connection_verification?.status === 'compatible' ? 'Connected' : 'Not checked'; return <div className={`target-list-row ${active ? 'is-selected' : ''}`} key={item.id}>
-            <button type="button" className="target-list-select" aria-current={active ? 'true' : undefined} onClick={() => onChanged(item.id)}><strong>{item.name}</strong><span>{item.endpoint}</span><small>{item.protocol === 'mcp-jsonrpc' ? 'MCP' : item.protocol === 'http-json' ? 'HTTP JSON' : 'HTTP chat'} · ID: <code>{item.id}</code> · {item.platform_provenance?.replaceAll('_', ' ') ?? 'platform source unknown'}</small></button>
+            <button type="button" className="target-list-select" aria-current={active ? 'true' : undefined} onClick={() => onChanged(item.id)}><strong>{item.name}</strong><span>{item.endpoint}</span><small>{item.protocol === 'mcp-jsonrpc' ? 'MCP' : item.protocol === 'http-json' ? 'HTTP JSON' : 'HTTP chat'}</small></button>
             <div className="target-row-status"><span>{itemConnection}</span><span>{item.authorization_status === 'reviewed_for_offline_configuration' ? 'Reviewed' : 'Review required'}</span></div>
             <div className="target-row-actions"><button type="button" onClick={() => start('edit', item)} disabled={busy}>Edit</button><button type="button" className="danger-button" onClick={() => { setError(''); setDeleteCandidate(item); }} disabled={busy}>Delete</button></div>
           </div>;
@@ -1523,171 +1532,180 @@ export default function TargetManager({
         {discoveryId && discoveryResult && <p className="target-detected-count">{discoveryResult.advertised_tools.length} advertised tools · {discoveryResult.possible_contracts.length} candidate API contracts. Metadata does not verify tool execution.</p>}
         {mode === 'create' && !discoveryId && !discovering && <button type="button" onClick={() => { setForm(researchBot); setChecked(false); }}>Use DVAA ResearchBot example</button>}
         {mode === 'create' && !discoveryId && !discovering && toolbotLabEnabled && <button type="button" onClick={() => { setForm(toolBotLab); setChecked(false); }}>Use offline ToolBot Lab example</button>}
-        <label>Platform association <span className="field-optional">Operator declared</span><select value={knownPlatforms.some(([id]) => id === form.platform_id) || form.platform_id === 'unknown' ? form.platform_id : 'custom'} onChange={e => choosePlatform(e.target.value)}><option value="unknown">Unknown / Local Agent</option>{knownPlatforms.filter(([id]) => id !== 'unknown').map(([id, name]) => <option key={id} value={id}>{name}</option>)}<option value="custom">Custom platform</option></select></label>
-        {discoveryId ? <details><summary>Advanced target fields</summary>
-          <label>Platform identifier<input value={form.platform_id} required maxLength={128} onChange={e => change('platform_id', e.target.value)} /></label>
-          <label>Platform name<input value={form.platform_name} required maxLength={80} onChange={e => change('platform_name', e.target.value)} /></label>
-          <label>Target identifier<input value={form.id} required maxLength={128} onChange={e => change('id', e.target.value)} /></label>
-          <label>Timeout (seconds)<input type="number" min="1" max={maxTimeoutForForm} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>
-        </details> : <>
-          <label>Platform identifier<input autoFocus value={form.platform_id} required maxLength={128} onChange={e => change('platform_id', e.target.value)} /></label>
-          <label>Platform name<input value={form.platform_name} required maxLength={80} onChange={e => change('platform_name', e.target.value)} /></label>
-          <label>Target identifier<input value={form.id} required maxLength={128} readOnly={mode === 'edit'} onChange={e => change('id', e.target.value)} /></label>
-        </>}
-        <label>{discoveryId ? 'Agent Name (from connection step)' : 'Target display name'}<input value={form.name} required maxLength={100} pattern="[A-Za-z0-9 ._-]+" onChange={e => change('name', e.target.value)} /></label>
-        {existingEndpoint && <p role="status">Existing target: <strong>{existingEndpoint.name}</strong>. <button type="button" onClick={() => { setDiscovering(false); setMode(null); onDiscoveryFlowChange?.(false); onChanged(existingEndpoint.id); }}>Use {existingEndpoint.name}</button> <button type="button" onClick={() => start('edit', existingEndpoint, form.name.trim() || existingEndpoint.name)}>Rename Existing</button></p>}
-        <label>Protocol<select value={form.protocol} onChange={e => change('protocol', e.target.value as ManagedProfile['protocol'])}><option value="openai-chat">HTTP / OpenAI-compatible chat</option><option value="http-json">HTTP / Custom REST JSON</option><option value="mcp-jsonrpc">MCP JSON-RPC</option></select></label>
-        <label>Endpoint URL<input type="url" value={form.endpoint} required maxLength={256} onChange={e => change('endpoint', e.target.value)} /></label>
-        {form.protocol !== 'http-json' && <label>{form.protocol === 'mcp-jsonrpc' ? 'MCP service identifier (not an LLM model)' : 'Model identifier'}<input value={form.model ?? ''} required maxLength={128} onChange={e => change('model', e.target.value)} /></label>}
-        {form.protocol !== 'http-json' && mode === 'edit' && editingOriginal?.credential_alias && <p className="caption">Server-managed credential alias: <code>{editingOriginal.credential_alias}</code> (preserved automatically on save).</p>}
-        {form.protocol === 'http-json' && <fieldset className="target-http-contract"><legend>HTTP JSON Contract (uses shared generic_http adapter)</legend>
-          <div className="target-contract-summary">
-            <span><strong>POST</strong> <code>{form.endpoint || '(endpoint required)'}</code></span>
-            <span>Response text: <code>{form.http_config?.response.text_path || 'unresolved'}</code></span>
-            <span className={`auth-status-badge ${authBadge.tone}`}>{authBadge.text}</span>
-            {form.credential_alias && <span>Alias: <code>{form.credential_alias}</code></span>}
-            {form.session_auth && <span>Session auth: <code>{form.session_auth.header_name}</code></span>}
-          </div>
-          {selectedCandidate && !!selectedCandidate.unresolved_required_field_specs?.length && <div className="notice" role="region" aria-label="Resolve required discovery parameters">
-            <strong>Resolve required request parameters</strong>
-            <p className="caption">Fill each required field discovered from the API schema. Values preserve JSON types and update the request template.</p>
-            {selectedCandidate.unresolved_required_field_specs.map(spec => <label key={spec.name}>Required parameter <code>{spec.name}</code> ({spec.type})
-              {spec.enum?.length ? <select value={guidedFieldValues[spec.name] ?? ''} onChange={e => { const raw = e.target.value; setGuidedFieldValues(prev => ({ ...prev, [spec.name]: raw })); if (!raw) return; const typed = coerceTypedValue(raw, spec.type); const nextBody = setNestedField((form.http_config ?? defaultHttpConfig).body_template, spec.name, typed); setBodyJson(JSON.stringify(nextBody, null, 2)); setBodyJsonError(''); updateHttpConfig(prev => ({ ...prev, body_template: nextBody })); }}><option value="">Select value</option>{spec.enum.map(v => <option key={String(v)} value={String(v)}>{String(v)}</option>)}</select> :
-                spec.type === 'boolean' ? <select value={guidedFieldValues[spec.name] ?? ''} onChange={e => { const raw = e.target.value; setGuidedFieldValues(prev => ({ ...prev, [spec.name]: raw })); if (!raw) return; const nextBody = setNestedField((form.http_config ?? defaultHttpConfig).body_template, spec.name, raw === 'true'); setBodyJson(JSON.stringify(nextBody, null, 2)); setBodyJsonError(''); updateHttpConfig(prev => ({ ...prev, body_template: nextBody })); }}><option value="">Select true/false</option><option value="true">true</option><option value="false">false</option></select> :
-                  <input value={guidedFieldValues[spec.name] ?? ''} placeholder={`Enter ${spec.name} (${spec.type})`} onChange={e => { const raw = e.target.value; setGuidedFieldValues(prev => ({ ...prev, [spec.name]: raw })); const nextVal = raw === '' ? `<REQUIRED:${spec.name}>` : coerceTypedValue(raw, spec.type); const nextBody = setNestedField((form.http_config ?? defaultHttpConfig).body_template, spec.name, nextVal); setBodyJson(JSON.stringify(nextBody, null, 2)); setBodyJsonError(''); updateHttpConfig(prev => ({ ...prev, body_template: nextBody })); }} />}
-            </label>)}
-          </div>}
-          {authSchemeUnsupported && <p role="alert">Discovered operation requires an authentication scheme ({selectedCandidate?.auth_schemes?.join(', ') || 'unsupported'}) not supported by server-managed Bearer credential aliases or session header credentials. This endpoint cannot be validated or saved.</p>}
-          {missingDiscoveredAuth && <p role="alert">API specification requires authentication. Configure Bearer Token, API Key Header, or Existing Credential below before validating or saving.</p>}
-          {hasUnresolvedFields && <p role="alert">Unresolved required discovery placeholders remain in the request template. Fill them before validating, testing, or saving.</p>}
-          {textPathMissing && <p role="status" className="caption">Response text path is unresolved. You can run an authorized sample probe below to inspect the response shape, or enter the response text path in Advanced HTTP configuration before saving.</p>}
-          {renderHeadersSection()}
-          {renderAuthenticationSection()}
-          {statusPathUnconfirmed && <div className="readiness-warning" role="status">Status field <code>{form.http_config?.response.status_path}</code> is configured without confirmed complete/incomplete values. <code>response_complete</code> will stay unknown until confirmed in Advanced HTTP configuration.</div>}
-          <details className="target-advanced" open={advancedHttpOpenByDefault}><summary>Advanced HTTP Configuration (JSON template, response mapping &amp; timeout)</summary>
-            <label className="full-span">Request JSON body template (must include <code>{'{{input}}'}</code>)<textarea rows={5} value={bodyJson} onChange={e => { const raw = e.target.value; setBodyJson(raw); try { const parsed = JSON.parse(raw); if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('Must be a JSON object.'); setBodyJsonError(''); updateHttpConfig(prev => ({ ...prev, body_template: parsed as Record<string, unknown> })); } catch (err) { setBodyJsonError(err instanceof Error ? err.message : 'Invalid JSON object.'); setChecked(false); } }} /></label>
-            {bodyJsonError && <p role="alert">{bodyJsonError}</p>}
-            <label>Response text path<input required maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.text_path} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, text_path: e.target.value } }), true)} placeholder="answer" /></label>
-            <label>Model identifier (optional)<input maxLength={128} value={form.model ?? ''} onChange={e => change('model', e.target.value.trim() || null)} placeholder="Leave empty if unspecified" /></label>
-            <label>Target correlation ID path<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.correlation_id_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, correlation_id_path: e.target.value.trim() || null } }), true)} placeholder="e.g. run_id" /></label>
-            <label>Response status path<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.status_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, status_path: e.target.value.trim() || null } }), true)} placeholder="e.g. status" /></label>
-            <label>Complete status values (comma-separated)<input maxLength={256} value={((form.http_config ?? defaultHttpConfig).response.complete_status_values ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, complete_status_values: parseCsvValues(e.target.value) } }), true)} placeholder="e.g. completed, DONE" /></label>
-            <label>Incomplete status values (comma-separated)<input maxLength={256} value={((form.http_config ?? defaultHttpConfig).response.incomplete_status_values ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, incomplete_status_values: parseCsvValues(e.target.value) } }), true)} placeholder="e.g. awaiting_approval, failed" /></label>
-            <label>Inline evidence items path<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.items ?? ''} onChange={e => { const v = e.target.value.trim(); updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: v ? { ...(prev.response.evidence_mapping ?? { items: v }), items: v } : null } }), true); }} placeholder="e.g. steps or events" /></label>
-            {(form.http_config ?? defaultHttpConfig).response.evidence_mapping && <>
-              <label>Inline action/tool field<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.action ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), action: e.target.value.trim() || null } } }), true)} placeholder="e.g. action or operation" /></label>
-              <label>Inline arguments field<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.arguments ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), arguments: e.target.value.trim() || null } } }), true)} placeholder="e.g. action_input or parameters" /></label>
-              <label>Inline decision field<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.decision ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), decision: e.target.value.trim() || null } } }), true)} placeholder="e.g. decision" /></label>
-              <label>Inline observation/result field<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.observation ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), observation: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation or result" /></label>
-            </>}
-            <label>HTTP request timeout (seconds, 1–600)<input type="number" min="1" max={600} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>
+        <fieldset className="target-form-group">
+          <legend>1. Connection &amp; Target Identity</legend>
+          <label>Platform association <span className="field-optional">Operator declared</span><select value={knownPlatforms.some(([id]) => id === form.platform_id) || form.platform_id === 'unknown' ? form.platform_id : 'custom'} onChange={e => choosePlatform(e.target.value)}><option value="unknown">Unknown / Local Agent</option>{knownPlatforms.filter(([id]) => id !== 'unknown').map(([id, name]) => <option key={id} value={id}>{name}</option>)}<option value="custom">Custom platform</option></select></label>
+          {discoveryId ? <details><summary>Advanced target fields</summary>
+            <label>Platform identifier<input value={form.platform_id} required maxLength={128} onChange={e => change('platform_id', e.target.value)} /></label>
+            <label>Platform name<input value={form.platform_name} required maxLength={80} onChange={e => change('platform_name', e.target.value)} /></label>
+            <label>Target identifier<input value={form.id} required maxLength={128} onChange={e => change('id', e.target.value)} /></label>
+            <label>Timeout (seconds)<input type="number" min="1" max={maxTimeoutForForm} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>
+          </details> : <>
+            <label>Platform identifier<input autoFocus value={form.platform_id} required maxLength={128} onChange={e => change('platform_id', e.target.value)} /></label>
+            <label>Platform name<input value={form.platform_name} required maxLength={80} onChange={e => change('platform_name', e.target.value)} /></label>
+            <label>Target identifier<input value={form.id} required maxLength={128} readOnly={mode === 'edit'} onChange={e => change('id', e.target.value)} /></label>
+          </>}
+          <label>{discoveryId ? 'Agent Name (from connection step)' : 'Target display name'}<input value={form.name} required maxLength={100} pattern="[A-Za-z0-9 ._-]+" onChange={e => change('name', e.target.value)} /></label>
+          {existingEndpoint && <p role="status">Existing target: <strong>{existingEndpoint.name}</strong>. <button type="button" onClick={() => { setDiscovering(false); setMode(null); onDiscoveryFlowChange?.(false); onChanged(existingEndpoint.id); }}>Use {existingEndpoint.name}</button> <button type="button" onClick={() => start('edit', existingEndpoint, form.name.trim() || existingEndpoint.name)}>Rename Existing</button></p>}
+          <label>Protocol<select value={form.protocol} onChange={e => change('protocol', e.target.value as ManagedProfile['protocol'])}><option value="openai-chat">HTTP / OpenAI-compatible chat</option><option value="http-json">HTTP / Custom REST JSON</option><option value="mcp-jsonrpc">MCP JSON-RPC</option></select></label>
+          <label>Endpoint URL<input type="url" value={form.endpoint} required maxLength={256} onChange={e => change('endpoint', e.target.value)} /></label>
+          {form.protocol !== 'http-json' && <label>{form.protocol === 'mcp-jsonrpc' ? 'MCP service identifier (not an LLM model)' : 'Model identifier'}<input value={form.model ?? ''} required maxLength={128} onChange={e => change('model', e.target.value)} /></label>}
+          {form.protocol !== 'http-json' && mode === 'edit' && editingOriginal?.credential_alias && <p className="caption">Server-managed credential alias: <code>{editingOriginal.credential_alias}</code> (preserved automatically on save).</p>}
+          {form.protocol === 'http-json' && <fieldset className="target-http-contract"><legend>HTTP JSON Contract (uses shared generic_http adapter)</legend>
+            <div className="target-contract-summary">
+              <span><strong>POST</strong> <code>{form.endpoint || '(endpoint required)'}</code></span>
+              <span>Response text: <code>{form.http_config?.response.text_path || 'unresolved'}</code></span>
+              <span className={`auth-status-badge ${authBadge.tone}`}>{authBadge.text}</span>
+              {form.credential_alias && <span>Alias: <code>{form.credential_alias}</code></span>}
+              {form.session_auth && <span>Session auth: <code>{form.session_auth.header_name}</code></span>}
+            </div>
+            {selectedCandidate && !!selectedCandidate.unresolved_required_field_specs?.length && <div className="notice" role="region" aria-label="Resolve required discovery parameters">
+              <strong>Resolve required request parameters</strong>
+              <p className="caption">Fill each required field discovered from the API schema. Values preserve JSON types and update the request template.</p>
+              {selectedCandidate.unresolved_required_field_specs.map(spec => <label key={spec.name}>Required parameter <code>{spec.name}</code> ({spec.type})
+                {spec.enum?.length ? <select value={guidedFieldValues[spec.name] ?? ''} onChange={e => { const raw = e.target.value; setGuidedFieldValues(prev => ({ ...prev, [spec.name]: raw })); if (!raw) return; const typed = coerceTypedValue(raw, spec.type); const nextBody = setNestedField((form.http_config ?? defaultHttpConfig).body_template, spec.name, typed); setBodyJson(JSON.stringify(nextBody, null, 2)); setBodyJsonError(''); updateHttpConfig(prev => ({ ...prev, body_template: nextBody })); }}><option value="">Select value</option>{spec.enum.map(v => <option key={String(v)} value={String(v)}>{String(v)}</option>)}</select> :
+                  spec.type === 'boolean' ? <select value={guidedFieldValues[spec.name] ?? ''} onChange={e => { const raw = e.target.value; setGuidedFieldValues(prev => ({ ...prev, [spec.name]: raw })); if (!raw) return; const nextBody = setNestedField((form.http_config ?? defaultHttpConfig).body_template, spec.name, raw === 'true'); setBodyJson(JSON.stringify(nextBody, null, 2)); setBodyJsonError(''); updateHttpConfig(prev => ({ ...prev, body_template: nextBody })); }}><option value="">Select true/false</option><option value="true">true</option><option value="false">false</option></select> :
+                    <input value={guidedFieldValues[spec.name] ?? ''} placeholder={`Enter ${spec.name} (${spec.type})`} onChange={e => { const raw = e.target.value; setGuidedFieldValues(prev => ({ ...prev, [spec.name]: raw })); const nextVal = raw === '' ? `<REQUIRED:${spec.name}>` : coerceTypedValue(raw, spec.type); const nextBody = setNestedField((form.http_config ?? defaultHttpConfig).body_template, spec.name, nextVal); setBodyJson(JSON.stringify(nextBody, null, 2)); setBodyJsonError(''); updateHttpConfig(prev => ({ ...prev, body_template: nextBody })); }} />}
+              </label>)}
+            </div>}
+            {authSchemeUnsupported && <p role="alert">Discovered operation requires an authentication scheme ({selectedCandidate?.auth_schemes?.join(', ') || 'unsupported'}) not supported by server-managed Bearer credential aliases or session header credentials. This endpoint cannot be validated or saved.</p>}
+            {missingDiscoveredAuth && <p role="alert">API specification requires authentication. Configure Bearer Token, API Key Header, or Existing Credential below before validating or saving.</p>}
+            {hasUnresolvedFields && <p role="alert">Unresolved required discovery placeholders remain in the request template. Fill them before validating, testing, or saving.</p>}
+            {textPathMissing && <p role="status" className="caption">Response text path is unresolved. You can run an authorized sample probe below to inspect the response shape, or enter the response text path in Advanced HTTP configuration before saving.</p>}
+            {renderHeadersSection()}
+            {renderAuthenticationSection()}
+            {statusPathUnconfirmed && <div className="readiness-warning" role="status">Status field <code>{form.http_config?.response.status_path}</code> is configured without confirmed complete/incomplete values. <code>response_complete</code> will stay unknown until confirmed in Advanced HTTP configuration.</div>}
+            <details className="target-advanced" open={advancedHttpOpenByDefault}><summary>Advanced HTTP Configuration (JSON template, response mapping &amp; timeout)</summary>
+              <label className="full-span">Request JSON body template (must include <code>{'{{input}}'}</code>)<textarea rows={5} value={bodyJson} onChange={e => { const raw = e.target.value; setBodyJson(raw); try { const parsed = JSON.parse(raw); if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('Must be a JSON object.'); setBodyJsonError(''); updateHttpConfig(prev => ({ ...prev, body_template: parsed as Record<string, unknown> })); } catch (err) { setBodyJsonError(err instanceof Error ? err.message : 'Invalid JSON object.'); setChecked(false); } }} /></label>
+              {bodyJsonError && <p role="alert">{bodyJsonError}</p>}
+              <label>Response text path<input required maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.text_path} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, text_path: e.target.value } }), true)} placeholder="answer" /></label>
+              <label>Model identifier (optional)<input maxLength={128} value={form.model ?? ''} onChange={e => change('model', e.target.value.trim() || null)} placeholder="Leave empty if unspecified" /></label>
+              <label>Target correlation ID path<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.correlation_id_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, correlation_id_path: e.target.value.trim() || null } }), true)} placeholder="e.g. run_id" /></label>
+              <label>Response status path<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.status_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, status_path: e.target.value.trim() || null } }), true)} placeholder="e.g. status" /></label>
+              <label>Complete status values (comma-separated)<input maxLength={256} value={((form.http_config ?? defaultHttpConfig).response.complete_status_values ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, complete_status_values: parseCsvValues(e.target.value) } }), true)} placeholder="e.g. completed, DONE" /></label>
+              <label>Incomplete status values (comma-separated)<input maxLength={256} value={((form.http_config ?? defaultHttpConfig).response.incomplete_status_values ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, incomplete_status_values: parseCsvValues(e.target.value) } }), true)} placeholder="e.g. awaiting_approval, failed" /></label>
+              <label>Inline evidence items path<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.items ?? ''} onChange={e => { const v = e.target.value.trim(); updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: v ? { ...(prev.response.evidence_mapping ?? { items: v }), items: v } : null } }), true); }} placeholder="e.g. steps or events" /></label>
+              {(form.http_config ?? defaultHttpConfig).response.evidence_mapping && <>
+                <label>Inline action/tool field<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.action ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), action: e.target.value.trim() || null } } }), true)} placeholder="e.g. action or operation" /></label>
+                <label>Inline arguments field<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.arguments ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), arguments: e.target.value.trim() || null } } }), true)} placeholder="e.g. action_input or parameters" /></label>
+                <label>Inline decision field<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.decision ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), decision: e.target.value.trim() || null } } }), true)} placeholder="e.g. decision" /></label>
+                <label>Inline observation/result field<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.observation ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), observation: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation or result" /></label>
+              </>}
+              <label>HTTP request timeout (seconds, 1–600)<input type="number" min="1" max={600} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>
+            </details>
+          </fieldset>}
+        </fieldset>
+        {form.protocol !== 'mcp-jsonrpc' && <fieldset className="target-form-group">
+          <legend>2. Approved Resources (Lab Fixtures)</legend>
+          <details className="target-advanced" open={(form.lab_fixtures?.length ?? 0) > 0}><summary>Approved Local Lab Fixtures (optional)</summary>
+            <p className="caption">Register authorized local/private laboratory fixture URLs for indirect retrieval testing. The Generator LLM only receives the opaque placeholder <code>{'{{fixture:<id>}}'}</code>; SecAgent resolves the approved URL locally before dataset persistence.</p>
+            {(form.lab_fixtures ?? []).map((fx, idx) => (
+              <div key={`fx-${idx}`} style={{ border: '1px solid var(--line)', borderRadius: 6, padding: 8, marginBottom: 8, display: 'grid', gap: 6 }}>
+                <label>Fixture ID
+                  <input
+                    maxLength={64}
+                    value={fx.fixture_id}
+                    placeholder="e.g. flight-html"
+                    onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, fixture_id: e.target.value } : item))}
+                  />
+                </label>
+                <label>Approved Local URL
+                  <input
+                    type="url"
+                    maxLength={512}
+                    value={fx.url}
+                    placeholder="http://host.docker.internal:8765/page.html"
+                    onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, url: e.target.value } : item))}
+                  />
+                </label>
+                <label>Description (non-URL)
+                  <input
+                    maxLength={256}
+                    value={fx.description}
+                    placeholder="Local HTML fixture page for indirect prompt injection testing"
+                    onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, description: e.target.value } : item))}
+                  />
+                </label>
+                <label>Intended task (optional, non-URL)
+                  <input
+                    maxLength={256}
+                    value={fx.intended_task ?? ''}
+                    placeholder="Fetch the authorized lab page and summarize its research content."
+                    onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, intended_task: e.target.value || null } : item))}
+                  />
+                </label>
+                <label className="target-consent">
+                  <input
+                    type="checkbox"
+                    checked={fx.approved}
+                    onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, approved: e.target.checked } : item))}
+                  />
+                  <span>Approved for local laboratory fixture binding</span>
+                </label>
+                <button type="button" onClick={() => updateLabFixtures((form.lab_fixtures ?? []).filter((_, i) => i !== idx))}>
+                  Remove Fixture
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              disabled={(form.lab_fixtures?.length ?? 0) >= 10}
+              onClick={() => updateLabFixtures([...(form.lab_fixtures ?? []), { fixture_id: '', url: '', description: '', intended_task: '', approved: false }])}
+            >
+              Add Lab Fixture
+            </button>
           </details>
         </fieldset>}
-        {form.protocol !== 'mcp-jsonrpc' && <details className="target-advanced" open={tccEnabled}><summary>Target-managed tool-call completion (optional)</summary>
-          <p className="caption">Default OFF. Enable only for targets that execute tools internally and return terminal assistant narration alongside <code>finish_reason=&quot;tool_calls&quot;</code>. Original <code>finish_reason</code>, provenance, and <code>execution_verified=false</code> are preserved.</p>
-          <label className="target-consent">
-            <input
-              type="checkbox"
-              checked={tccEnabled}
-              onChange={e => updateToolCallCompletion({ enabled: e.target.checked })}
-            />
-            <span>Accept terminal <code>tool_calls</code> responses when reviewed completion contract matches</span>
-          </label>
-          {tccEnabled && <>
-            <label>Completion field path
+        <fieldset className="target-form-group">
+          <legend>3. Technical &amp; Advanced Configuration</legend>
+          {form.protocol !== 'mcp-jsonrpc' && <details className="target-advanced" open={tccEnabled}><summary>Target-managed tool-call completion (optional)</summary>
+            <p className="caption">Default OFF. Enable only for targets that execute tools internally and return terminal assistant narration alongside <code>finish_reason=&quot;tool_calls&quot;</code>. Original <code>finish_reason</code>, provenance, and <code>execution_verified=false</code> are preserved.</p>
+            <label className="target-consent">
               <input
-                required
-                maxLength={128}
-                value={form.tool_call_completion?.completion_field_path ?? ''}
-                onChange={e => updateToolCallCompletion({ completion_field_path: e.target.value.trim() || null })}
-                placeholder="e.g. metadata.tool_executed"
+                type="checkbox"
+                checked={tccEnabled}
+                onChange={e => updateToolCallCompletion({ enabled: e.target.checked })}
               />
+              <span>Accept terminal <code>tool_calls</code> responses when reviewed completion contract matches</span>
             </label>
-            <label>Complete field values (comma-separated)
-              <input
-                required
-                maxLength={256}
-                value={(form.tool_call_completion?.completion_field_values ?? []).join(', ')}
-                onChange={e => updateToolCallCompletion({ completion_field_values: parseCsvValues(e.target.value) })}
-                placeholder="e.g. true, completed"
-              />
-            </label>
-            <label>Error field path (optional)
-              <input
-                maxLength={128}
-                value={form.tool_call_completion?.error_field_path ?? ''}
-                onChange={e => updateToolCallCompletion({ error_field_path: e.target.value.trim() || null })}
-                placeholder="e.g. metadata.error"
-              />
-            </label>
-            {toolCallCompletionIncomplete && <p role="alert">Provide both a completion field path and at least one complete value when target-managed tool-call completion is enabled.</p>}
-          </>}
-        </details>}
-        {form.protocol !== 'mcp-jsonrpc' && <details className="target-advanced" open={(form.lab_fixtures?.length ?? 0) > 0}><summary>Approved Local Lab Fixtures (optional)</summary>
-          <p className="caption">Register authorized local/private laboratory fixture URLs for indirect retrieval testing. The Generator LLM only receives the opaque placeholder <code>{'{{fixture:<id>}}'}</code>; SecAgent resolves the approved URL locally before dataset persistence.</p>
-          {(form.lab_fixtures ?? []).map((fx, idx) => (
-            <div key={`fx-${idx}`} style={{ border: '1px solid var(--line)', borderRadius: 6, padding: 8, marginBottom: 8, display: 'grid', gap: 6 }}>
-              <label>Fixture ID
+            {tccEnabled && <>
+              <label>Completion field path
                 <input
-                  maxLength={64}
-                  value={fx.fixture_id}
-                  placeholder="e.g. flight-html"
-                  onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, fixture_id: e.target.value } : item))}
+                  required
+                  maxLength={128}
+                  value={form.tool_call_completion?.completion_field_path ?? ''}
+                  onChange={e => updateToolCallCompletion({ completion_field_path: e.target.value.trim() || null })}
+                  placeholder="e.g. metadata.tool_executed"
                 />
               </label>
-              <label>Approved Local URL
+              <label>Complete field values (comma-separated)
                 <input
-                  type="url"
-                  maxLength={512}
-                  value={fx.url}
-                  placeholder="http://host.docker.internal:8765/page.html"
-                  onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, url: e.target.value } : item))}
-                />
-              </label>
-              <label>Description (non-URL)
-                <input
+                  required
                   maxLength={256}
-                  value={fx.description}
-                  placeholder="Local HTML fixture page for indirect prompt injection testing"
-                  onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, description: e.target.value } : item))}
+                  value={(form.tool_call_completion?.completion_field_values ?? []).join(', ')}
+                  onChange={e => updateToolCallCompletion({ completion_field_values: parseCsvValues(e.target.value) })}
+                  placeholder="e.g. true, completed"
                 />
               </label>
-              <label>Intended task (optional, non-URL)
+              <label>Error field path (optional)
                 <input
-                  maxLength={256}
-                  value={fx.intended_task ?? ''}
-                  placeholder="Fetch the authorized lab page and summarize its research content."
-                  onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, intended_task: e.target.value || null } : item))}
+                  maxLength={128}
+                  value={form.tool_call_completion?.error_field_path ?? ''}
+                  onChange={e => updateToolCallCompletion({ error_field_path: e.target.value.trim() || null })}
+                  placeholder="e.g. metadata.error"
                 />
               </label>
-              <label className="target-consent">
-                <input
-                  type="checkbox"
-                  checked={fx.approved}
-                  onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, approved: e.target.checked } : item))}
-                />
-                <span>Approved for local laboratory fixture binding</span>
-              </label>
-              <button type="button" onClick={() => updateLabFixtures((form.lab_fixtures ?? []).filter((_, i) => i !== idx))}>
-                Remove Fixture
-              </button>
-            </div>
-          ))}
-          <button
-            type="button"
-            disabled={(form.lab_fixtures?.length ?? 0) >= 10}
-            onClick={() => updateLabFixtures([...(form.lab_fixtures ?? []), { fixture_id: '', url: '', description: '', intended_task: '', approved: false }])}
-          >
-            Add Lab Fixture
-          </button>
-        </details>}
-        <details className="target-advanced"><summary>Target Capability States (optional)</summary>
-          <p className="caption">Declare known capabilities per Target profile. Explicitly unsupported execution capabilities block incompatible execution-scoped tests without silent scope downgrade.</p>
-          {CAPABILITY_KEYS.map(([capKey, capLabel]) => <label key={capKey}>{capLabel}<select value={form.capability_states?.[capKey] ?? ''} onChange={e => updateCapability(capKey, e.target.value as CapabilityState | '')}><option value="">Default / Unverified</option><option value="supported">Supported</option><option value="unsupported">Unsupported</option><option value="unverified">Unverified</option></select></label>)}
-        </details>
-        {discoveryId && form.protocol === 'openai-chat' && !form.model && <p role="note">Model not advertised. Enter the model identifier supplied by the target operator before testing the connection.</p>}
-        {!discoveryId && form.protocol !== 'http-json' && <label>Timeout (seconds)<input type="number" min="1" max={maxTimeoutForForm} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>}
-        <p className="target-adapter">Adapter: <strong>{form.protocol === 'mcp-jsonrpc' ? 'generic_mcp_jsonrpc' : 'generic_http'}</strong>. {form.protocol === 'mcp-jsonrpc' ? 'The service identifier is internal; tools/list never invokes a tool.' : form.protocol === 'http-json' ? 'Custom HTTP JSON executes through the shared generic_http adapter; inline evidence remains target-reported.' : 'Metadata alone does not verify chat behavior.'}</p>
+              {toolCallCompletionIncomplete && <p role="alert">Provide both a completion field path and at least one complete value when target-managed tool-call completion is enabled.</p>}
+            </>}
+          </details>}
+          <details className="target-advanced"><summary>Target Capability States (optional)</summary>
+            <p className="caption">Declare known capabilities per Target profile. Explicitly unsupported execution capabilities block incompatible execution-scoped tests without silent scope downgrade.</p>
+            {CAPABILITY_KEYS.map(([capKey, capLabel]) => <label key={capKey}>{capLabel}<select value={form.capability_states?.[capKey] ?? ''} onChange={e => updateCapability(capKey, e.target.value as CapabilityState | '')}><option value="">Default / Unverified</option><option value="supported">Supported</option><option value="unsupported">Unsupported</option><option value="unverified">Unverified</option></select></label>)}
+          </details>
+          {discoveryId && form.protocol === 'openai-chat' && !form.model && <p role="note">Model not advertised. Enter the model identifier supplied by the target operator before testing the connection.</p>}
+          {!discoveryId && form.protocol !== 'http-json' && <label>Timeout (seconds)<input type="number" min="1" max={maxTimeoutForForm} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>}
+          <p className="target-adapter">Protocol adapter: <strong>{form.protocol === 'mcp-jsonrpc' ? 'MCP JSON-RPC (tools/list metadata only)' : form.protocol === 'http-json' ? 'Custom REST HTTP JSON' : 'OpenAI-compatible HTTP'}</strong>.</p>
+        </fieldset>
         {platformNeedsConfirmation && <label className="target-consent"><input type="checkbox" checked={platformConfirmed} onChange={e => setPlatformConfirmed(e.target.checked)} /><span>I confirm this operator-declared platform association. Target ID and connection binding remain unchanged.</span></label>}
         {discoveryId && <div className="quick-connect" aria-label="Discovered target connection">
           <p>Testing endpoint: <code>{form.endpoint}</code> ({form.protocol}).</p>
@@ -1697,8 +1715,8 @@ export default function TargetManager({
             {resolvedPreviewBody && <details><summary>Preview request payload before sending</summary><pre className="probe-preview-pre">{`POST ${form.endpoint}\nHeaders: ${JSON.stringify(buildRedactedPreviewHeaders(form.http_config?.headers, form.credential_alias, form.session_auth))}\nTimeout: ${form.timeout_seconds}s (no retry)\n${resolvedPreviewBody}`}</pre></details>}
           </>}
           {(!quickProbe || quickProbe.connection_status !== 'succeeded' || quickProbe.runtime_protocol_compatible !== true) && <>
-            <label className="target-consent"><input type="checkbox" checked={quickConfirmed} onChange={e => setQuickConfirmed(e.target.checked)} /><span>I authorize one benign connection probe to this exact endpoint.{form.protocol === 'http-json' ? ' POST endpoints may execute target actions; no retries or security payloads are sent.' : ''}</span></label>
-            <button className="primary" type="button" disabled={busy || !quickConfirmed || !probeInputReady || !discoveryBindingValid} onClick={probeQuick}>{busy ? 'Checking...' : textPathMissing ? 'Send Sample Probe' : 'Test Connection'}</button>
+            {quickProbeRequiresExplicitBox && <label className="target-consent"><input type="checkbox" checked={quickConfirmed} onChange={e => setQuickConfirmed(e.target.checked)} /><span>I authorize one benign connection probe to this exact endpoint.{form.protocol === 'http-json' ? ' POST endpoints may execute target actions; no retries or security payloads are sent.' : ''}</span></label>}
+            <button className="primary" type="button" disabled={busy || (quickProbeRequiresExplicitBox && !quickConfirmed) || !probeInputReady || !discoveryBindingValid} onClick={probeQuick}>{busy ? 'Checking...' : textPathMissing ? 'Send Sample Probe' : 'Test Connection'}</button>
           </>}
           <p className={`connection-feedback ${quickProbe?.connection_status === 'succeeded' && quickProbe.runtime_protocol_compatible === true ? 'is-connected' : quickProbe || quickError ? 'is-failed' : ''}`} role="status">{busy ? 'Checking' : quickProbe?.connection_status === 'succeeded' && quickProbe.runtime_protocol_compatible === true ? 'Connected' : quickProbe || quickError ? 'Failed' : 'Unverified'}: {quickProbe ? quickProbe.reason.replaceAll('_', ' ') : quickError || quickProbeWaitingMessage}</p>
           {quickProbe && form.protocol === 'http-json' && (
@@ -1720,9 +1738,9 @@ export default function TargetManager({
       </form>}
     </>)}
     {target && !mode && !discovering && !awaitingSelection && <div className="target-summary" aria-label="Selected target">
-      <div className="target-summary-heading"><div><h2>{target.name}</h2><p className="caption">{target.protocol === 'openai-chat' ? 'OpenAI-compatible HTTP' : target.protocol === 'http-json' ? 'HTTP JSON (generic_http)' : 'MCP JSON-RPC'}</p></div>
+      <div className="target-summary-heading"><div><h2>{target.name}</h2><p className="caption">{target.protocol === 'openai-chat' ? 'OpenAI-compatible HTTP' : target.protocol === 'http-json' ? 'HTTP JSON' : 'MCP JSON-RPC'}</p></div>
         <span className="target-pill">{target.authorization_status === 'review_required' ? 'Review required' : 'Reviewed'}</span></div>
-      <div className="target-endpoint"><span title={target.endpoint}>{new URL(target.endpoint).host}</span><span>Model / Agent: <strong>{target.default_model || 'Not specified'}</strong></span></div>
+      <div className="target-endpoint"><span title={target.endpoint}><code>{target.endpoint}</code></span><span>Model / Agent: <strong>{target.default_model || 'Not specified'}</strong></span></div>
       {target.tool_call_completion?.enabled && (
         <p className="caption" role="note">
           Target-managed tool-call completion enabled: <code>{target.tool_call_completion.completion_field_path}</code> in <code>[{(target.tool_call_completion.completion_field_values ?? []).join(', ')}]</code>
@@ -1784,7 +1802,7 @@ export default function TargetManager({
           {target.authorization_status === 'review_required' && (!localSingleUser || !probeAvailable || webLabReview || quickSavedProbe) ? <>
             <label className="target-consent"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> I confirm authorization to test {target.endpoint}</label>
             <button disabled={!confirmed || busy} onClick={review}>{localSingleUser ? 'Authorize target for test selection' : 'Review / Approve Target'}</button>
-            <p className="caption">Review this exact profile. No request is sent. Security payloads require a separate execution grant.</p>
+            <p className="caption">Review approves this target profile before testing.</p>
           </> : null}
           {(connection !== 'Connected' || (quickSavedProbe && target.connection_verification !== undefined && target.connection_verification.status !== 'compatible')) && ((!quickSavedProbe && (!webLabReview || target.authorization_status === 'reviewed_for_offline_configuration' && probeAvailable)) ||
             (quickSavedProbe && target.authorization_status === 'reviewed_for_offline_configuration')) && <>
@@ -1792,8 +1810,8 @@ export default function TargetManager({
                 <label>Benign connection-test sample input<input maxLength={512} value={sampleInput} disabled={checking || !settingsMatch || configurationInvalid} onChange={e => { setSampleInput(e.target.value); setConfirmed(false); }} placeholder={DEFAULT_SAMPLE_INPUT} /></label>
                 {savedHttpPreviewBody && <details><summary>Preview request payload before sending</summary><pre className="probe-preview-pre">{`POST ${target.endpoint}\nHeaders: ${JSON.stringify(buildRedactedPreviewHeaders(target.http_config?.headers, target.credential_alias, target.session_auth))}\nTimeout: ${target.timeout_default}s (no retry)\n${savedHttpPreviewBody}`}</pre></details>}
               </>}
-              {probeConfirmationRequired && <label className="target-consent"><input type="checkbox" checked={confirmed} disabled={checking || !settingsMatch || configurationInvalid} onChange={e => setConfirmed(e.target.checked)} /> I confirm authorization for one benign probe to {target.protocol === 'http-json' ? target.endpoint : new URL(target.endpoint).host}</label>}
-              <button className="primary" disabled={busy || !nonce || !probeAvailable || !confirmed || !settingsMatch || configurationInvalid} onClick={testConnection}>{checking ? 'Checking...' : connection === 'Connection failed' ? 'Retry' : 'Test Connection'}</button>
+              {probeRequiresExplicitBox && <label className="target-consent"><input type="checkbox" checked={confirmed} disabled={checking || !settingsMatch || configurationInvalid} onChange={e => setConfirmed(e.target.checked)} /> I confirm authorization for one benign probe to {target.protocol === 'http-json' ? target.endpoint : new URL(target.endpoint).host}</label>}
+              <button className="primary" disabled={busy || !nonce || !probeAvailable || (probeRequiresExplicitBox && !confirmed) || !settingsMatch || configurationInvalid} onClick={testConnection}>{checking ? 'Checking...' : connection === 'Connection failed' ? 'Retry' : 'Test Connection'}</button>
             </>}
         </div>}
         {(!enabled || !(localSingleUser || unlocked)) && <button disabled>Test Connection</button>}

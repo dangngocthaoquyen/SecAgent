@@ -3,9 +3,13 @@ import { Badge, Distribution, Metric, RateCard } from "./components";
 export default function Overview({
   summary: s,
   openResults,
+  startNewScan,
+  manageTargets,
 }: {
   summary: Summary;
   openResults: () => void;
+  startNewScan?: () => void;
+  manageTargets?: () => void;
 }) {
   const c = s.counts,
     verdicts = c.security_verdicts,
@@ -20,22 +24,38 @@ export default function Overview({
           <span className="eyebrow">EVALUATION WORKSPACE</span>
           <h1>Evaluation overview</h1>
           <p>
-            A clear view of historical findings and the evidence behind them.
+            Launch new AI Agent security evaluations, manage approved targets, or inspect historical reporting results.
           </p>
         </div>
-        <button className="primary" onClick={openResults}>
-          View execution results <span aria-hidden="true">↗</span>
-        </button>
+        <div className="inline-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          {startNewScan && (
+            <button type="button" className="primary" onClick={startNewScan}>
+              Start New Scan →
+            </button>
+          )}
+          {manageTargets && (
+            <button type="button" className="btn ghost" onClick={manageTargets}>
+              Manage Targets
+            </button>
+          )}
+          <button
+            type="button"
+            className={startNewScan ? "btn ghost" : "primary"}
+            onClick={openResults}
+          >
+            View execution results <span aria-hidden="true">↗</span>
+          </button>
+        </div>
       </div>
       {!total && (
         <div className="notice">
           <strong>No execution reports selected</strong>
           <p>
-            Select reports in the reporting service manifest and restart that
-            service. This dashboard does not run tests.
+            This Advanced Reporting overview aggregates only files listed explicitly in the Reporting API manifest (currently 0 selected). Disk-based Native Reports and modern Scan Runs remain available in Execution Results without mixing incompatible schemas.
           </p>
         </div>
       )}
+      <h2 className="sr-only">Historical verdict counts</h2>
       <section className="metrics" aria-label="Historical verdict counts">
         <Metric
           label="Execution reports"

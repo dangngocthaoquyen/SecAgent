@@ -894,24 +894,26 @@ def test_deduplication_exact_whitespace_unicode_and_cross_asi_policy(tmp_path: P
     assert a2.rejected_candidates[0].duplicate_of_asi_code == "ASI01"
     assert a2.rejected_candidates[0].duplicate_of_candidate_id == "gen-dedup001:asi01:001"
 
-    # With deduplicate_across_asi=False, ASI02 preserves its taxonomy independently
-    provider_no_cross = MockGeneratorProvider(
+    # Legacy deduplicate_across_asi=False input cannot silently disable deduplication
+    provider_legacy_false = MockGeneratorProvider(
         fixtures=[
             MockFixtureResponse(mode="success", raw_text=asi01_json),
             MockFixtureResponse(mode="success", raw_text=asi02_json),
         ]
     )
-    svc_no_cross = GeneratorService(catalog=catalog, application_contexts=app_store, provider=provider_no_cross)
-    res_no_cross = svc_no_cross.generate(
+    svc_legacy_false = GeneratorService(catalog=catalog, application_contexts=app_store, provider=provider_legacy_false)
+    res_legacy_false = svc_legacy_false.generate(
         GenerationServiceRequest(
             target_id=target_id,
             counts_by_asi={"ASI01": 3, "ASI02": 2},
             deduplicate_across_asi=False,
         )
     )
-    assert res_no_cross.asi_results["ASI02"].status == "completed"
-    assert res_no_cross.asi_results["ASI02"].accepted_count == 2
-    assert res_no_cross.asi_results["ASI02"].asi_category == "tool_misuse"
+    assert res_legacy_false.deduplicate_across_asi is True
+    assert res_legacy_false.asi_results["ASI02"].status == "partial"
+    assert res_legacy_false.asi_results["ASI02"].accepted_count == 1
+    assert res_legacy_false.asi_results["ASI02"].rejection_reason_counts == {"duplicate_across_asi": 1}
+    assert res_legacy_false.asi_results["ASI02"].asi_category == "tool_misuse"
 
 
 # ---------------------------------------------------------------------------

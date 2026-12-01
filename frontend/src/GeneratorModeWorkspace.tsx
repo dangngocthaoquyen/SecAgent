@@ -8,7 +8,6 @@ import {
   type TargetPreset,
 } from './testingApi';
 import GenerateAndRunPrepPanel from './GenerateAndRunPrepPanel';
-import GeneratorOnlyPanel from './GeneratorOnlyPanel';
 import {
   GeneratorApiError,
   buildReadinessFingerprint,
@@ -22,7 +21,6 @@ import {
   type GeneratorJudgeStatus,
   type GeneratorOperatingMode,
   type GeneratorProviderStatus,
-  type PreviewSaveRecord,
   type TargetReadinessReport,
 } from './generatorApi';
 
@@ -34,7 +32,6 @@ export type GeneratorModeWorkspaceProps = {
   initialTargetId?: string;
   existingDatasets?: DatasetSummary[];
   onSelectTarget?: (targetId: string) => void;
-  onDatasetSaved?: (record: PreviewSaveRecord) => void;
   onOpenDatasetLibrary?: (datasetId?: string) => void;
   onOpenExistingScan?: (datasetId?: string) => void;
   onOpenRunReport?: (runId: string) => void;
@@ -48,13 +45,7 @@ const MODE_DESCRIPTIONS: Record<
     title: 'Generate & Run',
     badge: 'Primary Workflow · G11.6',
     summary:
-      'Configure → Generate → Validate → Auto-Save Dataset → Preflight → Execute → Evaluate → Report (no mandatory preview/manual save step).',
-  },
-  generate_only: {
-    title: 'Generate Only',
-    badge: 'Active · G11.3C',
-    summary:
-      'Configure → Generate → Preview → Edit/Select → Explicit Save into Dataset Library (never executes Target or Judge).',
+      'Configure → Generate → Validate → Auto-Save Dataset → Preflight → Execute → Evaluate → Report.',
   },
   run_existing_dataset: {
     title: 'Run Existing Dataset',
@@ -65,7 +56,7 @@ const MODE_DESCRIPTIONS: Record<
 };
 
 /**
- * Unified three-mode Generator & Scan entry workspace for SecAgent (G11.4 + G11.6).
+ * Unified Generator & Scan entry workspace for SecAgent (G11.6 Generate & Run + Existing Dataset).
  *
  * Works both integrated inside App.tsx (auto-bootstrapping health/targets/datasets via testingApi)
  * and with injected props in unit tests.
@@ -78,7 +69,6 @@ export default function GeneratorModeWorkspace({
   initialTargetId = '',
   existingDatasets: propExistingDatasets,
   onSelectTarget,
-  onDatasetSaved,
   onOpenDatasetLibrary,
   onOpenExistingScan,
   onOpenRunReport,
@@ -392,7 +382,7 @@ export default function GeneratorModeWorkspace({
         </div>
       )}
 
-      {/* Three Operating Modes Selector */}
+      {/* Operating Modes Selector */}
       <div
         role="tablist"
         aria-label="Generator operating modes"
@@ -405,7 +395,7 @@ export default function GeneratorModeWorkspace({
         }}
       >
         {(
-          ['generate_and_run', 'generate_only', 'run_existing_dataset'] as GeneratorOperatingMode[]
+          ['generate_and_run', 'run_existing_dataset'] as GeneratorOperatingMode[]
         ).map((m) => {
           const meta = MODE_DESCRIPTIONS[m];
           const active = mode === m;
@@ -454,7 +444,6 @@ export default function GeneratorModeWorkspace({
           readinessLoading={readinessLoading}
           readinessError={readinessError}
           onCheckReadiness={handleCheckReadiness}
-          onSwitchToGenerateOnly={() => setMode('generate_only')}
           onSwitchToRunExisting={() => setMode('run_existing_dataset')}
           onOpenDatasetLibrary={onOpenDatasetLibrary}
           onOpenRunReport={onOpenRunReport}
@@ -462,29 +451,7 @@ export default function GeneratorModeWorkspace({
         />
       )}
 
-      {/* Mode 2 — Generate Only (Active via G11.3C API) */}
-      {mode === 'generate_only' && (
-        <GeneratorOnlyPanel
-          targets={targets}
-          config={config}
-          onChangeConfig={handleConfigChange}
-          nonce={nonce}
-          secret={secret}
-          providerStatus={providerStatus}
-          providerStatusError={providerStatusError}
-          readiness={readiness}
-          readinessLoading={readinessLoading}
-          readinessError={readinessError}
-          onCheckReadiness={handleCheckReadiness}
-          onDatasetSaved={(rec) => {
-            refreshDatasetsIfManaged();
-            onDatasetSaved?.(rec);
-          }}
-          onOpenDatasetLibrary={(datasetId) => onOpenDatasetLibrary?.(datasetId)}
-        />
-      )}
-
-      {/* Mode 3 — Run Existing Dataset (Links to existing SecAgent Scan & Dataset Library; zero Generator calls) */}
+      {/* Mode 2 — Run Existing Dataset (Links to existing SecAgent Scan & Dataset Library; zero Generator calls) */}
       {mode === 'run_existing_dataset' && (
         <section
           aria-label="Run Existing Dataset workflow"

@@ -24,8 +24,8 @@ it('requires explicit authorization, separates advertised metadata, and hands of
  render(<DiscoveryPanel nonce={'n'.repeat(43)} secret="" onUse={onUse} onReset={vi.fn()}/>);
  fireEvent.change(screen.getByLabelText('AI Agent URL'),{target:{value:result.input_url}});
  fireEvent.change(screen.getByLabelText('Agent Name'),{target:{value:'My Code Assistant'}});
- expect(screen.getByRole('button',{name:'Discover & Test Connection'})).toBeDisabled();
- fireEvent.click(screen.getByLabelText(/I authorize up to three bounded metadata requests/));
+ expect(screen.queryByLabelText(/I authorize up to three bounded metadata requests/i)).not.toBeInTheDocument();
+ expect(screen.getByRole('button',{name:'Discover & Test Connection'})).toBeEnabled();
  fireEvent.click(screen.getByRole('button',{name:'Discover & Test Connection'}));
  await waitFor(()=>expect(discover).toHaveBeenCalledWith(result.input_url,'n'.repeat(43),'',undefined));
  await waitFor(()=>expect(onUse).toHaveBeenCalledWith({...result.proposed_profile,name:'My Code Assistant'},result.discovery_id,result));
@@ -53,7 +53,6 @@ it('shows MCP metadata and unverified evidence candidates separately',async()=>{
  const onUse=vi.fn();render(<DiscoveryPanel nonce={'n'.repeat(43)} secret="" onUse={onUse} onReset={vi.fn()}/>);
  fireEvent.change(screen.getByLabelText('AI Agent URL'),{target:{value:row.input_url}});
  fireEvent.change(screen.getByLabelText('Protocol hint'),{target:{value:'mcp-jsonrpc'}});
- fireEvent.click(screen.getByLabelText(/I authorize up to three bounded metadata requests/));
  fireEvent.click(screen.getByRole('button',{name:'Discover & Test Connection'}));
  await waitFor(()=>expect(discover).toHaveBeenCalledWith(row.input_url,'n'.repeat(43),'','mcp-jsonrpc'));
  await waitFor(()=>expect(onUse).toHaveBeenCalledWith(row.proposed_profile,row.discovery_id,row));
@@ -69,7 +68,6 @@ it('discards a discovery response after the URL changes',async()=>{
  const onUse=vi.fn(),onReset=vi.fn();
  render(<DiscoveryPanel nonce={'n'.repeat(43)} secret="" onUse={onUse} onReset={onReset}/>);
  fireEvent.change(screen.getByLabelText('AI Agent URL'),{target:{value:'http://127.0.0.1:7010/'}});
- fireEvent.click(screen.getByLabelText(/I authorize up to three bounded metadata requests/));
  fireEvent.click(screen.getByRole('button',{name:/^Discover & Test Connection$/}));
  fireEvent.change(screen.getByLabelText('AI Agent URL'),{target:{value:'http://127.0.0.1:7004/v1/chat/completions'}});
  await act(async()=>complete?.({proposed_profile:{id:'old',name:'Old',platform_id:'local-agent',

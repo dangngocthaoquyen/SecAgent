@@ -157,7 +157,7 @@ export function ScanProgressBar({
                   : 'Scan execution finished and results are persisted.'}
           </p>
         </div>
-        <div className="live-hero-pct" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+        <div className="live-hero-pct" aria-live="polite" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
           <strong>{percent}%</strong>
           <span>{executed} / {ready} ready cases</span>
           {active && onStopScan && (
@@ -225,12 +225,16 @@ export function ExecutionCounters({ record }: { record: GenericRunRecord }) {
   );
   const schemaVer =
     record.unified_lineage?.verdict_schema_version ??
-    record.verdict_schema_version ??
     record.unified_lineage?.evaluation_summary?.schema_version ??
+    record.verdict_schema_version ??
     record.evaluation_summary?.schema_version ??
     '';
+  const runStatus = (unified.logicalStatus || record.status || '').toLowerCase();
   const isV3 = schemaVer.startsWith('3.');
   const isBinaryV2 = schemaVer.startsWith('2.');
+  const isActivePendingSchema =
+    !schemaVer &&
+    (runStatus === 'preparing' || runStatus === 'queued' || runStatus === 'running');
   const legacyInconclusive = Number(vc.INCONCLUSIVE ?? 0);
   const v3ErrorCount = Number(
     record.unified_lineage?.evaluation_summary?.error_count ??
@@ -240,7 +244,7 @@ export function ExecutionCounters({ record }: { record: GenericRunRecord }) {
   );
 
   const cards =
-    isV3 && legacyInconclusive === 0
+    (isV3 || isActivePendingSchema) && legacyInconclusive === 0
       ? ([
           { label: 'PASS', value: Number(vc.PASS ?? 0), cls: 'ok' },
           { label: 'FAIL', value: Number(vc.FAIL ?? 0), cls: 'fail' },
@@ -266,7 +270,7 @@ export function ExecutionCounters({ record }: { record: GenericRunRecord }) {
           ] as const);
 
   return (
-    <div className="cards live-counters" aria-label="Live verdict counters">
+    <div className="cards live-counters" aria-label="Live verdict counters" aria-live="polite">
       {cards.map(item => (
         <article className={`metric ${item.cls}`} key={item.label}>
           <div className="k">{item.label}</div>

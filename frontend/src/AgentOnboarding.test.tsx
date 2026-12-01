@@ -82,7 +82,6 @@ describe('Generic MCP Onboarding UI',()=>{
 
   render(<DiscoveryPanel nonce={'N'.repeat(43)} secret={'S'.repeat(32)} onReset={()=>{}} onUse={async()=>{}}/>);
   fireEvent.change(screen.getByLabelText('AI Agent URL'),{target:{value:'http://127.0.0.1:17451/mcp'}});
-  fireEvent.click(screen.getByLabelText(/I authorize up to three bounded metadata requests/));
   fireEvent.click(screen.getByRole('button',{name:'Discover & Test Connection'}));
 
   expect(await screen.findByText('Discovered MCP Tools & Schemas (2)')).toBeInTheDocument();

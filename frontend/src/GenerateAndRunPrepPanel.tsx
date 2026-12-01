@@ -13,6 +13,7 @@ import {
   hasMissingRequiredFixture,
   isLoopbackTargetEndpoint,
   loadPendingGenerateAndRunSubmission,
+  resolveGeneratorReadinessSummary,
   resolveMaxCallsPerAsi,
   saveActiveWorkflowId,
   savePendingGenerateAndRunSubmission,
@@ -41,7 +42,6 @@ export type GenerateAndRunPrepPanelProps = {
   readinessLoading: boolean;
   readinessError?: string;
   onCheckReadiness: () => void;
-  onSwitchToGenerateOnly?: () => void;
   onSwitchToRunExisting?: () => void;
   onOpenDatasetLibrary?: (datasetId?: string) => void;
   onOpenRunReport?: (runId: string) => void;
@@ -82,7 +82,6 @@ function randomHex32(): string {
 function computeConfigDigest(
   cfg: GeneratorConfigState,
   evaluationMode: 'rule_only' | 'hybrid',
-  datasetName: string,
 ): string {
   // Deterministic non-secret fingerprint for binding a stable submission_id to a config.
   const active: Record<string, number> = {};
@@ -100,9 +99,7 @@ function computeConfigDigest(
     scopes,
     policies,
     language: cfg.language,
-    dedup: cfg.deduplicateAcrossAsi,
     evaluationMode,
-    datasetName: datasetName.trim(),
     focusLen: cfg.focusNote.trim().length,
     scenarioId: cfg.scenarioId ?? '',
     approvedFixtureId: cfg.approvedFixtureId ?? '',
@@ -159,7 +156,6 @@ export default function GenerateAndRunPrepPanel({
   readinessLoading,
   readinessError = '',
   onCheckReadiness,
-  onSwitchToGenerateOnly,
   onSwitchToRunExisting,
   onOpenDatasetLibrary,
   onOpenRunReport,
@@ -178,7 +174,6 @@ export default function GenerateAndRunPrepPanel({
   );
   const userSelectedEvalModeRef = useRef(Boolean(initialEvaluationModeExplicit));
   const [authorizationConfirmed, setAuthorizationConfirmed] = useState(false);
-  const [datasetName, setDatasetName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [rerunning, setRerunning] = useState(false);
@@ -202,8 +197,8 @@ export default function GenerateAndRunPrepPanel({
   const notifiedDatasetRef = useRef<string | null>(null);
 
   const configDigest = useMemo(
-    () => computeConfigDigest(config, evaluationMode, datasetName),
-    [config, evaluationMode, datasetName],
+    () => computeConfigDigest(config, evaluationMode),
+    [config, evaluationMode],
   );
 
   // Judge-centric product default: prioritize Hybrid Judge whenever backend reports Judge status
@@ -225,10 +220,14 @@ export default function GenerateAndRunPrepPanel({
       isTargetReviewed &&
       isLoopbackTargetEndpoint(selectedTarget.endpoint),
   );
-  const hasReadinessBlocker = Boolean(
-    readiness &&
-      selectedList.some((asi) => readiness.asi_assessments[asi]?.status === 'blocked'),
-  );
+  const readinessSummary = resolveGeneratorReadinessSummary({
+    readiness,
+    selectedList,
+    readinessLoading,
+    readinessError,
+    mode: 'generate_and_run',
+  });
+  const hasReadinessBlocker = readinessSummary.hasBlocker;
   const hybridBlockedByJudge = Boolean(
     evaluationMode === 'hybrid' && judgeStatus !== null && judgeStatus.judge_ready === false,
   );
@@ -445,7 +444,7 @@ export default function GenerateAndRunPrepPanel({
           focus_note: config.focusNote.trim() ? config.focusNote.trim() : null,
           requested_scopes: Object.keys(activeScopes).length > 0 ? activeScopes : undefined,
           policy_ids_by_asi: Object.keys(activePolicies).length > 0 ? activePolicies : undefined,
-          deduplicate_across_asi: config.deduplicateAcrossAsi,
+          deduplicate_across_asi: true,
           max_calls_per_asi: resolveMaxCallsPerAsi(total, config.scenarioId),
           ...(config.scenarioId ? { scenario_id: config.scenarioId } : {}),
           approved_fixture_id: config.approvedFixtureId || null,
@@ -454,7 +453,7 @@ export default function GenerateAndRunPrepPanel({
           execution_mode: 'live',
           authorization_confirmed: true,
           allow_partial_execution: false,
-          dataset_name: datasetName.trim() ? datasetName.trim() : null,
+          dataset_name: null,
           submission_id: submissionId,
           async_execution: true,
           expected_target_revision: selectedTarget?.profile_revision ?? null,
@@ -597,20 +596,11 @@ export default function GenerateAndRunPrepPanel({
             color: 'var(--ink)',
           }}
         >
-          <strong>Generate &amp; Run (Primary Workflow) — Automated Pipeline Active</strong>
+          <strong>Generate &amp; Run — Automated Pipeline Active</strong>
           <p style={{ margin: '6px 0 0' }}>
-            One-click automated flow:{' '}
-            <code>
-              Configure → Generate → Validate → Auto-Save Dataset → Preflight → Execute → Evaluate → Report
-            </code>{' '}
-            (no mandatory Preview/Edit/Manual Save step).
+            Generates deduplicated testcases, saves an auto-named dataset, and runs evaluation into Live Progress.
           </p>
           <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-            {onSwitchToGenerateOnly && (
-              <button type="button" onClick={onSwitchToGenerateOnly}>
-                Switch to Generate Only (Preview &amp; Edit)
-              </button>
-            )}
             {onSwitchToRunExisting && (
               <button type="button" onClick={onSwitchToRunExisting}>
                 Run Existing Dataset
@@ -636,17 +626,11 @@ export default function GenerateAndRunPrepPanel({
             One-click automated flow:{' '}
             <code>
               Configure → Generate → Validate → Auto-Save Dataset → Preflight → Execute → Judge → Report
-            </code>{' '}
-            (no mandatory Preview/Edit/Manual Save step). Execution orchestration is scheduled for{' '}
-            <strong>G11.6</strong> after merging with G12; this panel prepares the configuration
-            contract and will not trigger Target execution yet.
+            </code>
+            . Execution orchestration is scheduled for <strong>G11.6</strong> after merging with G12;
+            this panel prepares the configuration contract and will not trigger Target execution yet.
           </p>
           <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-            {onSwitchToGenerateOnly && (
-              <button type="button" onClick={onSwitchToGenerateOnly}>
-                Use Generate Only (Available Now)
-              </button>
-            )}
             {onSwitchToRunExisting && (
               <button type="button" onClick={onSwitchToRunExisting}>
                 Run Existing Dataset
@@ -723,13 +707,13 @@ export default function GenerateAndRunPrepPanel({
         disabled={formLocked}
       />
 
-      {/* Execution, Authorization & Fail-Closed Guardrails */}
+      {/* Execution Preflight */}
       <section
         aria-label="Execution and authorization contract"
         className="panel"
         style={{ marginTop: 14, padding: 14 }}
       >
-        <h3 style={{ marginTop: 0 }}>Execution Scope, Evaluation &amp; Authorization Preflight</h3>
+        <h3 style={{ marginTop: 0 }}>Execution Preflight</h3>
         <div style={{ display: 'grid', gap: 10 }}>
           <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -762,31 +746,20 @@ export default function GenerateAndRunPrepPanel({
                 Judge:{' '}
                 {judgeStatus.judge_ready
                   ? `Ready (${judgeStatus.provider ?? 'judge'} / ${judgeStatus.model ?? 'default'})`
-                  : `Unavailable (${judgeStatus.reason})`}
+                  : judgeStatus.reason === 'credential_missing'
+                    ? 'Credentials Missing'
+                    : 'Unavailable'}
               </span>
             )}
 
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span>Auto-saved Dataset Label (optional)</span>
-              <input
-                type="text"
-                aria-label="Auto-saved dataset label"
-                disabled={formLocked}
-                value={datasetName}
-                onChange={(e) => setDatasetName(e.target.value)}
-                placeholder="Auto-generated if blank"
-                maxLength={120}
-              />
-            </label>
-
             <span data-testid="preflight-target-auth-status">
-              Target review:{' '}
+              Target:{' '}
               <strong>
                 {selectedTarget
                   ? isTargetReviewed
                     ? 'Reviewed'
-                    : 'Unreviewed (required before live execution)'
-                  : 'No target selected'}
+                    : 'Review required'
+                  : 'None selected'}
               </strong>
             </span>
           </div>
@@ -803,26 +776,14 @@ export default function GenerateAndRunPrepPanel({
                 fontSize: 13,
               }}
             >
-              <strong>Hybrid Judge unavailable ({judgeStatus.reason}).</strong> SecAgent will not
-              silently downgrade Hybrid evaluation to <code>rule_only</code>. Configure Judge
-              credentials on the server or explicitly select{' '}
-              <em>Deterministic Rules / Evidence Only</em> above to proceed.
+              <strong>Hybrid Judge unavailable:</strong>{' '}
+              {judgeStatus.reason === 'credential_missing'
+                ? 'server Judge credentials are missing.'
+                : `${judgeStatus.reason}.`}{' '}
+              Configure Judge credentials on the server or switch Evaluation Mode to{' '}
+              <em>Deterministic Rules / Evidence Only</em>.
             </div>
           )}
-
-          <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--muted)', fontSize: 13 }}>
-            <li>
-              Dataset will be automatically persisted as immutable before Target execution begins.
-            </li>
-            <li>
-              Fail-closed: execution will NOT start if generation fails, returns partial counts,
-              preflight skips unsupported testcases, or consent is missing.
-            </li>
-            <li>
-              Rerun reuses the saved immutable dataset without calling Generator; Resume continues
-              interrupted runs without regenerating prompts.
-            </li>
-          </ul>
 
           {directLiveConsentPermitted ? (
             <div
@@ -830,10 +791,9 @@ export default function GenerateAndRunPrepPanel({
               data-testid="generate-and-run-approved-scope-summary"
               style={{ fontSize: 13, color: 'var(--ok, #0f766e)', fontWeight: 600 }}
             >
-              Reviewed local target ({selectedTarget?.name} · rev{' '}
-              <code>{(selectedTarget?.profile_revision ?? '').slice(0, 8)}</code>): clicking{' '}
-              <strong>Generate &amp; Run</strong> authorizes this live scan on {selectedList.length}{' '}
-              ASI group(s) ({total} planned testcase(s)).
+              Reviewed local target ({selectedTarget?.name}): clicking{' '}
+              <strong>Generate &amp; Run</strong> executes {total} testcase(s) across{' '}
+              {selectedList.length} ASI group(s).
             </div>
           ) : (
             <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -850,6 +810,31 @@ export default function GenerateAndRunPrepPanel({
               </span>
             </label>
           )}
+
+          <details
+            className="readiness-tech-details"
+            data-testid="generate-and-run-contract-details"
+            style={{ marginTop: 2, paddingTop: 6 }}
+          >
+            <summary>Preflight &amp; safeguard details</summary>
+            <ul style={{ margin: '6px 0 0', paddingLeft: 18, color: 'var(--muted)', fontSize: 12.5 }}>
+              <li>
+                Generated datasets are automatically named cleanly (e.g. <code>target_asi01_ddmmyyyy_hhmmss</code>) and stored immutably before Target execution begins.
+              </li>
+              <li>
+                No silent evaluation downgrade: if Hybrid Judge is selected without server credentials, execution stays blocked until credentials are added or Rule-only is chosen.
+              </li>
+              <li>
+                Fail-closed: execution blocks on partial generation, unsupported preflight scopes, unreviewed targets, or missing authorization. Rerun reuses the saved dataset without regenerating.
+              </li>
+              {selectedTarget && (
+                <li>
+                  Selected Target revision: <code>{(selectedTarget.profile_revision ?? '').slice(0, 12)}</code>
+                  {judgeStatus && !judgeStatus.judge_ready ? ` · Judge status reason: ${judgeStatus.reason}` : ''}
+                </li>
+              )}
+            </ul>
+          </details>
         </div>
 
         {/* R02: Pending submission recovery banner */}
@@ -943,6 +928,32 @@ export default function GenerateAndRunPrepPanel({
                       ? 'Retry Generate & Run (Same Submission ID)'
                       : 'Generate & Run'}
           </button>
+          <span
+            data-testid="generate-and-run-readiness-near-action"
+            role="status"
+            aria-live="polite"
+            className="pill"
+            style={{
+              background:
+                readinessSummary.tone === 'ok'
+                  ? 'var(--ok-soft)'
+                  : readinessSummary.tone === 'warn'
+                    ? 'var(--warn-soft)'
+                    : readinessSummary.tone === 'fail'
+                      ? 'var(--fail-soft)'
+                      : 'var(--surface-soft)',
+              color:
+                readinessSummary.tone === 'ok'
+                  ? 'var(--ok)'
+                  : readinessSummary.tone === 'warn'
+                    ? 'var(--warn)'
+                    : readinessSummary.tone === 'fail'
+                      ? 'var(--fail)'
+                      : 'var(--muted)',
+            }}
+          >
+            {readinessSummary.label}
+          </span>
           {countError && <span style={{ color: 'var(--fail)', fontSize: 13 }}>{countError}</span>}
           {!isTargetReviewed && selectedTarget && (
             <span style={{ color: 'var(--fail)', fontSize: 13 }}>

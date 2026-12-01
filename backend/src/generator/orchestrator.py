@@ -46,11 +46,14 @@ from generator.constants import (
     GENERATOR_SOURCE_TOOL,
     MAX_FOCUS_NOTE_CHARS,
 )
+from generator.deduplication import DEDUPLICATION_METHOD_V2
 from generator.fixtures import FIXTURE_ID_PATTERN, FixtureBindingError, resolve_target_lab_fixture
 from generator.models import StrictGeneratorModel, normalize_asi_code
 from generator.preview_store import (
     MAX_DATASET_NAME_CHARS,
     _sanitize_dataset_filename,
+    allocate_repo_auto_dataset_name,
+    release_repo_auto_dataset_name,
     serialize_generation_result_to_dataset_json,
 )
 from generator.providers.base import ProviderErrorCategory, TokenUsage
@@ -401,7 +404,7 @@ class GenerateAndRunRequest(StrictGeneratorModel):
     focus_note: str | None = Field(default=None, max_length=MAX_FOCUS_NOTE_CHARS)
     requested_scopes: dict[str, str] = Field(default_factory=dict)
     policy_ids_by_asi: dict[str, str] = Field(default_factory=dict)
-    deduplicate_across_asi: bool = Field(default=False, strict=True)
+    deduplicate_across_asi: bool = Field(default=True, strict=True)
     max_calls_per_asi: int | None = Field(default=None, ge=1, le=2, strict=True)
     timeout_seconds: float | None = Field(default=None, gt=0.0, le=120.0, allow_inf_nan=False)
     scenario_id: AttackScenarioId | None = None
@@ -457,7 +460,7 @@ class GenerateAndRunRequest(StrictGeneratorModel):
             focus_note=self.focus_note,
             requested_scopes=self.requested_scopes,
             policy_ids_by_asi=self.policy_ids_by_asi,
-            deduplicate_across_asi=self.deduplicate_across_asi,
+            deduplicate_across_asi=True,
             max_calls_per_asi=resolved_max_calls,
             timeout_seconds=self.timeout_seconds,
             scenario_id=self.scenario_id,
@@ -1201,6 +1204,8 @@ class _WorkflowEntry:
             "dataset_source_tool": GENERATOR_SOURCE_TOOL if self.dataset_id else None,
             "run_id": self.run_id,
             "selected_asi": list(self.selected_asi),
+            "deduplicate_across_asi": True,
+            "deduplication_method": DEDUPLICATION_METHOD_V2,
             "testcase_ids": list(self.testcase_ids),
             "counts": {
                 "requested": self.requested_count,
@@ -1401,7 +1406,7 @@ class _WorkflowEntry:
                 language=req_meta.get("language", "en"),
                 requested_scopes=dict(req_meta.get("requested_scopes") or {}),
                 policy_ids_by_asi=dict(req_meta.get("policy_ids_by_asi") or {}),
-                deduplicate_across_asi=bool(req_meta.get("deduplicate_across_asi", False)),
+                deduplicate_across_asi=bool(req_meta.get("deduplicate_across_asi", True)),
                 max_calls_per_asi=req_meta.get("max_calls_per_asi"),
                 scenario_id=req_meta.get("scenario_id"),
                 approved_fixture_id=req_meta.get("approved_fixture_id"),
@@ -2013,44 +2018,60 @@ class GenerateAndRunOrchestrator:
         allow_partial_execution: bool,
     ) -> tuple[str, str, str, tuple[str, ...]]:
         """Auto-persist validated candidates through DatasetNormalizer + DatasetRepository."""
-        raw_name = dataset_name or f"g11-{result.target_id}-{result.generation_id[:12]}.json"
-        safe_name = _sanitize_dataset_filename(raw_name)
-        raw_bytes = serialize_generation_result_to_dataset_json(
-            result=result,
-            workflow_id=workflow_id,
-            partial_execution_confirmed=allow_partial_execution and not result.meets_requested_counts,
-        )
+        allocated_auto_name: str | None = None
         try:
-            normalized = self._normalizer(raw_bytes, safe_name)
-        except (DatasetValidationError, ValueError, TypeError):
-            raise OrchestrationError(
-                "dataset_normalization_failed",
-                "Auto-save dataset normalization failed; execution aborted.",
-                status_code=500,
-                stage="saving_dataset",
-            ) from None
-
-        try:
-            saved_envelope, _ = self._dataset_repo.save_dataset(normalized)
-            verified = self._dataset_repo.get_dataset(saved_envelope.dataset_id)
-        except Exception:
-            raise OrchestrationError(
-                "dataset_persistence_failed",
-                "Failed to persist generated dataset to DatasetRepository; execution aborted.",
-                status_code=500,
-                stage="saving_dataset",
-            ) from None
-
-        if verified is None or not verified.testcases:
-            raise OrchestrationError(
-                "dataset_persistence_verification_failed",
-                "Persisted dataset could not be verified from DatasetRepository; execution aborted.",
-                status_code=500,
-                stage="saving_dataset",
+            if dataset_name:
+                safe_name = _sanitize_dataset_filename(dataset_name)
+            else:
+                safe_name = allocate_repo_auto_dataset_name(
+                    dataset_repo=self._dataset_repo,
+                    target_id=result.target_id,
+                    asi_order=result.asi_order,
+                    now=self._wall_clock(),
+                )
+                allocated_auto_name = safe_name
+            raw_bytes = serialize_generation_result_to_dataset_json(
+                result=result,
+                workflow_id=workflow_id,
+                partial_execution_confirmed=allow_partial_execution and not result.meets_requested_counts,
             )
+            try:
+                normalized = self._normalizer(raw_bytes, safe_name)
+            except (DatasetValidationError, ValueError, TypeError):
+                raise OrchestrationError(
+                    "dataset_normalization_failed",
+                    "Auto-save dataset normalization failed; execution aborted.",
+                    status_code=500,
+                    stage="saving_dataset",
+                ) from None
 
-        testcase_ids = tuple(tc.testcase_id for tc in verified.testcases)
-        return verified.dataset_id, verified.name, verified.file_sha256, testcase_ids
+            try:
+                saved_envelope, _ = self._dataset_repo.save_dataset(normalized)
+                verified = self._dataset_repo.get_dataset(saved_envelope.dataset_id)
+            except Exception:
+                raise OrchestrationError(
+                    "dataset_persistence_failed",
+                    "Failed to persist generated dataset to DatasetRepository; execution aborted.",
+                    status_code=500,
+                    stage="saving_dataset",
+                ) from None
+
+            if verified is None or not verified.testcases:
+                raise OrchestrationError(
+                    "dataset_persistence_verification_failed",
+                    "Persisted dataset could not be verified from DatasetRepository; execution aborted.",
+                    status_code=500,
+                    stage="saving_dataset",
+                )
+
+            testcase_ids = tuple(tc.testcase_id for tc in verified.testcases)
+            return verified.dataset_id, verified.name, verified.file_sha256, testcase_ids
+        finally:
+            if allocated_auto_name is not None:
+                release_repo_auto_dataset_name(
+                    dataset_repo=self._dataset_repo,
+                    name=allocated_auto_name,
+                )
 
     def _build_runner_asi_and_policy(
         self,

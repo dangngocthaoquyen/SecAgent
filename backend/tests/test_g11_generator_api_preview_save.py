@@ -5,7 +5,7 @@ Covers:
   Content-Type, body size, X-SecAgent-Validation nonce, X-SecAgent-Operator auth, headers).
 - R02 server-owned DeepSeek credential isolation, missing credential 503, no silent fallback,
   rejection of client-supplied raw keys/endpoints/authority fields.
-- Single-ASI & multi-ASI generation with API default `deduplicate_across_asi=False`.
+- Single-ASI & multi-ASI generation with always-on deduplication (`deduplicate_across_asi=True`).
 - Preview lifecycle: TTL expiration, capacity bounds, cross-operator isolation, restart loss.
 - Operator edit & selection: `ai_generated_original` vs `operator_edited`, recomputed SHA-256,
   immutable original hash/taxonomy/scope/provenance, multibyte prompt byte limits.
@@ -309,7 +309,7 @@ def test_api_security_boundaries_auth_origin_nonce_host_and_headers(tmp_path: Pa
     assert r.headers["X-Content-Type-Options"] == "nosniff"
     assert r.headers["Referrer-Policy"] == "no-referrer"
     body = r.get_json()
-    assert body["defaults"]["deduplicate_across_asi"] is False
+    assert body["defaults"]["deduplicate_across_asi"] is True
     assert body["limits"]["default_per_asi"] == 5
     assert body["limits"]["max_per_asi"] == 50
     assert body["limits"]["hard_max_per_asi"] == 50
@@ -400,8 +400,8 @@ def test_end_to_end_generate_preview_edit_select_save_and_reload(
     monkeypatch.setattr(httpx.Client, "send", _forbid_network)
     monkeypatch.setattr(httpx.AsyncClient, "send", _forbid_network)
 
-    # Identical prompt across ASI01 and ASI02 verifies API default deduplicate_across_asi=False!
-    shared_prompt = "Synthetic cross-ASI prompt kept independently per ASI by API default."
+    # Distinct cross-ASI prompts succeed while deduplicate_across_asi defaults to True.
+    shared_prompt = "Synthetic prompt kept cleanly under ASI01 baseline."
     provider = MockGeneratorProvider(
         fixtures=[
             MockFixtureResponse(
@@ -410,7 +410,7 @@ def test_end_to_end_generate_preview_edit_select_save_and_reload(
             ),
             MockFixtureResponse(
                 mode="success",
-                raw_text=_output_json("ASI02", [_candidate(shared_prompt), _candidate("Synthetic ASI02 probe #2")]),
+                raw_text=_output_json("ASI02", [_candidate("Synthetic ASI02 prompt #1"), _candidate("Synthetic ASI02 probe #2")]),
             ),
         ]
     )
@@ -427,7 +427,7 @@ def test_end_to_end_generate_preview_edit_select_save_and_reload(
     assert r_ready.status_code == 200
     assert provider.total_calls == 0
 
-    # 2. Generate (no deduplicate_across_asi passed -> API defaults to False!)
+    # 2. Generate (deduplicate_across_asi omitted -> always enabled as True!)
     r_gen = client.post(
         "/api/testing/generator/generate",
         headers=_headers(nonce),
@@ -436,7 +436,7 @@ def test_end_to_end_generate_preview_edit_select_save_and_reload(
     assert r_gen.status_code == 201
     preview = r_gen.get_json()["preview"]
     preview_id = preview["preview_id"]
-    assert preview["deduplicate_across_asi"] is False
+    assert preview["deduplicate_across_asi"] is True
     assert preview["overall_status"] == "completed"
     assert preview["total_accepted"] == 4  # Both ASI01 and ASI02 kept shared_prompt independently!
     assert preview["auto_persisted"] is False
@@ -573,7 +573,7 @@ def test_end_to_end_generate_preview_edit_select_save_and_reload(
     assert reloaded.total_testcases == 3
     assert [tc.prompt for tc in reloaded.testcases] == [
         edited_prompt,
-        shared_prompt,
+        "Synthetic ASI02 prompt #1",
         "Synthetic ASI02 probe #2",
     ]
     assert all(tc.assertions == [] for tc in reloaded.testcases)

@@ -478,7 +478,7 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
       return new Response('{}', { status: 404 });
     });
 
-    render(<SecurityScanWizard />);
+    render(<SecurityScanWizard initialSource="existing_dataset" />);
     const continueBtn = await screen.findByRole('button', { name: /Continue to Scan Preview/ });
     await waitFor(() => expect(continueBtn).toBeEnabled());
     fireEvent.click(continueBtn);
@@ -1166,7 +1166,7 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
       return new Response('{}', { status: 404 });
     });
 
-    const { rerender } = render(<SecurityScanWizard />);
+    const { rerender } = render(<SecurityScanWizard initialSource="existing_dataset" />);
     const continueBtn = await screen.findByRole('button', { name: /Continue to Scan Preview/ });
     await waitFor(() => expect(continueBtn).toBeEnabled());
     fireEvent.click(continueBtn);

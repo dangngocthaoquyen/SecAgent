@@ -153,7 +153,6 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
     );
 
     fireEvent.change(screen.getByLabelText('AI Agent URL'), { target: { value: 'http://127.0.0.1:8000/api/agent/runs' } });
-    fireEvent.click(screen.getByLabelText(/I authorize up to three bounded metadata requests/i));
     fireEvent.click(screen.getByRole('button', { name: 'Discover & Test Connection' }));
 
     // Automatically hands off exact operation draft without requiring list selection!
@@ -320,7 +319,6 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
     );
 
     fireEvent.change(screen.getByLabelText('AI Agent URL'), { target: { value: 'http://127.0.0.1:9200/v2/execute' } });
-    fireEvent.click(screen.getByLabelText(/I authorize up to three bounded metadata requests/i));
     fireEvent.click(screen.getByRole('button', { name: 'Discover & Test Connection' }));
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Auto-detected Configuration' })).toBeTruthy());
@@ -550,7 +548,6 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
     );
 
     fireEvent.change(screen.getByLabelText('AI Agent URL'), { target: { value: 'http://127.0.0.1:8000/api/agent/runs' } });
-    fireEvent.click(screen.getByLabelText(/I authorize up to three bounded metadata requests/i));
     fireEvent.click(screen.getByRole('button', { name: 'Discover & Test Connection' }));
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Auto-detected Configuration' })).toBeTruthy());
 
@@ -934,7 +931,7 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
       new Error('Workflow API [generic_session_credential_stale]: The session credential changed or was cleared after scan preview.'),
     );
 
-    render(<SecurityScanWizard />);
+    render(<SecurityScanWizard initialSource="existing_dataset" />);
     const previewBtn = await screen.findByRole('button', { name: /Continue to Scan Preview/i });
     await waitFor(() => expect((previewBtn as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(previewBtn);

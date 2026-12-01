@@ -1,14 +1,17 @@
 import {useRef,useState} from 'react';
+import {isLoopbackTargetEndpoint} from './generatorApi';
 import {testingApi,type DiscoveryResult,type ManagedProfile,type McpCapabilityManifest,type OpenApiCandidate} from './testingApi';
 
 export default function DiscoveryPanel({nonce,secret,onUse,onReset}:{nonce:string;secret:string;
  onUse:(profile:ManagedProfile,discoveryId:string,result:DiscoveryResult,candidate?:OpenApiCandidate)=>Promise<void>;onReset:()=>void}){
- const [url,setUrl]=useState(''),[agentName,setAgentName]=useState(''),[hint,setHint]=useState(''),[specUrl,setSpecUrl]=useState(''),[confirmed,setConfirmed]=useState(false);
+ const [url,setUrl]=useState(''),[agentName,setAgentName]=useState(''),[hint,setHint]=useState(''),[specUrl,setSpecUrl]=useState('');
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
  const [result,setResult]=useState<DiscoveryResult|null>(null);
  const [mcpManifest,setMcpManifest]=useState<McpCapabilityManifest|null>(null);
  const sequence=useRef(0);
- function reset(){sequence.current++;setBusy(false);setConfirmed(false);setResult(null);setMcpManifest(null);setError('');onReset();}
+ const trimmedUrl=url.trim();
+ const isLoopbackUrl=trimmedUrl.length>0&&isLoopbackTargetEndpoint(trimmedUrl);
+ function reset(){sequence.current++;setBusy(false);setResult(null);setMcpManifest(null);setError('');onReset();}
  async function selectOpenApiCandidate(candidate:OpenApiCandidate){
   if(!result)return;
   const parsed=new URL(candidate.endpoint);
@@ -29,7 +32,7 @@ export default function DiscoveryPanel({nonce,secret,onUse,onReset}:{nonce:strin
   };
   await onUse(draft,result.discovery_id,result,candidate);
  }
- async function discover(){if(!confirmed||busy)return;const token=++sequence.current;setBusy(true);setError('');setResult(null);setMcpManifest(null);onReset();
+ async function discover(){if(!isLoopbackUrl||busy)return;const token=++sequence.current;setBusy(true);setError('');setResult(null);setMcpManifest(null);onReset();
   try{const row=specUrl.trim()?await testingApi.discover(url,nonce,secret,hint||undefined,specUrl.trim()):await testingApi.discover(url,nonce,secret,hint||undefined);if(token!==sequence.current)return;setResult(row);
    if(row.proposed_profile?.protocol==='mcp-jsonrpc'){
     const cap=await testingApi.getDiscoveryMcpTools(row.discovery_id,secret,nonce).catch(()=>null);
@@ -44,16 +47,15 @@ export default function DiscoveryPanel({nonce,secret,onUse,onReset}:{nonce:strin
      await onUse(draft,row.discovery_id,row);
     }
    }
-   if(token===sequence.current)setConfirmed(false);
   }catch(e){if(token===sequence.current)setError(e instanceof Error?e.message:'Discovery unavailable.');}
   finally{if(token===sequence.current)setBusy(false);}
  }
  return <section className="discovery-panel" aria-label="Discover target from URL">
-  <div className="connection-card-heading"><span className="target-step">01 · CONNECTION</span><h2>Connect an AI Agent</h2><p>Enter the local API URL. SecAgent will identify its protocol and check a safe connection contract.</p></div>
+  <div className="connection-card-heading"><span className="target-step">01 · CONNECTION</span><h2>Connect an AI Agent</h2><p>Enter a local loopback URL to detect its protocol and verify connectivity.</p></div>
   <label className="agent-url-field">AI Agent URL<input type="url" value={url} onChange={e=>{setUrl(e.target.value);reset();}} placeholder="http://127.0.0.1:7004/v1/chat/completions"/></label>
-  <label className="agent-name-field">Agent Name <span className="field-optional">Optional</span><input aria-label="Agent Name" value={agentName} maxLength={100} pattern="[A-Za-z0-9 ._-]+" onChange={e=>setAgentName(e.target.value)} placeholder="e.g. DVAA ToolBot"/><small>Display name only. The target identifier and connection address stay separate.</small></label>
-  {!result?.proposed_profile&&<><label className="target-consent"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/><span>I authorize up to three bounded metadata requests and one benign connection probe to this exact local service. MCP uses tools/list only; no tool execution or security payload.</span></label>
-  <div className="discovery-action"><button className="primary" disabled={!url||!confirmed||busy||!!agentName.trim()&&!/^[A-Za-z0-9 ._-]{1,100}$/.test(agentName.trim())} onClick={discover}>{busy?'Discovering and checking...':'Discover & Test Connection'}</button><span>Requests are limited by timeout, size and loopback rules.</span></div></>}
+  <label className="agent-name-field">Agent Name <span className="field-optional">Optional</span><input aria-label="Agent Name" value={agentName} maxLength={100} pattern="[A-Za-z0-9 ._-]+" onChange={e=>setAgentName(e.target.value)} placeholder="e.g. DVAA ToolBot"/></label>
+  {trimmedUrl.length>0&&!isLoopbackUrl&&<p role="alert" className="caption">Discovery is restricted to local loopback addresses (<code>127.0.0.1</code> / <code>::1</code>); remote or non-loopback URLs are blocked.</p>}
+  {!result?.proposed_profile&&<div className="discovery-action"><button className="primary" disabled={!isLoopbackUrl||busy||!!agentName.trim()&&!/^[A-Za-z0-9 ._-]{1,100}$/.test(agentName.trim())} onClick={discover}>{busy?'Discovering and checking...':'Discover & Test Connection'}</button><span>Local loopback only · bounded metadata checks (MCP <code>tools/list</code> only; no tool execution).</span></div>}
   <details className="target-advanced"><summary>Discovery options</summary>
    <label>Protocol hint<select value={hint} onChange={e=>{setHint(e.target.value);reset();}}><option value="">Automatic / adapter metadata</option><option value="openai-chat">OpenAI-compatible chat</option><option value="openapi-http">HTTP REST / OpenAPI</option><option value="mcp-jsonrpc">MCP JSON-RPC tools/list</option><option value="a2a">A2A metadata</option></select></label>
    <label>API specification URL <span className="field-optional">Optional (same local origin)</span><input type="url" value={specUrl} onChange={e=>{setSpecUrl(e.target.value);reset();}} placeholder="http://127.0.0.1:8000/openapi.json"/></label>
