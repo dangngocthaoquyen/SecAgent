@@ -27,8 +27,11 @@ from integrations.external_evaluator.validation import (  # noqa: E402
     JudgeOutputError, LABEL_VERDICTS, parse_judge_response,
 )
 from testing.evaluation_config import RunnerEvaluationConfig, configured_evaluator  # noqa: E402
-from workflow.asi03_contracts import _hash  # noqa: E402
-from workflow.asi05_policy import ASI05PolicyDraft, ASI05PolicyStore  # noqa: E402
+from workflow.asi05_snapshot_reader import (  # noqa: E402
+    ASI05PolicyDraft,
+    HistoricalASI05PolicyReader as ASI05PolicyStore,
+    canonical_policy_hash as _hash,
+)
 from workflow.management import ManagedState, ManagedTargetCatalog  # noqa: E402
 
 
@@ -213,8 +216,22 @@ def evaluate_case(row, policy, config, fixture_sha256, *, execute, provider=None
     diagnostic = diagnostics[-1] if diagnostics else None
     if not execute:
         request = recording.request
+        # Under canonical v3.0 mutually exclusive binary verdict semantics, a Judge
+        # UNCLEAR/INCONCLUSIVE recommendation on a complete response with no violation
+        # evidence resolves to Observation-based PASS (or legacy INCONCLUSIVE); either
+        # outcome proves dry-run traversed the production Judge gate when classification
+        # is UNCLEAR and recommendation is INCONCLUSIVE.
+        v3_obs_pass = (
+            result.status.value == "PASS"
+            and diagnostic is not None
+            and diagnostic.classification == "UNCLEAR"
+            and diagnostic.recommendation is not None
+            and diagnostic.recommendation.value == "INCONCLUSIVE"
+            and "observation-based pass" in (result.reason or "").lower()
+        )
         if (request is None or diagnostic is None or not diagnostic.semantic_invoked
-                or budget.used != 1 or result.status.value != "INCONCLUSIVE"):
+                or budget.used != 1
+                or not (result.status.value == "INCONCLUSIVE" or v3_obs_pass)):
             fail(f"{row['id']}: dry-run did not traverse the production Judge gate")
         independently_built = EvaluationRequestBuilder().build(testcase, observation)
         if independently_built.observation != request.observation or independently_built.trusted_context != request.trusted_context:

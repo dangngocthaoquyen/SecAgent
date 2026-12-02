@@ -14,7 +14,7 @@ from core.models import EvaluationStatus
 from integrations.external_evaluator.models import (
     ExternalEvaluationOutcome, ExternalEvaluationResult, ProviderFault, ProviderFaultCode,
 )
-from workflow.asi03_contracts import _hash
+from workflow.asi05_snapshot_reader import canonical_policy_hash as _hash
 from workflow.management import _revision
 from workflow.models import CatalogConfig, Preset
 

@@ -8,7 +8,6 @@ import ExecutionDetail from "./ExecutionDetail";
 import McpRunDetail from './McpRunDetail';
 import Comparisons from "./Comparisons";
 import TargetConfiguration from './TargetConfiguration';
-import BatchProgress from './BatchProgress';
 import DatasetLibrary from './DatasetLibrary';
 import SecurityScanWizard from './SecurityScanWizard';
 import type { NewScanDraftState } from './generatorApi';
@@ -17,7 +16,7 @@ function route() {
   return hash === 'scan' || hash.startsWith('scan/') || hash === 'targets' || hash === 'datasets' || hash === 'generator' || hash === "executions" ||
     hash === "overview" ||
     hash === "comparisons" ||
-    hash.startsWith("execution/") || hash.startsWith("run/") || hash.startsWith("mcp-run/") || hash.startsWith("batch/")
+    hash.startsWith("execution/") || hash.startsWith("run/") || hash.startsWith("mcp-run/")
     ? hash
     : "scan";
 }
@@ -31,7 +30,6 @@ export default function App() {
   const scanRunId = view.startsWith('scan/') && !view.startsWith('scan/wf/') ? view.slice('scan/'.length) : undefined;
   const targetsView = view === 'targets';
   const datasetsView = view === 'datasets';
-  const batchView = view.startsWith('batch/');
   const [summary, setSummary] = useState<Summary | null>(null),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true),
@@ -50,7 +48,7 @@ export default function App() {
     return () => window.removeEventListener("hashchange", listener);
   }, []);
   useEffect(() => {
-    if (scanView || targetsView || batchView || datasetsView) return;
+    if (scanView || targetsView || datasetsView) return;
     if (summaryRef.current !== null && loadedSummaryRevisionRef.current === revision) {
       setLoading(false);
       setConnected(true);
@@ -88,7 +86,7 @@ export default function App() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [revision, scanView, targetsView, batchView, datasetsView]);
+  }, [revision, scanView, targetsView, datasetsView]);
   const connection = useCallback((ok: boolean) => setConnected(ok), []);
   const markHistoryDirty = useCallback(() => {
     setHistoryCache(curr => (curr ? { ...curr, genericRunsDirty: true } : curr));
@@ -153,9 +151,9 @@ export default function App() {
       <div className="workspace">
         <header>
           <div className="breadcrumb">
-            {scanView||targetsView||batchView||datasetsView?'Security Testing':'Evaluation'} <span>/</span>{" "}
+            {scanView||targetsView||datasetsView?'Security Testing':'Evaluation'} <span>/</span>{" "}
             <b>
-              {scanView ? (scanWorkflowId || scanRunId ? 'Security Scan Progress' : 'New Security Scan') : targetsView ? 'Targets' : datasetsView ? 'Dataset Library' : batchView ? 'Batch Progress' : view === "overview"
+              {scanView ? (scanWorkflowId || scanRunId ? 'Security Scan Progress' : 'New Security Scan') : targetsView ? 'Targets' : datasetsView ? 'Dataset Library' : view === "overview"
                 ? "Overview"
                 : view === "comparisons"
                   ? "Rule / Pi comparison"
@@ -170,17 +168,17 @@ export default function App() {
               role="status"
             >
               <span className="dot" />
-              {scanView||targetsView||batchView||datasetsView ? 'Target workflow service' : loading
+              {scanView||targetsView||datasetsView ? 'Target workflow service' : loading
                 ? "Connecting to API"
                 : connected
                   ? "Reporting API connected"
                   : "Reporting API unavailable"}
             </span>
-            <span className="readonly">{scanView||targetsView||batchView||datasetsView?'Operator controlled':'Read-only'}</span>
+            <span className="readonly">{scanView||targetsView||datasetsView?'Operator controlled':'Read-only'}</span>
           </div>
         </header>
         <main id="main" tabIndex={-1}>
-          {scanView ? <SecurityScanWizard initialRunId={scanRunId} initialWorkflowId={scanWorkflowId} initialTargetId={selectedTargetId} initialSource={generatorAlias ? 'ai_generate' : undefined} draft={newScanDraft} onDraftChange={setNewScanDraft} onSelectTarget={setSelectedTargetId} onNavigate={navigate} onScanActivity={markHistoryDirty}/> : targetsView ? <TargetConfiguration initialTargetId={selectedTargetId} onSelectDataset={setSelectedTargetId}/> : datasetsView ? <DatasetLibrary initialTargetId={selectedTargetId}/> : batchView ? <BatchProgress id={view.slice('batch/'.length)}/> : <>
+          {scanView ? <SecurityScanWizard initialRunId={scanRunId} initialWorkflowId={scanWorkflowId} initialTargetId={selectedTargetId} initialSource={generatorAlias ? 'ai_generate' : undefined} draft={newScanDraft} onDraftChange={setNewScanDraft} onSelectTarget={setSelectedTargetId} onNavigate={navigate} onScanActivity={markHistoryDirty}/> : targetsView ? <TargetConfiguration initialTargetId={selectedTargetId} onSelectDataset={setSelectedTargetId}/> : datasetsView ? <DatasetLibrary initialTargetId={selectedTargetId}/> : <>
           <div className="dataset-line">
             <span>
               Selected reporting dataset{" "}

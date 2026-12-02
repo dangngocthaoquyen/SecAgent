@@ -22,7 +22,6 @@ from workflow.dataset_repository import DatasetRepository
 from workflow.discovery import DiscoveryEngine, DiscoveryError, DiscoveryRequest
 from workflow.dispatch import ControlledDispatcher
 from workflow.admission import AdmissionPolicy
-from workflow.generic_imported_batch import GenericImportedBatchWorkflow
 from workflow.management import ManagedTargetCatalog
 from workflow.models import CatalogConfig
 from workflow.response_inspector import inspect_http_response_shape
@@ -219,12 +218,6 @@ def _setup_api(
         output_boundary=results_boundary,
     )
     dataset_repo = DatasetRepository(data_dir)
-    imported_service = GenericImportedBatchWorkflow(
-        dispatcher,
-        dataset_repo,
-        execution_mode="both",
-        mock_live_transport=probe_transport,
-    )
     policy_store = ResponsePolicyStore(data_dir / "response_policies")
     gen_service = GenericRunService(
         catalog=catalog,
@@ -238,11 +231,9 @@ def _setup_api(
         dispatcher=dispatcher,
         operator_secret=SECRET,
         local_single_user=local_single_user,
-        batch_services={"imported": imported_service},
         discovery_transport=discovery_transport,
         generic_run_service=gen_service,
     )
-    # Override imported_service transport overwrite on discovery/probe when explicitly injected.
     if discovery_transport is not None:
         app.config["TESTING"] = True
     client = app.test_client()
@@ -1187,8 +1178,10 @@ def test_r01_additive_credential_alias_sync_preserves_existing_targets_reviews_a
 
     mp = pytest.MonkeyPatch()
     try:
-        mp.setattr(launcher, "local_data_dir", lambda _: tmp_path / "launch-data")
-        mp.setattr(launcher, "reporting_manifest", lambda _: tmp_path / "launch-data" / "manifest.json")
+        launch_dir = tmp_path / "launch-data"
+        launch_dir.mkdir(parents=True, exist_ok=True)
+        mp.setattr(launcher, "local_data_dir", lambda _: launch_dir)
+        mp.setattr(launcher, "reporting_manifest", lambda _: launch_dir / "manifest.json")
         mp.setattr(launcher, "available_port", lambda preferred, _: preferred)
         mp.setattr(launcher, "ready", lambda *_args, **_kwargs: True)
         mp.setattr(launcher.shutil, "which", lambda _: "node")

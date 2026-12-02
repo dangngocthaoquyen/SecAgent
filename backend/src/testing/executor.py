@@ -6,7 +6,6 @@ from core.models import ExecutionResult, TargetProfile, TestInput
 from targets.adapters import (
     BaseTargetAdapter,
     HttpTargetAdapter,
-    McpJsonRpcTargetAdapter,
     OfflineStoredTargetAdapter,
     TargetAdapterError,
 )
@@ -23,7 +22,6 @@ class Executor:
         if adapters is None:
             adapters = {
                 "generic_http": HttpTargetAdapter(),
-                "generic_mcp_jsonrpc": McpJsonRpcTargetAdapter(),
                 "offline_stored": OfflineStoredTargetAdapter(),
             }
         self._adapters = dict(adapters)

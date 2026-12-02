@@ -8,7 +8,11 @@ from typing import Any
 from core.models.execution import resolve_response_completeness
 from reporting.artifacts import ArchiveReader, _no_links, _json
 from testing.offline_stored_import import RawExternalVerdict
-from workflow.batch import _write_atomic
+from workflow.persistence import write_atomic_json
+
+
+def _write_atomic(path: Path, value: dict) -> None:
+    write_atomic_json(path, value, sort_keys=True, separators=(",", ":"))
 from workflow.dataset_models import DatasetEnvelope, DatasetSummary
 from workflow.dataset_normalizer import (
     MAX_CASES,

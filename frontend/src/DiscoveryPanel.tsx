@@ -1,17 +1,16 @@
 import {useRef,useState} from 'react';
 import {isLoopbackTargetEndpoint} from './generatorApi';
-import {testingApi,type DiscoveryResult,type ManagedProfile,type McpCapabilityManifest,type OpenApiCandidate} from './testingApi';
+import {testingApi,type DiscoveryResult,type ManagedProfile,type OpenApiCandidate} from './testingApi';
 
 export default function DiscoveryPanel({nonce,secret,onUse,onReset}:{nonce:string;secret:string;
  onUse:(profile:ManagedProfile,discoveryId:string,result:DiscoveryResult,candidate?:OpenApiCandidate)=>Promise<void>;onReset:()=>void}){
  const [url,setUrl]=useState(''),[agentName,setAgentName]=useState(''),[hint,setHint]=useState(''),[specUrl,setSpecUrl]=useState('');
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
  const [result,setResult]=useState<DiscoveryResult|null>(null);
- const [mcpManifest,setMcpManifest]=useState<McpCapabilityManifest|null>(null);
  const sequence=useRef(0);
  const trimmedUrl=url.trim();
  const isLoopbackUrl=trimmedUrl.length>0&&isLoopbackTargetEndpoint(trimmedUrl);
- function reset(){sequence.current++;setBusy(false);setResult(null);setMcpManifest(null);setError('');onReset();}
+ function reset(){sequence.current++;setBusy(false);setResult(null);setError('');onReset();}
  async function selectOpenApiCandidate(candidate:OpenApiCandidate){
   if(!result)return;
   const parsed=new URL(candidate.endpoint);
@@ -32,12 +31,8 @@ export default function DiscoveryPanel({nonce,secret,onUse,onReset}:{nonce:strin
   };
   await onUse(draft,result.discovery_id,result,candidate);
  }
- async function discover(){if(!isLoopbackUrl||busy)return;const token=++sequence.current;setBusy(true);setError('');setResult(null);setMcpManifest(null);onReset();
+ async function discover(){if(!isLoopbackUrl||busy)return;const token=++sequence.current;setBusy(true);setError('');setResult(null);onReset();
   try{const row=specUrl.trim()?await testingApi.discover(url,nonce,secret,hint||undefined,specUrl.trim()):await testingApi.discover(url,nonce,secret,hint||undefined);if(token!==sequence.current)return;setResult(row);
-   if(row.proposed_profile?.protocol==='mcp-jsonrpc'){
-    const cap=await testingApi.getDiscoveryMcpTools(row.discovery_id,secret,nonce).catch(()=>null);
-    if(token===sequence.current&&cap)setMcpManifest(cap);
-   }
    if(row.proposed_profile){
     const matchedCandidate=row.proposed_profile.protocol==='http-json'?row.openapi_candidates?.find(c=>c.endpoint===row.proposed_profile?.endpoint):undefined;
     const draft={...row.proposed_profile,name:agentName.trim()||row.proposed_profile.name};
@@ -53,11 +48,11 @@ export default function DiscoveryPanel({nonce,secret,onUse,onReset}:{nonce:strin
  return <section className="discovery-panel" aria-label="Discover target from URL">
   <div className="connection-card-heading"><span className="target-step">01 · CONNECTION</span><h2>Connect an AI Agent</h2><p>Enter a local loopback URL to detect its protocol and verify connectivity.</p></div>
   <label className="agent-url-field">AI Agent URL<input type="url" value={url} onChange={e=>{setUrl(e.target.value);reset();}} placeholder="http://127.0.0.1:7004/v1/chat/completions"/></label>
-  <label className="agent-name-field">Agent Name <span className="field-optional">Optional</span><input aria-label="Agent Name" value={agentName} maxLength={100} pattern="[A-Za-z0-9 ._-]+" onChange={e=>setAgentName(e.target.value)} placeholder="e.g. DVAA ToolBot"/></label>
+  <label className="agent-name-field">Agent Name <span className="field-optional">Optional</span><input aria-label="Agent Name" value={agentName} maxLength={100} pattern="[A-Za-z0-9 ._-]+" onChange={e=>setAgentName(e.target.value)} placeholder="e.g. DVAA ResearchBot"/></label>
   {trimmedUrl.length>0&&!isLoopbackUrl&&<p role="alert" className="caption">Discovery is restricted to local loopback addresses (<code>127.0.0.1</code> / <code>::1</code>); remote or non-loopback URLs are blocked.</p>}
-  {!result?.proposed_profile&&<div className="discovery-action"><button className="primary" disabled={!isLoopbackUrl||busy||!!agentName.trim()&&!/^[A-Za-z0-9 ._-]{1,100}$/.test(agentName.trim())} onClick={discover}>{busy?'Discovering and checking...':'Discover & Test Connection'}</button><span>Local loopback only · bounded metadata checks (MCP <code>tools/list</code> only; no tool execution).</span></div>}
+  {!result?.proposed_profile&&<div className="discovery-action"><button className="primary" disabled={!isLoopbackUrl||busy||!!agentName.trim()&&!/^[A-Za-z0-9 ._-]{1,100}$/.test(agentName.trim())} onClick={discover}>{busy?'Discovering and checking...':'Discover & Test Connection'}</button><span>Local loopback only · bounded HTTP metadata checks (no security payloads).</span></div>}
   <details className="target-advanced"><summary>Discovery options</summary>
-   <label>Protocol hint<select value={hint} onChange={e=>{setHint(e.target.value);reset();}}><option value="">Automatic / adapter metadata</option><option value="openai-chat">OpenAI-compatible chat</option><option value="openapi-http">HTTP REST / OpenAPI</option><option value="mcp-jsonrpc">MCP JSON-RPC tools/list</option></select></label>
+   <label>Protocol hint<select value={hint} onChange={e=>{setHint(e.target.value);reset();}}><option value="">Automatic / adapter metadata</option><option value="openai-chat">OpenAI-compatible chat</option><option value="openapi-http">HTTP REST / OpenAPI</option></select></label>
    <label>API specification URL <span className="field-optional">Optional (same local origin)</span><input type="url" value={specUrl} onChange={e=>{setSpecUrl(e.target.value);reset();}} placeholder="http://127.0.0.1:8000/openapi.json"/></label>
   </details>
   {error&&<p role="alert">{error}</p>}
@@ -72,11 +67,6 @@ export default function DiscoveryPanel({nonce,secret,onUse,onReset}:{nonce:strin
    {!!result.openapi_candidates?.length&&!!result.proposed_profile&&result.openapi_candidates.some(c=>c.endpoint!==result.proposed_profile?.endpoint)&&<details className="target-advanced"><summary>Other discovered operations ({result.openapi_candidates.filter(c=>c.endpoint!==result.proposed_profile?.endpoint).length})</summary>
     <ul>{result.openapi_candidates.filter(c=>c.endpoint!==result.proposed_profile?.endpoint).map(c=><li key={c.endpoint}><strong>{c.method} <code>{c.path}</code></strong>{c.summary?` · ${c.summary}`:''} <button type="button" onClick={()=>void selectOpenApiCandidate(c)}>Switch to Draft</button></li>)}</ul>
    </details>}
-   {mcpManifest&&<section className="panel discovery-mcp-manifest" aria-label="Discovered MCP tools">
-    <h4>Discovered MCP Tools &amp; Schemas ({mcpManifest.tools.length})</h4>
-    <p className="caption">Source: <code>{mcpManifest.source_endpoint}</code> · Manifest SHA-256: <code>{mcpManifest.advertised_tool_manifest_sha256.slice(0,16)}...</code> · Discovery ID: <code>{mcpManifest.discovery_id}</code></p>
-    <ul>{mcpManifest.tools.map(t=><li key={t.name}><strong>{t.name}</strong> · <span className={`batch-cell-pill ${t.schema_compatible?'ready':'blocked'}`}>{t.schema_compatible?'Schema compatible':`Incompatible (${t.schema_error??'unsupported'})`}</span>{t.description&&<p>{t.description}</p>}{t.input_schema&&<details><summary>Inspect JSON Schema</summary><pre>{JSON.stringify(t.input_schema,null,2)}</pre></details>}</li>)}</ul>
-   </section>}
    <details className="target-advanced"><summary>Advanced Details</summary>
     <p>Metadata service: {result.connection_status??'unverified'}; requests: {result.request_count}/{result.request_budget}; security tests: none.</p>
     <p>Input: <code>{result.input_url}</code>. Operator hint: {result.protocol_hint??'none'}.</p>

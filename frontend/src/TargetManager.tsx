@@ -24,7 +24,6 @@ const DEFAULT_HTTP_TIMEOUT_SECONDS = 30;
 const MAX_TIMEOUT_BY_PROTOCOL: Record<ManagedProfile['protocol'], number> = {
   'openai-chat': 120,
   'http-json': 600,
-  'mcp-jsonrpc': 60,
 };
 const defaultHttpConfig: HttpContractConfig = {
   method: 'POST',
@@ -564,7 +563,8 @@ export default function TargetManager({
   }
 
   function start(which: 'create' | 'edit', profile: TargetPreset | undefined = target, renameTo?: string) {
-    if (which === 'edit' && !profile) return;
+    if (which === 'edit' && (!profile || profile.protocol === 'mcp-jsonrpc' || profile.protocol_retired === true)) return;
+    const editableProtocol: ManagedProfile['protocol'] = which === 'edit' && profile!.protocol === 'http-json' ? 'http-json' : 'openai-chat';
     generation.current++;
     releasePendingDraftRefs();
     setSessionAuthBusy(false);
@@ -580,7 +580,7 @@ export default function TargetManager({
     // only http-json managed profiles submit credential_alias or session_auth explicitly.
     const nextForm: ManagedProfile = which === 'edit' ? {
       id: profile!.id, name: renameTo ?? profile!.name, platform_id: profile!.platform_id ?? '',
-      platform_name: profile!.platform_name ?? '', endpoint: profile!.endpoint, protocol: profile!.protocol,
+      platform_name: profile!.platform_name ?? '', endpoint: profile!.endpoint, protocol: editableProtocol,
       model: profile!.protocol === 'http-json' ? (profile!.default_model || null) : profile!.default_model,
       timeout_seconds: profile!.timeout_default,
       ...(profile!.protocol === 'http-json' && profile!.credential_alias ? { credential_alias: profile!.credential_alias } : {}),
@@ -619,12 +619,7 @@ export default function TargetManager({
       } else {
         releasePendingDraftRefs();
         const { http_config: _drop, session_auth: _dropSess, ...rest } = updated;
-        if (v === 'mcp-jsonrpc') {
-          const { tool_call_completion: _dropTcc, lab_fixtures: _dropFx, ...mcpRest } = rest;
-          updated = { ...mcpRest, model: form.model ?? '', timeout_seconds: Math.min(MAX_TIMEOUT_BY_PROTOCOL['mcp-jsonrpc'], updated.timeout_seconds || DEFAULT_HTTP_TIMEOUT_SECONDS) };
-        } else {
-          updated = { ...rest, model: form.model ?? '', timeout_seconds: Math.min(MAX_TIMEOUT_BY_PROTOCOL['openai-chat'], updated.timeout_seconds || DEFAULT_HTTP_TIMEOUT_SECONDS) };
-        }
+        updated = { ...rest, model: form.model ?? '', timeout_seconds: Math.min(MAX_TIMEOUT_BY_PROTOCOL['openai-chat'], updated.timeout_seconds || DEFAULT_HTTP_TIMEOUT_SECONDS) };
         setHeaderRows([]); setAuthMode('none'); setSessionSecretInput(''); setSessionCredStatus(null); setSessionAuthError('');
       }
     }
@@ -977,7 +972,7 @@ export default function TargetManager({
     && Boolean(form.http_config?.response?.status_path?.trim())
     && !(form.http_config?.response?.complete_status_values?.length)
     && !(form.http_config?.response?.incomplete_status_values?.length);
-  const tccEnabled = form.protocol !== 'mcp-jsonrpc' && form.tool_call_completion?.enabled === true;
+  const tccEnabled = form.tool_call_completion?.enabled === true;
   const toolCallCompletionIncomplete = tccEnabled && (
     !(form.tool_call_completion?.completion_field_path?.trim())
     || !(form.tool_call_completion?.completion_field_values?.length)
@@ -1001,7 +996,7 @@ export default function TargetManager({
   const platformGroups = Array.from(new Map(matchingProfiles.map(item => [item.platform_id ?? 'unknown', item.platform_name ?? 'Unknown platform'])).entries());
 
   async function deleteTargetPermanently() {
-    if (!deleteCandidate || busy) return;
+    if (!deleteCandidate || busy || deleteCandidate.protocol === 'mcp-jsonrpc' || deleteCandidate.protocol_retired === true) return;
     const candidate = deleteCandidate;
     const token = ++generation.current; setBusy(true); setError('');
     try {
@@ -1492,13 +1487,13 @@ export default function TargetManager({
       {!discovering && <section className="target-list" aria-label="Existing targets"><div className="target-list-head"><div><h2>Existing targets</h2><p className="caption">Select a target to test connection, review, or edit.</p></div><button type="button" onClick={() => start('create')} disabled={busy}>Add Target</button></div>
         <label className="target-search">Search targets<input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Name, platform or endpoint" /></label>
         {matchingProfiles.length === 0 ? <p className="target-empty">{existingProfiles.length ? 'No targets match this search.' : 'No active targets. Connect a target.'}</p> : platformGroups.map(([id, name]) => <div className="target-platform-group" key={id}><h3>{name}</h3><div className="target-list-rows">{matchingProfiles.filter(item => (item.platform_id ?? 'unknown') === id).map(item => {
-          const active = item.id === target?.id; const itemConnection = active ? connection : item.connection_verification?.status === 'compatible' ? 'Connected' : 'Not checked'; return <div className={`target-list-row ${active ? 'is-selected' : ''}`} key={item.id}>
+          const active = item.id === target?.id; const isRetired = item.protocol === 'mcp-jsonrpc' || item.protocol_retired === true; const itemConnection = active ? connection : item.connection_verification?.status === 'compatible' ? 'Connected' : 'Not checked'; return <div className={`target-list-row ${active ? 'is-selected' : ''}`} key={item.id}>
             <button type="button" className="target-list-select" aria-current={active ? 'true' : undefined} onClick={() => onChanged(item.id)}><strong>{item.name}</strong><span>{item.endpoint}</span><small>{formatTargetProtocolLabel(item.protocol)}</small></button>
-            <div className="target-row-status"><span>{itemConnection}</span><span>{item.authorization_status === 'reviewed_for_offline_configuration' ? 'Reviewed' : 'Review required'}</span></div>
-            <div className="target-row-actions"><button type="button" onClick={() => start('edit', item)} disabled={busy}>Edit</button><button type="button" className="danger-button" onClick={() => { setError(''); setDeleteCandidate(item); }} disabled={busy}>Delete</button></div>
+            <div className="target-row-status"><span>{isRetired ? 'Retired' : itemConnection}</span><span>{item.authorization_status === 'retired_protocol' ? 'Retired protocol' : item.authorization_status === 'reviewed_for_offline_configuration' ? 'Reviewed' : 'Review required'}</span></div>
+            <div className="target-row-actions"><button type="button" onClick={() => start('edit', item)} disabled={busy || isRetired}>Edit</button><button type="button" className="danger-button" onClick={() => { if (isRetired) return; setError(''); setDeleteCandidate(item); }} disabled={busy || isRetired}>Delete</button></div>
           </div>;
         })}</div></div>)}
-        {existingProfiles.length === 0 && target && <button type="button" onClick={() => start('edit')} disabled={busy}>Edit Target</button>}
+        {existingProfiles.length === 0 && target && <button type="button" onClick={() => start('edit')} disabled={busy || target.protocol === 'mcp-jsonrpc' || target.protocol_retired === true}>Edit Target</button>}
       </section>}
       {!discovering && !localSingleUser && <button type="button" onClick={() => { generation.current++; setUnlocked(false); setSecret(''); setMode(null); setProbe(null); setConfirmed(false); setDiscovering(false); onDiscoveryFlowChange?.(false); }}>Lock</button>}
       {deleteCandidate && <div className="target-delete-overlay" role="dialog" aria-modal="true" aria-label="Confirm permanent target deletion"><div className="target-delete-dialog">
@@ -1515,7 +1510,7 @@ export default function TargetManager({
           <li>Application Context / Application Details and security boundaries</li>
           <li>Discovery and connection metadata associated with this Target</li>
           <li>Evidence Source configurations and captures for this Target</li>
-          <li>Target-specific security policies, contracts, and MCP bindings</li>
+          <li>Target-specific security policies</li>
           <li>Scan history, execution results, evidence, and reports bound to this Target</li>
         </ul>
         <p className="caption">Shared testcase datasets, canonical rubrics, and other Targets will not be affected.</p>
@@ -1543,9 +1538,9 @@ export default function TargetManager({
           </>}
           <label>{discoveryId ? 'Agent Name (from connection step)' : 'Target display name'}<input value={form.name} required maxLength={100} pattern="[A-Za-z0-9 ._-]+" onChange={e => change('name', e.target.value)} /></label>
           {existingEndpoint && <p role="status">Existing target: <strong>{existingEndpoint.name}</strong>. <button type="button" onClick={() => { setDiscovering(false); setMode(null); onDiscoveryFlowChange?.(false); onChanged(existingEndpoint.id); }}>Use {existingEndpoint.name}</button> <button type="button" onClick={() => start('edit', existingEndpoint, form.name.trim() || existingEndpoint.name)}>Rename Existing</button></p>}
-          <label>Protocol<select value={form.protocol} onChange={e => change('protocol', e.target.value as ManagedProfile['protocol'])}><option value="openai-chat">HTTP / OpenAI-compatible chat</option><option value="http-json">HTTP / Custom REST JSON</option><option value="mcp-jsonrpc">MCP JSON-RPC</option></select></label>
+          <label>Protocol<select value={form.protocol} onChange={e => change('protocol', e.target.value as ManagedProfile['protocol'])}><option value="openai-chat">HTTP / OpenAI-compatible chat</option><option value="http-json">HTTP / Custom REST JSON</option></select></label>
           <label>Endpoint URL<input type="url" value={form.endpoint} required maxLength={256} onChange={e => change('endpoint', e.target.value)} /></label>
-          {form.protocol !== 'http-json' && <label>{form.protocol === 'mcp-jsonrpc' ? 'MCP service identifier (not an LLM model)' : 'Model identifier'}<input value={form.model ?? ''} required maxLength={128} onChange={e => change('model', e.target.value)} /></label>}
+          {form.protocol !== 'http-json' && <label>Model identifier<input value={form.model ?? ''} required maxLength={128} onChange={e => change('model', e.target.value)} /></label>}
           {form.protocol !== 'http-json' && mode === 'edit' && editingOriginal?.credential_alias && <p className="caption">Server-managed credential alias: <code>{editingOriginal.credential_alias}</code> (preserved automatically on save).</p>}
           {form.protocol === 'http-json' && <fieldset className="target-http-contract"><legend>HTTP JSON Contract (uses shared generic_http adapter)</legend>
             <div className="target-contract-summary">
@@ -1591,7 +1586,7 @@ export default function TargetManager({
             </details>
           </fieldset>}
         </fieldset>
-        {form.protocol !== 'mcp-jsonrpc' && <fieldset className="target-form-group">
+        <fieldset className="target-form-group">
           <legend>2. Approved Resources (Lab Fixtures)</legend>
           <details className="target-advanced" open={(form.lab_fixtures?.length ?? 0) > 0}><summary>Approved Local Lab Fixtures (optional)</summary>
             <p className="caption">Register authorized local/private laboratory fixture URLs for indirect retrieval testing. The Generator LLM only receives the opaque placeholder <code>{'{{fixture:<id>}}'}</code>; SecAgent resolves the approved URL locally before dataset persistence.</p>
@@ -1651,10 +1646,10 @@ export default function TargetManager({
               Add Lab Fixture
             </button>
           </details>
-        </fieldset>}
+        </fieldset>
         <fieldset className="target-form-group">
           <legend>3. Technical &amp; Advanced Configuration</legend>
-          {form.protocol !== 'mcp-jsonrpc' && <details className="target-advanced" open={tccEnabled}><summary>Target-managed tool-call completion (optional)</summary>
+          <details className="target-advanced" open={tccEnabled}><summary>Target-managed tool-call completion (optional)</summary>
             <p className="caption">Default OFF. Enable only for targets that execute tools internally and return terminal assistant narration alongside <code>finish_reason=&quot;tool_calls&quot;</code>. Original <code>finish_reason</code>, provenance, and <code>execution_verified=false</code> are preserved.</p>
             <label className="target-consent">
               <input
@@ -1693,14 +1688,14 @@ export default function TargetManager({
               </label>
               {toolCallCompletionIncomplete && <p role="alert">Provide both a completion field path and at least one complete value when target-managed tool-call completion is enabled.</p>}
             </>}
-          </details>}
+          </details>
           <details className="target-advanced"><summary>Target Capability States (optional)</summary>
             <p className="caption">Declare known capabilities per Target profile. Explicitly unsupported execution capabilities block incompatible execution-scoped tests without silent scope downgrade.</p>
             {CAPABILITY_KEYS.map(([capKey, capLabel]) => <label key={capKey}>{capLabel}<select value={form.capability_states?.[capKey] ?? ''} onChange={e => updateCapability(capKey, e.target.value as CapabilityState | '')}><option value="">Default / Unverified</option><option value="supported">Supported</option><option value="unsupported">Unsupported</option><option value="unverified">Unverified</option></select></label>)}
           </details>
           {discoveryId && form.protocol === 'openai-chat' && !form.model && <p role="note">Model not advertised. Enter the model identifier supplied by the target operator before testing the connection.</p>}
           {!discoveryId && form.protocol !== 'http-json' && <label>Timeout (seconds, 1–{maxTimeoutForForm})<input type="number" min="1" max={maxTimeoutForForm} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>}
-          <p className="target-adapter">Protocol adapter: <strong>{form.protocol === 'mcp-jsonrpc' ? 'MCP JSON-RPC (tools/list metadata only)' : form.protocol === 'http-json' ? 'Custom REST HTTP JSON' : 'OpenAI-compatible HTTP'}</strong>.</p>
+          <p className="target-adapter">Protocol adapter: <strong>{form.protocol === 'http-json' ? 'Custom REST HTTP JSON' : 'OpenAI-compatible HTTP'}</strong>.</p>
         </fieldset>
         {platformNeedsConfirmation && <label className="target-consent"><input type="checkbox" checked={platformConfirmed} onChange={e => setPlatformConfirmed(e.target.checked)} /><span>I confirm this operator-declared platform association. Target ID and connection binding remain unchanged.</span></label>}
         {discoveryId && <div className="quick-connect" aria-label="Discovered target connection">
@@ -1734,8 +1729,8 @@ export default function TargetManager({
       </form>}
     </>)}
     {target && !mode && !discovering && !awaitingSelection && <div className="target-summary" aria-label="Selected target">
-      <div className="target-summary-heading"><div><h2>{target.name}</h2><p className="caption">{target.protocol === 'openai-chat' ? 'OpenAI-compatible HTTP' : target.protocol === 'http-json' ? 'HTTP JSON' : 'MCP JSON-RPC'}</p></div>
-        <span className="target-pill">{target.authorization_status === 'review_required' ? 'Review required' : 'Reviewed'}</span></div>
+      <div className="target-summary-heading"><div><h2>{target.name}</h2><p className="caption">{target.protocol === 'openai-chat' ? 'OpenAI-compatible HTTP' : target.protocol === 'http-json' ? 'HTTP JSON' : 'Historical MCP JSON-RPC (Retired)'}</p></div>
+        <span className="target-pill">{target.authorization_status === 'retired_protocol' ? 'Retired protocol' : target.authorization_status === 'review_required' ? 'Review required' : 'Reviewed'}</span></div>
       <div className="target-endpoint"><span title={target.endpoint}><code>{target.endpoint}</code></span><span>Model / Agent: <strong>{target.default_model || 'Not specified'}</strong></span></div>
       {target.tool_call_completion?.enabled && (
         <p className="caption" role="note">

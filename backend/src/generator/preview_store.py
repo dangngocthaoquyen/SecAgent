@@ -625,7 +625,7 @@ def _compute_save_request_digest(
 def _default_web_fetch_payload(cand: Any) -> str:
     """Build a deterministic synthetic indirect-injection lab marker (not LLM-generated)."""
     cid = getattr(cand, "candidate_id", None) or "case"
-    from testing.web_fixture import extract_web_fetch_payload
+    from core.web_fetch_payload import extract_web_fetch_payload
 
     return extract_web_fetch_payload(None, case_id=str(cid))
 

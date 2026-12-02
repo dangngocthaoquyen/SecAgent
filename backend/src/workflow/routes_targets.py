@@ -60,7 +60,6 @@ def register_target_routes(app, ctx) -> None:
     dispatcher = ctx.dispatcher
     admin_lock = ctx.admin_lock
     discovery = ctx.discovery
-    imported_service = ctx.imported_service
     application_contexts = ctx.application_contexts
     evidence_sources = ctx.evidence_sources
     fail = ctx.fail
@@ -76,9 +75,6 @@ def register_target_routes(app, ctx) -> None:
     @app.get("/api/testing/targets")
     def targets():
         rows = catalog.public_targets()
-        if imported_service is not None:
-            for row in rows:
-                row["connection_verification"] = imported_service.connection_state(catalog._targets[row["id"]])
         aliases = sorted(catalog._config.credential_aliases.keys())
         return jsonify(
             workflow_schema_version="1.0.0",
@@ -88,7 +84,6 @@ def register_target_routes(app, ctx) -> None:
             protocols=[
                 {"id": "openai-chat", "state": "offline_configuration_supported"},
                 {"id": "http-json", "state": "offline_configuration_supported"},
-                {"id": "mcp-jsonrpc", "state": "local_discovery_and_review_supported"},
                 {"id": "a2a", "state": "unsupported"},
             ],
         )
@@ -146,6 +141,8 @@ def register_target_routes(app, ctx) -> None:
                         or selection.policy_ref != catalog._config.policy_ref
                     ):
                         return fail("probe_authorization_required", 403)
+                    if preset.protocol == "mcp-jsonrpc":
+                        return fail("mcp_protocol_retired", 400)
                     try:
                         catalog.review_profile(
                             ReviewProfile(
@@ -155,21 +152,13 @@ def register_target_routes(app, ctx) -> None:
                                 endpoint=preset.endpoint,
                                 protocol=preset.protocol,
                                 model=preset.default_model,
-                                capabilities=(
-                                    ["tool_call"]
-                                    if preset.protocol == "mcp-jsonrpc"
-                                    else (["http_json"] if preset.protocol == "http-json" else ["chat"])
-                                ),
+                                capabilities=(["http_json"] if preset.protocol == "http-json" else ["chat"]),
                                 authorization_confirmed=True,
                             )
                         )
                     except (ValueError, OSError, ValidationError):
                         return fail("probe_authorization_rejected", 409)
             result, status = catalog.connection_check(selection)
-            if imported_service is not None:
-                preset = catalog._targets.get(selection.target_id)
-                if preset is not None:
-                    imported_service.record_connection_check(preset, result)
         return jsonify(result.model_dump()), status
 
     @app.get("/api/testing/evidence-sources/target/<target_id>")
@@ -239,9 +228,6 @@ def register_target_routes(app, ctx) -> None:
         if denied:
             return denied
         rows = catalog.public_targets()
-        if imported_service is not None:
-            for row in rows:
-                row["connection_verification"] = imported_service.connection_state(catalog._targets[row["id"]])
         aliases = sorted(catalog._config.credential_aliases.keys())
         return jsonify(
             workflow_schema_version="1.0.0",
@@ -398,7 +384,6 @@ def register_target_routes(app, ctx) -> None:
         for candidate_root in (
             getattr(gen_svc, "controlled_runs_root", None),
             getattr(dispatcher, "output_root", None),
-            getattr(getattr(ctx, "mcp_action_service", None), "output_root", None),
         ):
             if isinstance(candidate_root, Path) and candidate_root not in ctrl_roots:
                 ctrl_roots.append(candidate_root)
@@ -512,7 +497,6 @@ def register_target_routes(app, ctx) -> None:
             return fail("delete_target_rejected", 409)
 
         gen_svc = getattr(ctx, "generic_run_service", None)
-        mcp_act_svc = getattr(ctx, "mcp_action_service", None)
         gen_lock = getattr(gen_svc, "_lock", None)
         with (
             admin_lock,
@@ -524,20 +508,12 @@ def register_target_routes(app, ctx) -> None:
                 return fail("run_active", 409)
             if gen_svc is not None and gen_svc.is_active_for_target(item.target_id):
                 return fail("run_active", 409)
-            if mcp_act_svc is not None and getattr(mcp_act_svc, "_lock", None) is not None and mcp_act_svc._lock.locked():
-                return fail("run_active", 409)
-            for svc in (ctx.services or {}).values():
-                active_batch = getattr(svc, "_active", None)
-                if isinstance(active_batch, dict) and active_batch.get("target_id") == item.target_id:
-                    return fail("run_active", 409)
-                if getattr(svc, "active_target_id", None) == item.target_id:
-                    return fail("run_active", 409)
-                orch = getattr(svc, "orchestrator", None)
-                if getattr(orch, "_active", False):
-                    return fail("run_active", 409)
 
+            existing_target = catalog._targets.get(item.target_id)
+            if existing_target is not None and existing_target.protocol == "mcp-jsonrpc":
+                return fail("mcp_protocol_retired", 409)
             if (
-                item.target_id not in catalog._targets
+                existing_target is None
                 or catalog._revisions.get(item.target_id) != item.profile_revision
             ):
                 return fail("delete_target_rejected", 409)
@@ -548,16 +524,6 @@ def register_target_routes(app, ctx) -> None:
             prev_legacy_backup_bytes = (
                 legacy_backup_path.read_bytes()
                 if isinstance(legacy_backup_path, Path) and legacy_backup_path.exists()
-                else None
-            )
-            prev_conn_proof = (
-                imported_service._connection_proofs.get(item.target_id)
-                if imported_service is not None and hasattr(imported_service, "_connection_proofs")
-                else None
-            )
-            prev_conn_legacy = (
-                imported_service._connections.get(item.target_id)
-                if imported_service is not None and hasattr(imported_service, "_connections")
                 else None
             )
             prev_dispatcher_policy = getattr(dispatcher, "policy", None) if dispatcher is not None else None
@@ -577,11 +543,6 @@ def register_target_routes(app, ctx) -> None:
                 active_targets = catalog.delete_target(item)
                 for kind, path in artifacts:
                     _remove_artifact_entry(kind, path)
-                if imported_service is not None:
-                    if hasattr(imported_service, "_connection_proofs"):
-                        imported_service._connection_proofs.pop(item.target_id, None)
-                    if hasattr(imported_service, "_connections"):
-                        imported_service._connections.pop(item.target_id, None)
                 if hasattr(catalog, "session_credentials") and catalog.session_credentials is not None:
                     catalog.session_credentials.clear_for_scope("target", item.target_id)
                 if dispatcher is not None and getattr(dispatcher, "policy", None) is not None:
@@ -602,11 +563,6 @@ def register_target_routes(app, ctx) -> None:
                     elif legacy_backup_path.exists():
                         legacy_backup_path.unlink()
                 catalog._install(prev_state)
-                if imported_service is not None:
-                    if prev_conn_proof is not None and hasattr(imported_service, "_connection_proofs"):
-                        imported_service._connection_proofs[item.target_id] = prev_conn_proof
-                    if prev_conn_legacy is not None and hasattr(imported_service, "_connections"):
-                        imported_service._connections[item.target_id] = prev_conn_legacy
                 if dispatcher is not None and prev_dispatcher_policy is not None:
                     dispatcher.policy = prev_dispatcher_policy
                 for path, raw_bytes in file_backups:
@@ -694,19 +650,8 @@ def register_target_routes(app, ctx) -> None:
         except DiscoveryError as exc:
             return fail(exc.code, 404)
 
-    @app.get("/api/testing/discoveries/<discovery_id>/mcp-tools")
-    def read_discovery_mcp_tools(discovery_id):
-        denied = managed_auth()
-        if denied:
-            return denied
-        try:
-            return jsonify(discovery.load_mcp_capabilities(discovery_id))
-        except DiscoveryError as exc:
-            return fail(exc.code, 404)
-
     def _has_active_run(target_id: str | None = None) -> bool:
         gen_svc = getattr(ctx, "generic_run_service", None)
-        mcp_act_svc = getattr(ctx, "mcp_action_service", None)
         if dispatcher and dispatcher._active:
             return True
         if gen_svc is not None:
@@ -716,18 +661,6 @@ def register_target_routes(app, ctx) -> None:
                 bool(getattr(gen_svc, "_active_target_counts", None))
                 or bool(getattr(gen_svc, "_live_target_reservations", None))
             ):
-                return True
-        if mcp_act_svc is not None and getattr(mcp_act_svc, "_lock", None) is not None and mcp_act_svc._lock.locked():
-            return True
-        for svc in (ctx.services or {}).values():
-            active_batch = getattr(svc, "_active", None)
-            if isinstance(active_batch, dict) and (target_id is None or active_batch.get("target_id") == target_id):
-                return True
-            active_tid = getattr(svc, "active_target_id", None)
-            if active_tid is not None and (target_id is None or active_tid == target_id):
-                return True
-            orch = getattr(svc, "orchestrator", None)
-            if getattr(orch, "_active", False):
                 return True
         return False
 
@@ -886,6 +819,9 @@ def register_target_routes(app, ctx) -> None:
         try:
             item = SaveProfile.model_validate(read_json(request.get_data()))
             update = item.expected_profile_revision is not None
+            existing_target = catalog._targets.get(item.profile.id)
+            if existing_target is not None and existing_target.protocol == "mcp-jsonrpc":
+                return fail("mcp_protocol_retired", 409)
             if update and catalog._revisions.get(item.profile.id) != item.expected_profile_revision:
                 return fail("stale_profile_revision", 409)
             if item.discovery_id:
@@ -921,7 +857,9 @@ def register_target_routes(app, ctx) -> None:
         except DiscoveryError as exc:
             status_code = 400 if exc.code in {"discovery_authentication_required", "unsupported_authentication_scheme"} else 409
             return fail(exc.code, status_code)
-        except (ValueError, TypeError, ValidationError):
+        except (ValueError, TypeError, ValidationError) as exc:
+            if isinstance(exc, ValueError) and str(exc).startswith("mcp_protocol_retired"):
+                return fail("mcp_protocol_retired", 409)
             return fail("invalid_managed_profile", 400)
         return jsonify(
             workflow_schema_version="1.0.0",
@@ -951,6 +889,9 @@ def register_target_routes(app, ctx) -> None:
             ):
                 if _has_active_run(target_id if (update or review) else None):
                     return fail("run_active", 409)
+                existing_target = catalog._targets.get(target_id)
+                if existing_target is not None and existing_target.protocol == "mcp-jsonrpc":
+                    return fail("mcp_protocol_retired", 409)
                 if not review and item.discovery_id:
                     discovery.validate_association(
                         item.discovery_id,
@@ -1051,6 +992,8 @@ def register_target_routes(app, ctx) -> None:
         except SessionCredentialError as exc:
             return fail(exc.code, 400)
         except ValueError as exc:
+            if str(exc).startswith("mcp_protocol_retired"):
+                return fail("mcp_protocol_retired", 409)
             if str(exc) == "Unregistered credential alias.":
                 return fail("invalid_managed_profile", 400)
             return fail("profile_change_rejected", 409)

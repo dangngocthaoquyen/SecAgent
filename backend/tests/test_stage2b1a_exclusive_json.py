@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from workflow.batch import write_exclusive_json
+from workflow.persistence import write_exclusive_json
 
 
 def test_write_exclusive_json_matches_legacy_bytes_and_utf8(tmp_path: Path) -> None:
@@ -45,7 +45,7 @@ def test_write_exclusive_json_flushes_and_fsyncs(tmp_path: Path) -> None:
         fsync_fds.append(fd)
         real_fsync(fd)
 
-    with patch("workflow.batch.os.fsync", side_effect=spy_fsync):
+    with patch("workflow.persistence.os.fsync", side_effect=spy_fsync):
         write_exclusive_json(target, {"ok": True})
 
     assert len(fsync_fds) == 1
@@ -65,7 +65,7 @@ def test_write_exclusive_json_propagates_permission_and_fsync_errors(tmp_path: P
             write_exclusive_json(target, {"ok": True})
 
     fsync_target = tmp_path / "fsync_fail.json"
-    with patch("workflow.batch.os.fsync", side_effect=OSError("io fault")):
+    with patch("workflow.persistence.os.fsync", side_effect=OSError("io fault")):
         with pytest.raises(OSError, match="io fault"):
             write_exclusive_json(fsync_target, {"ok": True})
 

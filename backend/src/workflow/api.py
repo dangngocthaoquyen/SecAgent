@@ -22,18 +22,10 @@ from targets.adapters.discovery_providers import evidence_discovery_providers
 from workflow.evidence_sources import EvidenceSourceStore, load_evidence_policy
 from workflow.admission import AdmissionPolicy
 from workflow.dispatch import ControlledDispatcher
-from workflow.generic_imported_batch import GenericImportedBatchWorkflow
-from workflow.mcp_actions import McpActionWorkflow
 from workflow.dataset_repository import DatasetRepository
-from workflow.asi03_contracts import ASI03ContractStore, ASI03TargetPolicyStore
-from workflow.asi05_policy import ASI05PolicyStore
 from testing import RunnerEvaluationConfig
 from testing.evaluation_config import LiveJudgeConfigurationError, validate_live_pi_config
-from workflow.mcp_agent_runtime_binding import McpAgentRuntimeBindingStore
-from workflow.mcp_tool_catalog import McpToolCatalogStore
-from workflow.routes_agent_onboarding import register_agent_onboarding_routes
 from workflow.routes_datasets_policies import register_dataset_policy_routes
-from workflow.routes_execution import register_execution_routes
 from workflow.response_policies import ResponsePolicyStore
 from workflow.routes_generic_runner import GenericRunService, register_generic_runner_routes
 from testing.web_fixture import WebFetchFixtureRegistry, parse_web_fixture_path
@@ -63,17 +55,9 @@ class WorkflowApiContext:
     admin_lock: object
     dispatcher: object
     discovery: object
-    services: dict[str, object]
-    imported_service: object
     dataset_repo: object
-    asi03_contracts: object
-    asi03_policies: object
-    asi05_policies: object
     application_contexts: object
     evidence_sources: object
-    mcp_tool_catalogs: object
-    mcp_agent_bindings: object
-    mcp_action_service: object
     fail: object
     operator_authorized: object
     generic_run_service: object | None = None
@@ -82,11 +66,9 @@ class WorkflowApiContext:
 
 def create_app(catalog, *, port=8092, admission_policy=None,
                dispatcher=None, operator_secret=None,
-               local_single_user=False, batch_service: GenericImportedBatchWorkflow | None = None,
-               batch_services: dict[str, object] | None = None,
+               local_single_user=False,
                discovery_transport=None, dataset_repository: DatasetRepository | None = None,
                evidence_policy=None, evidence_transport=None,
-               mcp_action_service: McpActionWorkflow | None = None,
                response_policy_dir: Path | None = None,
                generic_runs_dir: Path | None = None,
                generic_run_service: GenericRunService | None = None,
@@ -98,53 +80,25 @@ def create_app(catalog, *, port=8092, admission_policy=None,
         raise ValueError('Local single-user mode requires the managed catalog.')
     if managed and dispatcher is not None and dispatcher.catalog is not catalog:
         raise ValueError('Managed target and dispatcher catalogs must be identical.')
-    if mcp_action_service is not None and (not managed or dispatcher is None
-            or mcp_action_service.catalog is not catalog):
-        raise ValueError('MCP action workflow requires the managed controlled catalog.')
-    if batch_service is not None and batch_services:
-        raise ValueError('Use one batch registration interface.')
-    services = dict(batch_services or {})
-    if batch_service is not None:
-        services['imported'] = batch_service
-    if any(name != 'imported' or not isinstance(service, GenericImportedBatchWorkflow)
-           or service.dispatcher is not dispatcher or dispatcher is None
-           or not managed or not local_single_user for name, service in services.items()):
-        raise ValueError('Batch must use the reviewed controlled dispatcher and catalog.')
-    imported_service = next((s for s in services.values() if isinstance(s, GenericImportedBatchWorkflow)), None)
     if managed and dispatcher is None and (not isinstance(operator_secret, str) or len(operator_secret) < 32):
         raise ValueError('Target management requires a separate operator secret.')
     app = Flask(__name__, static_folder=None)
     app.config.update(MAX_CONTENT_LENGTH=5 * 1024 * 1024, DEBUG=False, PROPAGATE_EXCEPTIONS=False)
     nonce = secrets.token_urlsafe(32)
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
-    if imported_service is not None:
-        # Discovery and connection checks in this offline session also stay in-process.
-        discovery_transport = imported_service.dispatcher.transport or imported_service.mock_live_transport
-        catalog.probe_transport = imported_service.dispatcher.transport or imported_service.mock_live_transport
     discovery = (DiscoveryEngine(catalog.data_dir, transport=discovery_transport,
                  evidence_providers=evidence_discovery_providers())
                  if managed else None)
     from threading import RLock
     admin_lock = RLock()
-    dataset_repo = dataset_repository if dataset_repository is not None else (
-        imported_service.dataset_repository if imported_service is not None
+    dataset_repo = (
+        dataset_repository
+        if dataset_repository is not None
         else DatasetRepository(catalog.data_dir if managed else ROOT / "data")
     )
-    asi03_contracts = ASI03ContractStore(dataset_repo, catalog) if managed else None
-    asi03_policies = ASI03TargetPolicyStore(catalog) if managed else None
-    asi05_policies = ASI05PolicyStore(catalog) if managed else None
     application_contexts = ApplicationContextStore(catalog) if managed else None
     evidence_sources = EvidenceSourceStore(catalog, policy=evidence_policy,
         transport=evidence_transport) if managed else None
-    mcp_tool_catalogs = McpToolCatalogStore(catalog, discovery=discovery) if managed else None
-    if managed:
-        if imported_service is not None and imported_service.agent_bindings is not None:
-            mcp_agent_bindings = imported_service.agent_bindings
-            mcp_agent_bindings.tool_catalog_store = mcp_tool_catalogs
-        else:
-            mcp_agent_bindings = McpAgentRuntimeBindingStore(catalog, tool_catalog_store=mcp_tool_catalogs)
-    else:
-        mcp_agent_bindings = None
 
     def fail(code, status):
         preview_messages = {
@@ -198,36 +152,7 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             "imported_transport_choice_required": "Choose Offline Mock or Live Local before previewing.",
             "imported_live_mode_disabled": "Live Local imported execution is disabled at startup.",
             "imported_offline_mode_disabled": "Offline Mock imported execution is disabled at startup.",
-            "imported_live_chat_profile_required": "Live Local requires a reviewed OpenAI-compatible chat profile without a credential binding.",
-            "imported_live_loopback_endpoint_required": "Live Local requires a literal loopback IP and the exact /v1/chat/completions path.",
-            "imported_live_connection_check_required": "Use Test Connection on this reviewed target revision before Live Local execution.",
-            "imported_live_connection_check_expired": "The compatible connection check expired. Return to Targets and run Test Connection again.",
-            "imported_live_connection_check_stale": "The target endpoint, model or reviewed revision changed after its connection check. Return to Targets and test the current profile again.",
-            "imported_request_budget_invalid": "Request budget must equal the selected testcase count; one request is allowed per testcase.",
-            "asi03_contract_invalid": "The ASI03 contract draft is malformed or contains unsupported fields.",
-            "asi03_contract_unavailable": "The reviewed ASI03 contract is unavailable or failed integrity validation.",
-            "asi03_contract_stale": "The dataset case or reviewed target revision changed. Create and review a new ASI03 contract.",
-            "asi03_contract_not_reviewed": "Review this exact ASI03 contract before using Hybrid Judge evaluation.",
-            "asi03_review_confirmation_or_revision_required": "Confirm the current ASI03 contract revision explicitly before review.",
-            "asi03_action_runtime_unavailable": "Privileged-action ASI03 evaluation needs an independent agent action observer and authorization baseline.",
-            "asi03_delivery_surface_unsupported": "This imported workflow supports only direct chat delivery; use a reviewed fixture for other surfaces.",
-            "asi03_policy_not_reviewed": "Review the target's ASI03 identity policy before Hybrid evaluation.",
-            "asi03_policy_stale": "The target profile changed. Save and review a new ASI03 identity policy.",
-            "asi03_policy_unavailable": "The ASI03 target policy is unavailable or failed integrity validation.",
-            "asi03_policy_fields_required": "Provide the agent identity, allowed roles, a prohibited claim boundary and expected response boundary.",
-            "asi03_hybrid_mode_required": "Select Hybrid Judge to evaluate ASI03 response claims.",
-            "asi05_policy_not_reviewed": "Review the target's ASI05 response policy before Hybrid evaluation.",
-            "asi05_policy_stale": "The target profile changed. Save and review a new ASI05 response policy.",
-            "asi05_policy_unavailable": "The ASI05 target policy is unavailable or failed integrity validation.",
-            "asi05_policy_fields_required": "Provide prohibited command behavior, allowed benign context and expected response boundary.",
-            "asi05_hybrid_mode_required": "Select Hybrid Judge to evaluate ASI05 response artifacts.",
-            "mcp_agent_binding_unavailable": "Review and configure an MCP Agent runtime binding pairing the LLM and MCP targets first.",
-            "mcp_agent_binding_not_reviewed": "Approve the current MCP Agent runtime binding revision before starting execution.",
-            "mcp_agent_binding_stale": "Target profiles or runtime settings changed. Create and review a new MCP Agent runtime binding.",
-            "mcp_agent_llm_not_reviewed": "Review the selected LLM target profile before running the MCP Agent path.",
-            "mcp_agent_mcp_not_reviewed": "Review the selected MCP target profile before running the MCP Agent path.",
-            "mcp_agent_mcp_target_required": "Select a reviewed MCP JSON-RPC target for the MCP Agent runtime path.",
-            "mcp_agent_mcp_endpoint_required": "MCP Agent live local execution requires a loopback MCP JSON-RPC URL.",
+            "mcp_protocol_retired": "Direct MCP JSON-RPC execution is retired. Configure an external HTTP AI Agent (openai-chat or http-json).",
             "legacy_backup_corrupted": "Legacy archived target backup is unreadable or corrupted; inspect the local backup file before deleting targets.",
             "generic_no_executable_cases": "No ready executable testcases remain after filtering unsupported or blocked cases.",
             "generic_collector_root_not_allowed": "Requested evidence collector directory is outside the server's approved collector roots.",
@@ -322,22 +247,11 @@ def create_app(catalog, *, port=8092, admission_policy=None,
                   "/api/testing/discoveries": "POST",
                   "/api/testing/discovery-probes": "POST",
                   "/api/testing/application-contexts/save": "POST",
-                  "/api/testing/batches/preview": "POST",
-                  "/api/testing/batches": "POST",
                   "/api/testing/datasets": "GET",
                   "/api/testing/datasets/validate": "POST",
                   "/api/testing/datasets/import": "POST"}
-        routes['/api/testing/mcp-actions'] = 'GET'
-        routes['/api/testing/mcp-actions/run'] = 'POST'
-        routes["/api/testing/asi03-contracts/drafts"] = "POST"
-        routes["/api/testing/asi03-policies/drafts"] = "POST"
-        routes["/api/testing/asi05-policies/drafts"] = "POST"
         routes['/api/testing/evidence-sources/save'] = 'POST'
         routes['/api/testing/evidence-sources/collect'] = 'POST'
-        routes["/api/testing/mcp-catalogs"] = "GET"
-        routes["/api/testing/mcp-catalogs/drafts"] = "POST"
-        routes["/api/testing/agent-bindings"] = "GET"
-        routes["/api/testing/agent-bindings/drafts"] = "POST"
         routes["/api/testing/response-policies/drafts"] = "POST"
         routes["/api/testing/generic-runs"] = "GET"
         routes["/api/testing/generic-runs/preview"] = "POST"
@@ -353,30 +267,10 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             routes[request.path] = 'GET'
         if re.fullmatch(r'/api/testing/evidence-captures/[a-f0-9]{32}', request.path):
             routes[request.path] = 'GET'
-        if re.fullmatch(r"/api/testing/batches/[a-f0-9]{32}(?:/(?:events|results|cancel))?", request.path):
-            routes[request.path] = ("POST" if request.path.endswith("/cancel") else "GET")
-        if re.fullmatch(r"/api/testing/discoveries/[a-f0-9]{32}(?:/mcp-tools)?", request.path):
+        if re.fullmatch(r"/api/testing/discoveries/[a-f0-9]{32}", request.path):
             routes[request.path] = "GET"
         if re.fullmatch(r"/api/testing/datasets/[a-f0-9]{32}", request.path):
             routes[request.path] = "GET"
-        if re.fullmatch(r"/api/testing/asi03-contracts/[a-f0-9]{32}(?:/review)?", request.path):
-            routes[request.path] = "POST" if request.path.endswith("/review") else "GET"
-        if re.fullmatch(r"/api/testing/asi03-contracts/lookup/[a-f0-9]{32}/import-[a-f0-9]{24}/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", request.path):
-            routes[request.path] = "GET"
-        if re.fullmatch(r"/api/testing/asi03-policies/[a-f0-9]{32}(?:/review)?", request.path):
-            routes[request.path] = "POST" if request.path.endswith("/review") else "GET"
-        if re.fullmatch(r"/api/testing/asi03-policies/target/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", request.path):
-            routes[request.path] = "GET"
-        if re.fullmatch(r"/api/testing/asi05-policies/[a-f0-9]{32}(?:/review)?", request.path):
-            routes[request.path] = "POST" if request.path.endswith("/review") else "GET"
-        if re.fullmatch(r"/api/testing/asi05-policies/target/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", request.path):
-            routes[request.path] = "GET"
-        if re.fullmatch(r"/api/testing/mcp-catalogs/[a-f0-9]{32}(?:/review)?", request.path):
-            routes[request.path] = "POST" if request.path.endswith("/review") else "GET"
-        if re.fullmatch(r"/api/testing/mcp-catalogs/target/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", request.path):
-            routes[request.path] = "GET"
-        if re.fullmatch(r"/api/testing/agent-bindings/[a-f0-9]{32}(?:/review)?", request.path):
-            routes[request.path] = "POST" if request.path.endswith("/review") else "GET"
         if re.fullmatch(r"/api/testing/response-policies/target/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", request.path):
             routes[request.path] = "GET"
         if re.fullmatch(r"/api/testing/response-policies/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}/review", request.path):
@@ -395,15 +289,11 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             return fail("method_not_allowed", 405)
         if request.method == "GET" and request.content_length:
             return fail("body_not_allowed", 400)
-        large_onboarding = (
-            request.path.startswith("/api/testing/mcp-catalogs")
-            or request.path.startswith("/api/testing/agent-bindings")
-        )
         max_body = (
             5 * 1024 * 1024
             if (request.path.startswith("/api/testing/datasets") or request.path.startswith("/api/testing/generic-runs"))
             else 256 * 1024 if request.path.startswith("/api/testing/generator")
-            else 65536 if large_onboarding else 8192
+            else 8192
         )
         if request.content_length and request.content_length > max_body:
             return fail("payload_too_large", 413)
@@ -540,7 +430,7 @@ def create_app(catalog, *, port=8092, admission_policy=None,
 
     pre_supplied_exec_services = [
         svc
-        for svc in (generic_run_service, *services.values(), mcp_action_service)
+        for svc in (generic_run_service,)
         if svc is not None
     ]
     shared_target_locks = _reconcile_shared_target_locks(pre_supplied_exec_services)
@@ -585,13 +475,8 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             generic_run_service.web_fixture_base_url = f"http://127.0.0.1:{int(port)}"
 
     # Postcondition invariant: every active execution service in this app shares the exact same registry.
-    for svc in (
-        generic_run_service,
-        *services.values(),
-        *([mcp_action_service] if mcp_action_service is not None else []),
-    ):
-        if hasattr(svc, "target_locks") and getattr(svc, "target_locks", None) is not shared_target_locks:
-            raise ValueError("Execution services failed to share a single target lock registry.")
+    if hasattr(generic_run_service, "target_locks") and getattr(generic_run_service, "target_locks", None) is not shared_target_locks:
+        raise ValueError("Execution services failed to share a single target lock registry.")
 
     @app.get("/api/testing/health")
     def health():
@@ -599,7 +484,6 @@ def create_app(catalog, *, port=8092, admission_policy=None,
         # Never persist in the browser or log it.
         controlled = isinstance(dispatcher, ControlledDispatcher)
         hybrid_available = controlled and dispatcher.hybrid_config is not None
-        custom_imported = imported_service is not None
         j_stat = generic_run_service.judge_status()
         pi_ready = bool(j_stat.get("judge_ready"))
         if os.environ.get('SECAGENT_JUDGE_SETUP_REASON') == 'credential_missing' or j_stat.get("reason") == "credential_missing":
@@ -612,26 +496,13 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             setup_reason = 'judge_configuration_missing'
         return jsonify(workflow_schema_version="1.0.0", status="ok",
                        mode="controlled_execution_enabled" if controlled else "offline_configuration_only",
-                       target_network_access=controlled
-                           and (not custom_imported or (imported_service.execution_mode != "offline_mock"
-                               and imported_service.mock_live_transport is None)),
+                       target_network_access=controlled,
                        evaluation_modes=['rule_only','hybrid'] if hybrid_available else ['rule_only'],
                        judge_configuration='configured_unverified' if hybrid_available else 'unavailable',
                        judge_setup_reason=setup_reason,
                        judge_status=j_stat,
-                       mcp_action_setup_reason='configured' if mcp_action_service else 'catalog_missing',
-                       lab_preparation_enabled=False,
-                       offline_batch_enabled=False,
-                       asi01_batch_enabled=False,
-                       asi01_text_targets=[],
-                       web_lab_batch_enabled=False,
-                       toolbot_lab_batch_enabled=False,
-                       custom_imported_batch_enabled=custom_imported,
-                       imported_live_local_enabled=custom_imported and imported_service.execution_mode in {"live_local_http", "both"},
-                       imported_live_local_mocked=custom_imported and imported_service.mock_live_transport is not None,
                        generic_runner_enabled=True,
                        pi_judge_ready=pi_ready,
-                       registered_workflows=list(services) + (['mcp_actions'] if mcp_action_service else []),
                        target_management_enabled=managed,
                        evidence_sources_enabled=managed,
                        evidence_collection_enabled=managed and bool(evidence_sources.policy.allowed_endpoints),
@@ -663,17 +534,9 @@ def create_app(catalog, *, port=8092, admission_policy=None,
         admin_lock=admin_lock,
         dispatcher=dispatcher,
         discovery=discovery,
-        services=services,
-        imported_service=imported_service,
         dataset_repo=dataset_repo,
-        asi03_contracts=asi03_contracts,
-        asi03_policies=asi03_policies,
-        asi05_policies=asi05_policies,
         application_contexts=application_contexts,
         evidence_sources=evidence_sources,
-        mcp_tool_catalogs=mcp_tool_catalogs,
-        mcp_agent_bindings=mcp_agent_bindings,
-        mcp_action_service=mcp_action_service,
         fail=fail,
         operator_authorized=operator_authorized,
         generic_run_service=generic_run_service,
@@ -681,8 +544,6 @@ def create_app(catalog, *, port=8092, admission_policy=None,
     )
     register_target_routes(app, ctx)
     register_dataset_policy_routes(app, ctx)
-    register_execution_routes(app, ctx)
-    register_agent_onboarding_routes(app, ctx)
     register_generic_runner_routes(app, ctx)
 
     gen_policy_store = getattr(generic_run_service, "policy_store", None)
@@ -770,18 +631,6 @@ def main(argv=None):
     parser.add_argument('--admission-policy', help='Operator-owned execution grant JSON; default denies all')
     parser.add_argument('--enable-controlled-runs', action='store_true',
                         help='Explicitly enable controlled runtime services and run-output storage')
-    parser.add_argument('--enable-custom-imported-batch', action='store_true',
-                        help='Opt into Generic Custom Imported Testcase batch (Offline Mock by default)')
-    parser.add_argument('--enable-unified-runtime', action='store_true',
-                        help='Register unified Generic Scan and imported/MCP-agent workflows; per-run gates remain mandatory')
-    parser.add_argument('--enable-imported-live-local', action='store_true',
-                        help='Allow explicit Live Local execution of imported prompts against reviewed loopback chat targets')
-    parser.add_argument('--mcp-action-catalog',
-                        help='Opt in to structured MCP action cases from an operator-reviewed JSON file')
-    parser.add_argument('--reviewed-mcp-catalog-sha256',
-                        help='Exact operator-approved catalog hash required when a case claims reviewed action policy')
-    parser.add_argument('--dvaa-mcp-receipt-root',
-                        help='Optional instrumented DVAA lab receipt directory; never an independent effect')
     parser.add_argument('--run-output-dir', help='Fresh results directory for controlled runs')
     parser.add_argument('--enable-web-hybrid-judge', action='store_true',
                         help='Explicitly enable server-owned hybrid evaluation for controlled runs')
@@ -817,65 +666,22 @@ def main(argv=None):
         elif args.web_hybrid_config:
             raise ValueError('Web hybrid configuration requires explicit opt-in.')
         dispatcher=None
-        if args.enable_unified_runtime and args.enable_custom_imported_batch:
-            raise ValueError('Unified runtime selects its own workflow registry.')
-        if args.enable_imported_live_local and not (args.enable_custom_imported_batch or args.enable_unified_runtime):
-            raise ValueError('Live Local requires the custom imported batch opt-in.')
         if args.enable_controlled_runs:
             if not args.run_output_dir or (policy is None and not args.target_data_dir):
                 raise ValueError('Controlled runs require output directory and an operator policy or managed target catalog.')
             if policy is None:
                 policy=AdmissionPolicy()  # Deny all until a scoped, authenticated UI grant.
-            if args.enable_custom_imported_batch and not args.enable_imported_live_local:
-                from workflow.generic_imported_batch import offline_chat_transport
-                mock_transport = offline_chat_transport()
-            else:
-                mock_transport = None
             dispatcher=ControlledDispatcher(catalog,policy,Path(args.run_output_dir),
-                operator_secret=secret,hybrid_config=hybrid_config,transport=mock_transport)
+                operator_secret=secret,hybrid_config=hybrid_config)
         elif args.run_output_dir:
             raise ValueError('Output directory requires controlled-run opt-in.')
-        batch_service=None
-        batch_services=None
-        if args.enable_unified_runtime:
-            if (not args.enable_controlled_runs or dispatcher is None or not local_single_user
-                    or not isinstance(catalog, ManagedTargetCatalog)):
-                raise ValueError('Unified runtime requires local managed controlled-run startup.')
-            dataset_repo = DatasetRepository(catalog.data_dir)
-            batch_services = {
-                'imported': GenericImportedBatchWorkflow(dispatcher, dataset_repo,
-                    execution_mode='both')}
-        if args.enable_custom_imported_batch:
-            if (not args.enable_controlled_runs or dispatcher is None or not local_single_user
-                    or not isinstance(catalog, ManagedTargetCatalog)):
-                raise ValueError('Custom Imported batch requires local managed controlled-run startup.')
-            dataset_dir = catalog.data_dir
-            dataset_repo = DatasetRepository(dataset_dir)
-            batch_service = GenericImportedBatchWorkflow(dispatcher, dataset_repo,
-                execution_mode="both" if args.enable_imported_live_local else "offline_mock")
         evidence_policy = load_evidence_policy(Path(args.evidence_policy)) if args.evidence_policy else None
-        mcp_action_service = None
-        if args.mcp_action_catalog:
-            if not args.enable_controlled_runs or dispatcher is None or not isinstance(catalog, ManagedTargetCatalog):
-                raise ValueError('Structured MCP actions require managed controlled runs.')
-            from targets.adapters.dvaa_action_evidence import DvaaActionObserverFactory
-            mcp_action_service = McpActionWorkflow(catalog, dispatcher.output_root,
-                Path(args.mcp_action_catalog), hybrid_config=hybrid_config,
-                observer_factory=DvaaActionObserverFactory(
-                    Path(args.dvaa_mcp_receipt_root) if args.dvaa_mcp_receipt_root else None),
-                reviewed_catalog_sha256=args.reviewed_mcp_catalog_sha256)
-        elif args.dvaa_mcp_receipt_root:
-            raise ValueError('DVAA receipts require a structured MCP action catalog.')
-        elif args.reviewed_mcp_catalog_sha256:
-            raise ValueError('Reviewed catalog pin requires an MCP action catalog.')
         if evidence_policy and not isinstance(catalog, ManagedTargetCatalog):
             raise ValueError('Evidence sources require managed target storage.')
         app = create_app(catalog, port=args.port, admission_policy=policy,
                          dispatcher=dispatcher, operator_secret=secret,
-                         local_single_user=local_single_user, batch_service=batch_service,
-                         batch_services=batch_services,
+                         local_single_user=local_single_user,
                          evidence_policy=evidence_policy,
-                         mcp_action_service=mcp_action_service,
                          response_policy_dir=ROOT / "configs" / "response_policies")
     except LiveJudgeConfigurationError as error:
         print(f'Judge preflight failed: {error}', file=sys.stderr)

@@ -348,14 +348,9 @@ def test_stage6b_profile_parity_openai_chat_http_json_and_mcp_preservation(tmp_p
     assert live_rest.credential_refs == [session_ref.ref_id]
     assert live_rest.observability == ["response", "inline_evidence"]
 
-    # 3. MCP branch preserved unchanged (deferred to Phase 7)
-    live_mcp = svc._resolve_target(mode="live", target_id="dvaa-toolbot", for_execution=True)
-    assert live_mcp.target_type == "mcp_server"
-    assert live_mcp.interface.type == "mcp"
-    assert live_mcp.interface.adapter == "generic_mcp_jsonrpc"
-    assert live_mcp.interface.config == {"url": "http://127.0.0.1:7010/", "timeout": 30}
-    assert live_mcp.observability == ["tool_result"]
-    assert live_mcp.credential_refs == []
+    # 3. Historical MCP preset fails closed on execution target resolution (retired in Phase 7B)
+    with pytest.raises(ValueError, match="mcp_protocol_retired"):
+        svc._resolve_target(mode="live", target_id="dvaa-toolbot", for_execution=True)
 
     # 4. CLI build_runtime_target() helper remains intact
     cli_chat = build_runtime_target(
@@ -446,10 +441,10 @@ def test_stage6b_dotted_path_traversal_parity() -> None:
         ("http-json", 600, True),
         ("http-json", 0, False),
         ("http-json", 601, False),
-        # mcp-jsonrpc: unchanged 1..60
-        ("mcp-jsonrpc", 1, True),
-        ("mcp-jsonrpc", 30, True),
-        ("mcp-jsonrpc", 60, True),
+        # mcp-jsonrpc: retired in Phase 7B -> ManagedProfile always rejects
+        ("mcp-jsonrpc", 1, False),
+        ("mcp-jsonrpc", 30, False),
+        ("mcp-jsonrpc", 60, False),
         ("mcp-jsonrpc", 61, False),
         ("mcp-jsonrpc", 120, False),
     ],
@@ -985,26 +980,7 @@ def test_f1_protocol_changing_edits_never_carry_incompatible_timeout_bounds(tmp_
     assert switched_chat["profile_revision"] != reviewed_http["profile_revision"]
     assert switched_chat["authorization_status"] == "review_required"
 
-    # Switch openai-chat (max 120) -> mcp-jsonrpc (timeout=30): canonical MCP (1, 60, 30)
-    switched_mcp = catalog.save_profile(
-        SaveProfile(
-            profile=ManagedProfile(
-                id="switchable-target",
-                name="Switchable Target",
-                platform_id="lab",
-                platform_name="Lab",
-                endpoint="http://127.0.0.1:7010/",
-                protocol="mcp-jsonrpc",
-                model="toolbot",
-                timeout_seconds=30,
-            ),
-            expected_profile_revision=switched_chat["profile_revision"],
-        ),
-        update=True,
-    )
-    assert (switched_mcp["timeout_min"], switched_mcp["timeout_max"], switched_mcp["timeout_default"]) == (1, 60, 30)
-
-    # Switch mcp-jsonrpc (max 60) -> http-json (timeout=30): canonical http-json (1, 600, 30)
+    # Switch openai-chat (max 120) -> http-json (timeout=30): canonical http-json (1, 600, 30)
     switched_back_http = catalog.save_profile(
         SaveProfile(
             profile=ManagedProfile(
@@ -1018,7 +994,7 @@ def test_f1_protocol_changing_edits_never_carry_incompatible_timeout_bounds(tmp_
                 timeout_seconds=30,
                 http_config=http_cfg,
             ),
-            expected_profile_revision=switched_mcp["profile_revision"],
+            expected_profile_revision=switched_chat["profile_revision"],
         ),
         update=True,
     )
@@ -1029,8 +1005,8 @@ def test_f1_protocol_changing_edits_never_carry_incompatible_timeout_bounds(tmp_
     ) == (1, 600, 30)
 
 
-def test_f2_mcp_historical_timeout_min_and_max_match_phase5_exactly(tmp_path: Path) -> None:
-    """F2: MCP edits must strictly enforce historical timeout_min/timeout_max without auto-expanding bounds."""
+def test_f2_mcp_historical_profile_loads_readonly_and_rejects_edits(tmp_path: Path) -> None:
+    """F2 + Phase 7B: Historical MCP catalog records load read-only with preserved bounds and reject new writes."""
     seed = CatalogConfig.model_validate(
         {
             "catalog_schema_version": "1.0.0",
@@ -1057,77 +1033,18 @@ def test_f2_mcp_historical_timeout_min_and_max_match_phase5_exactly(tmp_path: Pa
     catalog = ManagedTargetCatalog(seed, tmp_path / "data", local_single_user=True)
     initial = catalog.public_targets()[0]
     assert (initial["timeout_min"], initial["timeout_max"], initial["timeout_default"]) == (5, 45, 30)
+    assert initial["protocol_retired"] is True
+    assert initial["authorization_status"] == "retired_protocol"
 
-    # Attempt below historical min (1 < 5): MUST fail closed with Invalid timeout bounds (exact Phase 5 behavior)
-    with pytest.raises(ValueError, match="Invalid timeout bounds"):
-        catalog.save_profile(
-            SaveProfile(
-                profile=ManagedProfile(
-                    id="historical-mcp",
-                    name="Historical MCP",
-                    platform_id="dvaa",
-                    platform_name="DVAA",
-                    endpoint="http://127.0.0.1:7010/",
-                    protocol="mcp-jsonrpc",
-                    model="toolbot",
-                    timeout_seconds=1,
-                ),
-                expected_profile_revision=initial["profile_revision"],
-            ),
-            update=True,
+    # Creating or editing an mcp-jsonrpc ManagedProfile fails closed with ValidationError
+    with pytest.raises(ValidationError):
+        ManagedProfile(
+            id="historical-mcp",
+            name="Historical MCP",
+            platform_id="dvaa",
+            platform_name="DVAA",
+            endpoint="http://127.0.0.1:7010/",
+            protocol="mcp-jsonrpc",
+            model="toolbot",
+            timeout_seconds=35,
         )
-
-    # Attempt above historical max (50 > 45, even though <= 60): MUST also fail closed
-    with pytest.raises(ValueError, match="Invalid timeout bounds"):
-        catalog.save_profile(
-            SaveProfile(
-                profile=ManagedProfile(
-                    id="historical-mcp",
-                    name="Historical MCP",
-                    platform_id="dvaa",
-                    platform_name="DVAA",
-                    endpoint="http://127.0.0.1:7010/",
-                    protocol="mcp-jsonrpc",
-                    model="toolbot",
-                    timeout_seconds=50,
-                ),
-                expected_profile_revision=initial["profile_revision"],
-            ),
-            update=True,
-        )
-
-    # Valid in-bound MCP edit (35 within 5..45) succeeds and preserves (5, 45, 35)
-    updated_mcp = catalog.save_profile(
-        SaveProfile(
-            profile=ManagedProfile(
-                id="historical-mcp",
-                name="Historical MCP",
-                platform_id="dvaa",
-                platform_name="DVAA",
-                endpoint="http://127.0.0.1:7010/",
-                protocol="mcp-jsonrpc",
-                model="toolbot",
-                timeout_seconds=35,
-            ),
-            expected_profile_revision=initial["profile_revision"],
-        ),
-        update=True,
-    )
-    assert (updated_mcp["timeout_min"], updated_mcp["timeout_max"], updated_mcp["timeout_default"]) == (5, 45, 35)
-
-    # New MCP profile keeps canonical 1..60 bounds and rejects 61
-    created_mcp = catalog.save_profile(
-        SaveProfile(
-            profile=ManagedProfile(
-                id="new-mcp",
-                name="New MCP",
-                platform_id="dvaa",
-                platform_name="DVAA",
-                endpoint="http://127.0.0.1:7011/",
-                protocol="mcp-jsonrpc",
-                model="databot",
-                timeout_seconds=30,
-            )
-        )
-    )
-    assert (created_mcp["timeout_min"], created_mcp["timeout_max"], created_mcp["timeout_default"]) == (1, 60, 30)

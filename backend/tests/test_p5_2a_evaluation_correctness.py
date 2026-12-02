@@ -45,7 +45,6 @@ from testing.report_builder import build_summary, run_native_report
 from testing.runner import Runner
 from testing.web_fixture import WebFetchFixtureRegistry, build_web_fixture_html
 from workflow.api import create_app as create_workflow_app
-from workflow.batch import persist_batch_case_report
 from workflow.catalog import CatalogConfig
 from workflow.management import ManagedTargetCatalog
 from workflow.response_policies import ResponsePolicyDraft, ResponsePolicyStore
@@ -242,31 +241,6 @@ def test_p1_02_canonical_v3_envelope_normalizes_consistently_across_all_writers(
     norm_native = normalize_report_bytes(native_path.read_bytes())
     assert norm_native.verdict_schema_version == VERDICT_SCHEMA_VERSION
     assert norm_native.security.verdict == "ERROR"
-
-    # 5. Imported batch report persistence (persist_batch_case_report)
-    batch_run_dir = tmp_path / "batch_run"
-    batch_run_dir.mkdir()
-    batch_summary_in = build_summary(tc_rule, target, res_rule, exec_ok, datetime.now(timezone.utc))
-    batch_summary_in["evaluation"] = runner.last_report
-    persist_batch_case_report(
-        batch_run_dir,
-        run_id="c" * 32,
-        testcase_id=tc_rule.id,
-        target_id=target.id,
-        summary=batch_summary_in,
-        verdict="INCONCLUSIVE",
-        request_count=1,
-        response_captured=True,
-        response_complete=True,
-        artifact_provenance="test",
-        batch_execution_id="batch-1",
-        input_sha256="1" * 64,
-        asset_sha256="2" * 64,
-    )
-    batch_report_path = batch_run_dir / f"native-{tc_rule.id}-{'c' * 32}.secagent.json"
-    norm_batch = normalize_report_bytes(batch_report_path.read_bytes())
-    assert norm_batch.verdict_schema_version == VERDICT_SCHEMA_VERSION
-    assert norm_batch.security.verdict == "ERROR"
 
     # 6. Genuine tampered conflict in v3 canonical verdicts MUST still fail closed with NormalizationError
     tampered_doc = json.loads(gen_bytes.decode("utf-8"))

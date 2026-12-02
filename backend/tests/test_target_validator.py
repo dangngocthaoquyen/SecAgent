@@ -46,25 +46,22 @@ def test_valid_http_target_does_not_raise() -> None:
     assert target.interface.config["method"] == "Post"
 
 
-def test_valid_mcp_jsonrpc_target_does_not_require_configured_method() -> None:
+def test_retired_mcp_interface_and_adapter_are_rejected() -> None:
     target = make_target(
         interface_type="mcp",
         adapter="generic_mcp_jsonrpc",
         config={"url": "https://example.invalid/mcp"},
     )
-
-    validate_target(target)
-
-
-def test_mcp_interface_rejects_http_adapter() -> None:
-    target = make_target(
-        interface_type="mcp",
-        adapter="generic_http",
-        config={"url": "https://example.invalid/mcp"},
-    )
-
-    with pytest.raises(TargetValidationError, match="Unsupported target adapter"):
+    with pytest.raises(TargetValidationError, match="Unsupported interface type"):
         validate_target(target)
+
+    http_mcp = make_target(
+        interface_type="http",
+        adapter="generic_mcp_jsonrpc",
+        config={"url": "https://example.invalid/mcp", "method": "POST"},
+    )
+    with pytest.raises(TargetValidationError, match="Unsupported target adapter"):
+        validate_target(http_mcp)
 
 
 def test_missing_url_raises_target_validation_error() -> None:

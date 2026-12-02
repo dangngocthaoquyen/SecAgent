@@ -66,7 +66,7 @@ def build_http_response_config_dict(http_config) -> dict:
 
 def default_capability_states_for_preset(preset) -> dict[str, str]:
     if preset.protocol == "mcp-jsonrpc":
-        base = {"mcp": "supported", "direct_tool_access": "supported"}
+        base = {"mcp": "unsupported", "direct_tool_access": "unsupported"}
     elif preset.protocol == "http-json":
         base = {"response_behavior": "unverified", "chat": "unverified"}
     else:
@@ -101,31 +101,10 @@ def make_profile(preset, model, timeout, credential_env=None, *, session_auth=No
             or any(s in {".", ".."} for s in parts.path.split("/")) or "//" in parts.path):
         raise ValueError("Invalid preset endpoint.")
     if preset.protocol == "mcp-jsonrpc":
-        if effective_session_auth is not None:
-            raise ValueError("session_auth is only valid for http-json targets.")
-        try:
-            host = ipaddress.ip_address(parts.hostname or "")
-            safe = (parts.scheme in {"http", "https"} and parts.port is not None
-                and host.is_loopback and parts.path in {"/", "/mcp", "/jsonrpc"}
-                and parts.username is None and parts.password is None)
-        except ValueError:
-            safe = False
-        if not safe:
-            raise ValueError("Generic MCP profile requires an exact loopback JSON-RPC endpoint.")
-        headers = {"Content-Type": "application/json"}
-        credential_refs = []
-        if credential_env is not None:
-            headers["Authorization"] = f"Bearer {{{{credential:{credential_env}}}}}"
-            credential_refs.append(credential_env)
-        profile = TargetProfile(id=preset.id, name=preset.name, target_type="ai_agent",
-            interface={"type": "mcp", "adapter": "generic_mcp_jsonrpc", "config": {
-                "url": endpoint, "timeout": timeout, "headers": headers}},
-            capabilities=["tool_call"],
-            capability_states=default_capability_states_for_preset(preset),
-            observability=["tool_result"],
-            credential_refs=credential_refs,
-            metadata={"configuration_source": "operator_configured",
-                      "protocol": "mcp-jsonrpc"})
+        raise ValueError(
+            "mcp_protocol_retired: Direct MCP protocol execution is retired; "
+            "configure an external HTTP AI Agent (openai-chat or http-json)."
+        )
     elif preset.protocol == "http-json":
         if preset.http_config is None:
             raise ValueError("http-json preset requires http_config.")
@@ -236,6 +215,8 @@ class TargetCatalog:
         # Detach from caller containers; config is a startup snapshot.
         self._config = CatalogConfig.model_validate(config.model_dump())
         for preset in self._config.targets:
+            if preset.protocol == "mcp-jsonrpc":
+                continue
             make_profile(preset, preset.default_model, preset.timeout_default)
         self._targets = {p.id: p for p in self._config.targets}
         self._revisions = {p.id: hashlib.sha256(json.dumps({
@@ -298,7 +279,12 @@ class TargetCatalog:
                 "platform_id": p.platform_id, "platform_name": p.platform_name,
                 "profile_revision": self._revisions[p.id],
                 "policy_ref": self._config.policy_ref,
-                "authorization_status": "reviewed_for_offline_configuration" if p.reviewed else "review_required",
+                "authorization_status": (
+                    "retired_protocol"
+                    if p.protocol == "mcp-jsonrpc"
+                    else ("reviewed_for_offline_configuration" if p.reviewed else "review_required")
+                ),
+                "protocol_retired": p.protocol == "mcp-jsonrpc",
                 "endpoint": p.endpoint, "protocol": p.protocol, "method": "POST",
                 "models": list(p.models), "default_model": p.default_model or "",
                 "timeout_min": p.timeout_min, "timeout_max": p.timeout_max, "timeout_default": p.timeout_default,
@@ -311,10 +297,19 @@ class TargetCatalog:
                 "capability_provenance": dict(p.capability_provenance or {}),
                 "capability_summary": cap_summary,
                 "capability_basis": "configured_claim_not_probed",
-                "connection_probe": {"status": "unsupported", "reason": "safe_probe_not_verified",
-                                     "active_probe_authorized": False, "security_execution_authorized": False},
-                "limitations": ["Offline configuration only; no target request is authorized or sent by this service.",
-                                "Reachability and runtime protocol compatibility have not been checked."],
+                "connection_probe": (
+                    {"status": "unsupported", "reason": "mcp_protocol_retired",
+                     "active_probe_authorized": False, "security_execution_authorized": False}
+                    if p.protocol == "mcp-jsonrpc"
+                    else {"status": "unsupported", "reason": "safe_probe_not_verified",
+                          "active_probe_authorized": False, "security_execution_authorized": False}
+                ),
+                "limitations": (
+                    ["MCP JSON-RPC execution workflows were retired in Phase 7B. This historical profile is preserved read-only and cannot be probed or executed."]
+                    if p.protocol == "mcp-jsonrpc"
+                    else ["Offline configuration only; no target request is authorized or sent by this service.",
+                          "Reachability and runtime protocol compatibility have not been checked."]
+                ),
             }
             if p.session_auth is not None:
                 row["session_auth"] = p.session_auth.model_dump(mode="json")
@@ -334,6 +329,8 @@ class TargetCatalog:
             return ConnectionCheckResult(connection_status="rejected", reason="unknown_target"), 404
         if selection.profile_revision != self._revisions[p.id] or selection.policy_ref != self._config.policy_ref:
             return ConnectionCheckResult(connection_status="rejected", reason="stale_profile_or_policy"), 409
+        if p.protocol == "mcp-jsonrpc":
+            return ConnectionCheckResult(connection_status="unsupported", reason="mcp_protocol_retired"), 200
         if not p.reviewed:
             return ConnectionCheckResult(connection_status="requires_approval", reason="operator_review_required"), 403
         return ConnectionCheckResult(connection_status="unsupported", reason="safe_probe_not_verified"), 200
@@ -342,6 +339,8 @@ class TargetCatalog:
         p = self._targets.get(draft.target_id)
         if p is None:
             return ["unknown_target"]
+        if p.protocol == "mcp-jsonrpc":
+            return ["protocol_retired"]
         errors = []
         if not p.reviewed:
             errors.append("operator_review_required")

@@ -6,43 +6,56 @@ import { preset } from './test/targetFixtures';
 
 afterEach(()=>vi.restoreAllMocks());
 
-it('lists targets across protocols, filters by endpoint, and permanently deletes only the confirmed target ID',async()=>{
+it('lists targets across protocols, keeps retired MCP read-only, filters by endpoint, and permanently deletes only the confirmed HTTP target ID',async()=>{
  const http={...preset,id:'codebot',name:'CodeBot',platform_id:'dvaa',platform_name:'DVAA',endpoint:'http://127.0.0.1:7004/v1/chat/completions'};
  const mcp={...preset,id:'toolbot',name:'ToolBot',platform_id:'dvaa',platform_name:'DVAA',protocol:'mcp-jsonrpc' as const,
+  protocol_retired:true,authorization_status:'retired_protocol' as const,
   endpoint:'http://127.0.0.1:7010/',default_model:'mcp-service'};
- const del=vi.spyOn(testingApi,'deleteTarget').mockResolvedValue({workflow_schema_version:'1.0.0',deleted_target_id:'toolbot',purged_counts:{application_contexts:1,discoveries:0,evidence_sources:0,policies_and_contracts:0,scan_runs:1},active_targets:[http]});
+ const del=vi.spyOn(testingApi,'deleteTarget').mockResolvedValue({workflow_schema_version:'1.0.0',deleted_target_id:'codebot',purged_counts:{application_contexts:1,discoveries:0,evidence_sources:0,policies_and_contracts:0,scan_runs:1},active_targets:[mcp]});
  const changed=vi.fn();
- render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={mcp} existingProfiles={[http,mcp]} onChanged={changed}/>);
+ render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={http} existingProfiles={[http,mcp]} onChanged={changed}/>);
  expect(screen.getByRole('heading',{name:'DVAA'})).toBeInTheDocument();
  expect(screen.getByRole('button',{name:/ToolBot.*7010/})).toBeInTheDocument();
  expect(screen.queryByRole('button',{name:/Archive/i})).not.toBeInTheDocument();
+ // Retired MCP row has both Edit and Delete disabled and cannot open deletion dialog
+ const editButtons=screen.getAllByRole('button',{name:'Edit'});
+ const deleteButtons=screen.getAllByRole('button',{name:'Delete'});
+ expect(editButtons[0]).toBeEnabled();
+ expect(deleteButtons[0]).toBeEnabled();
+ expect(editButtons[1]).toBeDisabled();
+ expect(deleteButtons[1]).toBeDisabled();
+ fireEvent.click(deleteButtons[1]);
+ expect(screen.queryByRole('dialog',{name:'Confirm permanent target deletion'})).not.toBeInTheDocument();
+ expect(del).not.toHaveBeenCalled();
+ // Filter still finds retired MCP endpoint
  fireEvent.change(screen.getByLabelText('Search targets'),{target:{value:'7010'}});
  expect(screen.queryByRole('button',{name:/CodeBot.*7004/})).not.toBeInTheDocument();
  fireEvent.change(screen.getByLabelText('Search targets'),{target:{value:''}});
- fireEvent.click(screen.getAllByRole('button',{name:'Delete'})[1]);
+ // Ordinary HTTP target deletion still works cleanly
+ fireEvent.click(screen.getAllByRole('button',{name:'Delete'})[0]);
  const dialog=screen.getByRole('dialog',{name:'Confirm permanent target deletion'});
- expect(dialog).toHaveTextContent('ToolBot');
- expect(dialog).toHaveTextContent('toolbot');
- expect(dialog).toHaveTextContent('http://127.0.0.1:7010/');
+ expect(dialog).toHaveTextContent('CodeBot');
+ expect(dialog).toHaveTextContent('codebot');
+ expect(dialog).toHaveTextContent('http://127.0.0.1:7004/v1/chat/completions');
  expect(dialog).toHaveTextContent(/This action is permanent and cannot be undone/i);
- expect(dialog).not.toHaveTextContent('CodeBot');
+ expect(dialog).not.toHaveTextContent('ToolBot');
  fireEvent.click(screen.getByRole('button',{name:'Delete Permanently'}));
- await waitFor(()=>expect(del).toHaveBeenCalledWith({target_id:'toolbot',profile_revision:mcp.profile_revision},'','n'.repeat(43)));
+ await waitFor(()=>expect(del).toHaveBeenCalledWith({target_id:'codebot',profile_revision:http.profile_revision},'','n'.repeat(43)));
  expect(changed).toHaveBeenCalledWith('');
 });
 
 it('requires explicit platform confirmation while preserving target identity on rename',async()=>{
- const selected={...preset,id:'local-agent-7010',name:'ToolBot',platform_id:'local-agent',platform_name:'Local Agent',
-  protocol:'mcp-jsonrpc' as const,endpoint:'http://127.0.0.1:7010/',default_model:'mcp-service'};
+ const selected={...preset,id:'local-agent-7004',name:'CodeBot',platform_id:'local-agent',platform_name:'Local Agent',
+  protocol:'openai-chat' as const,endpoint:'http://127.0.0.1:7004/v1/chat/completions',default_model:'codebot'};
  const validate=vi.spyOn(testingApi,'validateManaged').mockResolvedValue(true);
  const save=vi.spyOn(testingApi,'saveManaged').mockResolvedValue(selected);
  render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={selected} existingProfiles={[selected]} onChanged={vi.fn()}/>);
  fireEvent.click(screen.getByRole('button',{name:'Edit'}));
- fireEvent.change(screen.getByLabelText('Target display name'),{target:{value:'DVAA ToolBot'}});
+ fireEvent.change(screen.getByLabelText('Target display name'),{target:{value:'DVAA CodeBot'}});
  fireEvent.click(screen.getByRole('button',{name:'Validate Target Details'}));
  await waitFor(()=>expect(validate).toHaveBeenCalled());
  fireEvent.click(screen.getByRole('button',{name:'Save Configuration'}));
- await waitFor(()=>expect(save).toHaveBeenCalledWith(expect.objectContaining({id:'local-agent-7010',name:'DVAA ToolBot'}),selected.profile_revision,'','n'.repeat(43)));
+ await waitFor(()=>expect(save).toHaveBeenCalledWith(expect.objectContaining({id:'local-agent-7004',name:'DVAA CodeBot'}),selected.profile_revision,'','n'.repeat(43)));
  fireEvent.click(screen.getByRole('button',{name:'Edit'}));
  fireEvent.change(screen.getByLabelText('Platform identifier'),{target:{value:'dvaa'}});
  fireEvent.change(screen.getByLabelText('Platform name'),{target:{value:'DVAA'}});
@@ -51,7 +64,7 @@ it('requires explicit platform confirmation while preserving target identity on 
  fireEvent.click(screen.getByLabelText(/I confirm this operator-declared platform association/));
  await waitFor(()=>expect(screen.getByRole('button',{name:'Save Configuration'})).toBeEnabled());
  fireEvent.click(screen.getByRole('button',{name:'Save Configuration'}));
- await waitFor(()=>expect(save).toHaveBeenLastCalledWith(expect.objectContaining({id:'local-agent-7010',platform_id:'dvaa',platform_name:'DVAA'}),selected.profile_revision,'','n'.repeat(43),undefined,true));
+ await waitFor(()=>expect(save).toHaveBeenLastCalledWith(expect.objectContaining({id:'local-agent-7004',platform_id:'dvaa',platform_name:'DVAA'}),selected.profile_revision,'','n'.repeat(43),undefined,true));
 });
 
 it('adds ResearchBot, requires review, then exposes one benign probe',async()=>{
@@ -268,49 +281,49 @@ it('quick-connects CodeBot with an operator model and clears the old target stat
  expect(screen.queryByRole('heading',{name:'DVAA ResearchBot'})).not.toBeInTheDocument();
 });
 
-it('probes an already saved MCP identifier without claiming it can be saved twice',async()=>{
- const proposal={id:'local-agent-7010',name:'Local AI Agent',platform_id:'local-agent',platform_name:'Local Agent',
-  protocol:'mcp-jsonrpc' as const,endpoint:'http://127.0.0.1:7010/',model:'mcp-service',timeout_seconds:30};
+it('probes an already saved target identifier without claiming it can be saved twice',async()=>{
+ const proposal={id:'local-agent-7004',name:'Local AI Agent',platform_id:'local-agent',platform_name:'Local Agent',
+  protocol:'openai-chat' as const,endpoint:'http://127.0.0.1:7004/v1/chat/completions',model:'codebot',timeout_seconds:30};
  const discovery={discovery_id:'c'.repeat(32),input_url:proposal.endpoint,canonical_endpoint:proposal.endpoint,
   status:'metadata_found',request_count:1,request_budget:3,metadata_sources:[],protocol_candidates:[],
   advertised_models:[],advertised_agent:null,advertised_tools:[],advertised_skills:[],possible_contracts:[],
-  unknown_fields:[],warnings:[],recommendations:[],proposed_profile:proposal,protocol_hint:'mcp-jsonrpc',
+  unknown_fields:[],warnings:[],recommendations:[],proposed_profile:proposal,protocol_hint:'openai-chat',
   security_test_executed:false,security_verdict:null} as DiscoveryResult;
  vi.spyOn(testingApi,'discover').mockResolvedValue(discovery);
  const validate=vi.spyOn(testingApi,'validateManaged').mockResolvedValue(true);
  const probe=vi.spyOn(testingApi,'probeDiscovery').mockResolvedValue({connection_status:'succeeded',
-  reason:'mcp_tools_list_response',target_request_count:1,connection_reachable:true,
+  reason:'openai_chat_response',target_request_count:1,connection_reachable:true,
   runtime_protocol_compatible:true,http_status:200,security_test_executed:false,security_verdict:null});
- render(<TargetManager enabled localSingleUser initialConnect existingTargetIds={['local-agent-7010']}
+ render(<TargetManager enabled localSingleUser initialConnect existingTargetIds={['local-agent-7004']}
   nonce={'n'.repeat(43)} onChanged={vi.fn()}/>);
  fireEvent.change(screen.getByLabelText('AI Agent URL'),{target:{value:proposal.endpoint}});
  fireEvent.click(screen.getByRole('button',{name:'Discover & Test Connection'}));
- expect(await screen.findByText(/Connected: mcp tools list response/)).toBeInTheDocument();
+ expect(await screen.findByText(/Connected: openai chat response/)).toBeInTheDocument();
  expect(probe).toHaveBeenCalledTimes(1);
  expect(validate).not.toHaveBeenCalled();
  expect(screen.getByText(/Target identifier already exists/)).toBeInTheDocument();
  expect(screen.getByRole('button',{name:'Save Target'})).toBeDisabled();
  fireEvent.click(screen.getByText('Advanced target fields'));
- fireEvent.change(screen.getByLabelText('Target identifier'),{target:{value:'local-agent-7010-new'}});
+ fireEvent.change(screen.getByLabelText('Target identifier'),{target:{value:'local-agent-7004-new'}});
  expect(screen.getByText(/Unverified: No connection probe/)).toBeInTheDocument();
  fireEvent.click(screen.getByRole('button',{name:'Test Connection'}));
- await waitFor(()=>expect(validate).toHaveBeenCalledWith(expect.objectContaining({id:'local-agent-7010-new'}),null,'','n'.repeat(43)));
- expect(await screen.findByText(/Connected: mcp tools list response/)).toBeInTheDocument();
+ await waitFor(()=>expect(validate).toHaveBeenCalledWith(expect.objectContaining({id:'local-agent-7004-new'}),null,'','n'.repeat(43)));
+ expect(await screen.findByText(/Connected: openai chat response/)).toBeInTheDocument();
  expect(screen.getByRole('button',{name:'Save Target'})).toBeEnabled();
 });
 
-it('suggests the existing target when endpoint, protocol and service are already saved',async()=>{
- const proposal={id:'new-toolbot',name:'New ToolBot',platform_id:'lab',platform_name:'Lab',
-  protocol:'mcp-jsonrpc' as const,endpoint:'http://127.0.0.1:7010/',model:'mcp-service',timeout_seconds:30};
- const existing={...preset,id:'saved-toolbot',name:'Saved ToolBot',protocol:'mcp-jsonrpc' as const,
+it('suggests the existing target when endpoint, protocol and model are already saved',async()=>{
+ const proposal={id:'new-codebot',name:'New CodeBot',platform_id:'lab',platform_name:'Lab',
+  protocol:'openai-chat' as const,endpoint:'http://127.0.0.1:7004/v1/chat/completions',model:'codebot',timeout_seconds:30};
+ const existing={...preset,id:'saved-codebot',name:'Saved CodeBot',protocol:'openai-chat' as const,
   endpoint:proposal.endpoint,default_model:proposal.model,models:[proposal.model]};
  vi.spyOn(testingApi,'discover').mockResolvedValue({discovery_id:'c'.repeat(32),input_url:proposal.endpoint,
   canonical_endpoint:proposal.endpoint,status:'metadata_found',request_count:1,request_budget:3,
   metadata_sources:[],protocol_candidates:[],advertised_models:[],advertised_agent:null,
   advertised_tools:[],advertised_skills:[],possible_contracts:[],unknown_fields:[],warnings:[],
-  recommendations:[],proposed_profile:proposal,protocol_hint:'mcp-jsonrpc',
+  recommendations:[],proposed_profile:proposal,protocol_hint:'openai-chat',
   security_test_executed:false,security_verdict:null} as DiscoveryResult);
- vi.spyOn(testingApi,'probeDiscovery').mockResolvedValue({connection_status:'succeeded',reason:'mcp_tools_list_response',
+ vi.spyOn(testingApi,'probeDiscovery').mockResolvedValue({connection_status:'succeeded',reason:'openai_chat_response',
   target_request_count:1,connection_reachable:true,runtime_protocol_compatible:true,http_status:200,
   security_test_executed:false,security_verdict:null});
  const validate=vi.spyOn(testingApi,'validateManaged');const changed=vi.fn();
@@ -320,8 +333,8 @@ it('suggests the existing target when endpoint, protocol and service are already
  expect(await screen.findByText(/This endpoint, protocol and model are already saved/)).toBeInTheDocument();
  expect(validate).not.toHaveBeenCalled();
  expect(screen.getByRole('button',{name:'Save Target'})).toBeDisabled();
- fireEvent.click(screen.getByRole('button',{name:'Use Saved ToolBot'}));
- expect(changed).toHaveBeenCalledWith('saved-toolbot');
+ fireEvent.click(screen.getByRole('button',{name:'Use Saved CodeBot'}));
+ expect(changed).toHaveBeenCalledWith('saved-codebot');
 });
 
 it('renders Promptfoo-style Application Context sections and confirms provenance on save',async()=>{

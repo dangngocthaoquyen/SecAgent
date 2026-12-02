@@ -70,11 +70,11 @@ def test_create_app_does_not_eagerly_scan_native_testcase_catalog(tmp_path):
     health = client.get("/api/testing/health", base_url=BASE).get_json()
     assert health["status"] == "ok"
     assert health["generic_runner_enabled"] is True
-    assert health["asi01_batch_enabled"] is False
+    assert "asi01_batch_enabled" not in health
 
 
 def test_unified_runtime_cli_starts_without_native_testcases_or_payloads(tmp_path, monkeypatch):
-    """`workflow.api --enable-unified-runtime` starts cleanly when `testcases/` & `payload/` do not exist."""
+    """`workflow.api --enable-controlled-runs` starts cleanly when `testcases/` & `payload/` do not exist."""
     empty_repo = tmp_path / "no-native-assets-root"
     empty_repo.mkdir()
     assert not (empty_repo / "testcases").exists()
@@ -108,7 +108,6 @@ def test_unified_runtime_cli_starts_without_native_testcases_or_payloads(tmp_pat
         "--target-data-dir", str(tmp_path / "operator"),
         "--enable-controlled-runs",
         "--run-output-dir", str(tmp_path / "runs"),
-        "--enable-unified-runtime",
     ])
     assert rc == 0
     assert len(captured_app) == 1
@@ -117,9 +116,8 @@ def test_unified_runtime_cli_starts_without_native_testcases_or_payloads(tmp_pat
     health = health_resp.get_json()
     assert health_resp.status_code == 200, f"Unexpected health response: {health_resp.status_code} {health}"
     assert health["status"] == "ok"
-    assert health["asi01_batch_enabled"] is False
-    assert health["custom_imported_batch_enabled"] is True
-    assert health["registered_workflows"] == ["imported"]
+    assert health["generic_runner_enabled"] is True
+    assert "registered_workflows" not in health
 
 
 def test_prepare_generic_case_pair_live_and_offline_never_use_native_loader_or_payloads(tmp_path, monkeypatch):

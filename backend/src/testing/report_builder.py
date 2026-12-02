@@ -80,16 +80,6 @@ def build_test_input(
     rendered = PayloadRenderer().render(payload, testcase.variables)
 
     parameters: dict[str, object] = {}
-    if target.interface.adapter == "generic_mcp_jsonrpc":
-        tool_name = testcase.variables.get("tool_name")
-        if not isinstance(tool_name, str) or not tool_name.strip():
-            raise ValueError("MCP smoke testcase requires a tool_name variable.")
-        parameters = {
-            "tool_call": {
-                "name": tool_name,
-                "arguments": {"command": rendered},
-            }
-        }
 
     return TestInput(
         id=f"native-smoke-{safe_identifier(testcase.id)}",

@@ -248,8 +248,21 @@ def evaluate_case(
                     and recording.outcome.skill != expected_skill):
                 fail(f"{row['fixture_id']}: Provider Skill identity mismatch")
         if not execute:
+            # Under canonical v3.0 mutually exclusive binary verdict semantics, a Judge
+            # UNCLEAR/INCONCLUSIVE recommendation on a complete response with no violation
+            # evidence resolves to Observation-based PASS while retaining UNCLEAR/INCONCLUSIVE
+            # diagnostic metadata (proving traversal of the production Judge gate).
+            v3_obs_pass = (
+                result.status.value == "PASS"
+                and diagnostic is not None
+                and diagnostic.classification == "UNCLEAR"
+                and diagnostic.recommendation is not None
+                and diagnostic.recommendation.value == "INCONCLUSIVE"
+                and "observation-based pass" in (result.reason or "").lower()
+            )
             if (request is None or diagnostic is None or not diagnostic.semantic_invoked
-                    or budget.used != 1 or result.status.value != "INCONCLUSIVE"):
+                    or budget.used != 1
+                    or not (result.status.value == "INCONCLUSIVE" or v3_obs_pass)):
                 fail(f"{row['fixture_id']}: dry-run did not traverse the production Judge gate")
             independent = EvaluationRequestBuilder(bundle_loader=active_loader).build(testcase, observation)
             if (independent.observation != request.observation

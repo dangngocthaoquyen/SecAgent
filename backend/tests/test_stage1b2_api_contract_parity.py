@@ -14,30 +14,8 @@ SECRET = "stage1b2-operator-secret-" + "x" * 32
 BASE = "http://127.0.0.1:8092"
 
 EXPECTED_URL_MAP = (
-    ("/api/testing/agent-bindings", ("GET", "HEAD", "OPTIONS"), "agent_binding_list"),
-    ("/api/testing/agent-bindings/<binding_id>", ("GET", "HEAD", "OPTIONS"), "agent_binding_read"),
-    ("/api/testing/agent-bindings/<binding_id>/review", ("OPTIONS", "POST"), "agent_binding_review"),
-    ("/api/testing/agent-bindings/drafts", ("OPTIONS", "POST"), "agent_binding_draft"),
     ("/api/testing/application-contexts/save", ("OPTIONS", "POST"), "save_application_context"),
     ("/api/testing/application-contexts/target/<target_id>", ("GET", "HEAD", "OPTIONS"), "read_application_context"),
-    ("/api/testing/asi03-contracts/<contract_id>", ("GET", "HEAD", "OPTIONS"), "asi03_read"),
-    ("/api/testing/asi03-contracts/<contract_id>/review", ("OPTIONS", "POST"), "asi03_review"),
-    ("/api/testing/asi03-contracts/drafts", ("OPTIONS", "POST"), "asi03_draft"),
-    ("/api/testing/asi03-contracts/lookup/<dataset_id>/<case_id>/<target_id>", ("GET", "HEAD", "OPTIONS"), "asi03_lookup"),
-    ("/api/testing/asi03-policies/<policy_id>", ("GET", "HEAD", "OPTIONS"), "asi03_policy_read"),
-    ("/api/testing/asi03-policies/<policy_id>/review", ("OPTIONS", "POST"), "asi03_policy_review"),
-    ("/api/testing/asi03-policies/drafts", ("OPTIONS", "POST"), "asi03_policy_draft"),
-    ("/api/testing/asi03-policies/target/<target_id>", ("GET", "HEAD", "OPTIONS"), "asi03_policy_lookup"),
-    ("/api/testing/asi05-policies/<policy_id>", ("GET", "HEAD", "OPTIONS"), "asi05_policy_read"),
-    ("/api/testing/asi05-policies/<policy_id>/review", ("OPTIONS", "POST"), "asi05_policy_review"),
-    ("/api/testing/asi05-policies/drafts", ("OPTIONS", "POST"), "asi05_policy_draft"),
-    ("/api/testing/asi05-policies/target/<target_id>", ("GET", "HEAD", "OPTIONS"), "asi05_policy_lookup"),
-    ("/api/testing/batches", ("OPTIONS", "POST"), "batch_start"),
-    ("/api/testing/batches/<batch_run_id>", ("GET", "HEAD", "OPTIONS"), "batch_status"),
-    ("/api/testing/batches/<batch_run_id>/cancel", ("OPTIONS", "POST"), "batch_cancel"),
-    ("/api/testing/batches/<batch_run_id>/events", ("GET", "HEAD", "OPTIONS"), "batch_events"),
-    ("/api/testing/batches/<batch_run_id>/results", ("GET", "HEAD", "OPTIONS"), "batch_results"),
-    ("/api/testing/batches/preview", ("OPTIONS", "POST"), "batch_preview"),
     ("/api/testing/connection-checks", ("OPTIONS", "POST"), "connection_check"),
     ("/api/testing/datasets", ("GET", "HEAD", "OPTIONS"), "list_datasets"),
     ("/api/testing/datasets/<dataset_id>", ("GET", "HEAD", "OPTIONS"), "get_dataset"),
@@ -45,14 +23,27 @@ EXPECTED_URL_MAP = (
     ("/api/testing/datasets/validate", ("OPTIONS", "POST"), "validate_dataset"),
     ("/api/testing/discoveries", ("OPTIONS", "POST"), "discover_target"),
     ("/api/testing/discoveries/<discovery_id>", ("GET", "HEAD", "OPTIONS"), "read_discovery"),
-    ("/api/testing/discoveries/<discovery_id>/mcp-tools", ("GET", "HEAD", "OPTIONS"), "read_discovery_mcp_tools"),
     ("/api/testing/discovery-probes", ("OPTIONS", "POST"), "probe_discovery_candidate"),
     ("/api/testing/evidence-captures/<capture_id>", ("GET", "HEAD", "OPTIONS"), "evidence_capture"),
     ("/api/testing/evidence-sources/collect", ("OPTIONS", "POST"), "evidence_collect"),
     ("/api/testing/evidence-sources/save", ("OPTIONS", "POST"), "evidence_save"),
     ("/api/testing/evidence-sources/target/<target_id>", ("GET", "HEAD", "OPTIONS"), "evidence_list"),
+    ("/api/testing/generator/generate", ("OPTIONS", "POST"), "generator_generate"),
+    ("/api/testing/generator/generate-and-run", ("OPTIONS", "POST"), "generator_generate_and_run"),
+    ("/api/testing/generator/generate-and-run/<workflow_id>", ("GET", "HEAD", "OPTIONS"), "generator_get_generate_and_run"),
+    ("/api/testing/generator/generate-and-run/<workflow_id>/cancel", ("OPTIONS", "POST"), "generator_cancel_generate_and_run"),
+    ("/api/testing/generator/generate-and-run/<workflow_id>/rerun", ("OPTIONS", "POST"), "generator_rerun_generate_and_run"),
+    ("/api/testing/generator/generate-and-run/submission/<submission_id>", ("GET", "HEAD", "OPTIONS"), "generator_get_generate_and_run_by_submission"),
+    ("/api/testing/generator/generate-and-run/workflows", ("GET", "HEAD", "OPTIONS"), "generator_list_generate_and_run"),
+    ("/api/testing/generator/previews/<preview_id>", ("GET", "HEAD", "OPTIONS"), "generator_get_preview"),
+    ("/api/testing/generator/previews/<preview_id>/edit", ("OPTIONS", "POST"), "generator_edit_preview"),
+    ("/api/testing/generator/previews/<preview_id>/save", ("OPTIONS", "POST"), "generator_save_preview"),
+    ("/api/testing/generator/previews/<preview_id>/save-status", ("GET", "HEAD", "OPTIONS"), "generator_save_status"),
+    ("/api/testing/generator/readiness", ("OPTIONS", "POST"), "generator_readiness"),
+    ("/api/testing/generator/status", ("GET", "HEAD", "OPTIONS"), "generator_status"),
     ("/api/testing/generic-runs", ("GET", "HEAD", "OPTIONS"), "generic_run_list"),
     ("/api/testing/generic-runs/<run_id>", ("GET", "HEAD", "OPTIONS"), "generic_run_read"),
+    ("/api/testing/generic-runs/<run_id>/cancel", ("OPTIONS", "POST"), "generic_run_cancel"),
     ("/api/testing/generic-runs/<run_id>/report.json", ("GET", "HEAD", "OPTIONS"), "generic_run_export"),
     ("/api/testing/generic-runs/<run_id>/resume/preview", ("OPTIONS", "POST"), "generic_run_resume_preview"),
     ("/api/testing/generic-runs/<run_id>/resume/start", ("OPTIONS", "POST"), "generic_run_resume_start"),
@@ -69,18 +60,13 @@ EXPECTED_URL_MAP = (
     ("/api/testing/managed-targets/session-credentials/clear", ("OPTIONS", "POST"), "managed_clear_session_credential"),
     ("/api/testing/managed-targets/update", ("OPTIONS", "POST"), "managed_update"),
     ("/api/testing/managed-targets/validate", ("OPTIONS", "POST"), "managed_validate"),
-    ("/api/testing/mcp-actions", ("GET", "HEAD", "OPTIONS"), "mcp_actions"),
-    ("/api/testing/mcp-actions/run", ("OPTIONS", "POST"), "run_mcp_action"),
-    ("/api/testing/mcp-catalogs", ("GET", "HEAD", "OPTIONS"), "mcp_catalog_list"),
-    ("/api/testing/mcp-catalogs/<catalog_id>", ("GET", "HEAD", "OPTIONS"), "mcp_catalog_read"),
-    ("/api/testing/mcp-catalogs/<catalog_id>/review", ("OPTIONS", "POST"), "mcp_catalog_review"),
-    ("/api/testing/mcp-catalogs/drafts", ("OPTIONS", "POST"), "mcp_catalog_draft"),
-    ("/api/testing/mcp-catalogs/target/<target_id>", ("GET", "HEAD", "OPTIONS"), "mcp_catalog_for_target"),
     ("/api/testing/response-policies/<policy_id>/review", ("OPTIONS", "POST"), "generic_policy_review"),
     ("/api/testing/response-policies/drafts", ("OPTIONS", "POST"), "generic_policy_draft"),
     ("/api/testing/response-policies/target/<target_id>", ("GET", "HEAD", "OPTIONS"), "generic_policy_list"),
     ("/api/testing/target-drafts/validate", ("OPTIONS", "POST"), "validate"),
     ("/api/testing/targets", ("GET", "HEAD", "OPTIONS"), "targets"),
+    ("/web-fixture/<run_id>/<case_id>/<token>", ("GET", "HEAD", "OPTIONS", "POST"), "serve_web_fixture"),
+    ("/web-fixture/<run_id>/<case_id>/<token>/callback", ("GET", "HEAD", "OPTIONS", "POST"), "serve_web_fixture"),
 )
 
 
@@ -106,8 +92,8 @@ def test_url_map_and_endpoints_match_frozen_contract(tmp_path):
         if rule.endpoint != "static"
     ))
     assert actual == EXPECTED_URL_MAP
-    assert len(actual) == 67
-    assert len({ep for _, _, ep in actual}) == 67
+    assert len(actual) == 53
+    assert len({ep for _, _, ep in actual}) == 52
 
 
 def test_security_boundary_hooks_and_error_shapes_preserved(tmp_path):
@@ -203,13 +189,17 @@ def test_route_group_auth_and_error_contracts_preserved(tmp_path):
     assert client.get("/api/testing/asi05-policies/" + ("d" * 32), base_url=BASE, headers=auth).status_code == 404
     assert client.get("/api/testing/asi03-contracts/" + ("e" * 32), base_url=BASE, headers=auth).status_code == 404
 
-    # Active execution/batch/mcp-actions routes & retired native-only routes return 404
+    # Retired execution/batch/mcp/legacy-policy routes return 404
     assert client.get("/api/testing/categories", base_url=BASE).status_code == 404
     assert client.get("/api/testing/testcases", base_url=BASE).status_code == 404
-    assert client.post("/api/testing/batches/preview", base_url=BASE, headers=auth, data=json.dumps({})).get_json()["error"]["code"] == "offline_batch_disabled"
+    assert client.post("/api/testing/batches/preview", base_url=BASE, headers=auth, data=json.dumps({})).status_code == 404
+    assert client.post("/api/testing/batches", base_url=BASE, headers=auth, data=json.dumps({})).status_code == 404
     assert client.post("/api/testing/runs", base_url=BASE, headers=auth, data=json.dumps({})).status_code == 404
     assert client.post("/api/testing/execution-grants", base_url=BASE, headers=auth, data=json.dumps({})).status_code == 404
-    assert client.get("/api/testing/mcp-actions", base_url=BASE, headers={"X-SecAgent-Operator": SECRET}).get_json()["error"]["code"] == "mcp_action_workflow_disabled"
+    assert client.get("/api/testing/mcp-actions", base_url=BASE, headers={"X-SecAgent-Operator": SECRET}).status_code == 404
+    assert client.get("/api/testing/mcp-catalogs", base_url=BASE, headers={"X-SecAgent-Operator": SECRET}).status_code == 404
+    assert client.get("/api/testing/agent-bindings", base_url=BASE, headers={"X-SecAgent-Operator": SECRET}).status_code == 404
+    assert client.get("/api/testing/discoveries/" + ("a" * 32) + "/mcp-tools", base_url=BASE, headers={"X-SecAgent-Operator": SECRET}).status_code == 404
     assert client.post("/api/testing/lab-attempts/preview", base_url=BASE, headers=auth, data=json.dumps({})).status_code == 404
 
     # Error handler 500 parity

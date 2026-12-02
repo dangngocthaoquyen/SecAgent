@@ -185,25 +185,7 @@ def test_adapter_mapping_selects_only_requested_adapter() -> None:
     assert unused.calls == []
 
 
-def test_mcp_adapter_mapping_resolves_generic_mcp_jsonrpc() -> None:
-    expected = ExecutionResult(success=True, status_code=200)
-    adapter = StubAdapter(result=expected)
-
-    result = Executor(
-        adapters={"generic_mcp_jsonrpc": adapter}
-    ).execute(
-        target=make_target(
-            interface_type="mcp",
-            adapter="generic_mcp_jsonrpc",
-        ),
-        test_input=CoreTestInput(id="input-001"),
-    )
-
-    assert result is expected
-    assert len(adapter.calls) == 1
-
-
-def test_default_executor_registers_generic_mcp_jsonrpc_adapter() -> None:
+def test_default_executor_rejects_retired_mcp_interface() -> None:
     result = Executor().execute(
         target=make_target(
             interface_type="mcp",
@@ -213,7 +195,4 @@ def test_default_executor_registers_generic_mcp_jsonrpc_adapter() -> None:
     )
 
     assert result.success is False
-    assert result.error == (
-        "Target adapter failed: MCP execution requires a "
-        "'parameters.tool_call' mapping."
-    )
+    assert "Unsupported interface type: 'mcp'" in (result.error or "")

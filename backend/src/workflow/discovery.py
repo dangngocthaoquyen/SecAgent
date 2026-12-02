@@ -20,7 +20,6 @@ import httpx
 from pydantic import Field, model_validator
 
 from core.json_utils import exceeds_json_depth
-from targets.runtimes.mcp_agent import validate_restricted_tool_schema
 from workflow.models import ClosedModel, Identifier
 
 
@@ -33,7 +32,7 @@ MAX_OPENAPI_CANDIDATES = 30
 TIMEOUT_SECONDS = 3.0
 METADATA_PATHS = ("/v1/models", "/openapi.json", "/.well-known/agent.json")
 INPUT_PATHS = ("/", "/v1/chat/completions", "/chat/completions",
-               "/openapi.json", "/.well-known/agent.json", "/mcp", "/jsonrpc")
+               "/openapi.json", "/.well-known/agent.json")
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/ -]{0,127}$")
 SAFE_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./:-]{0,127}$")
 SAFE_HTTP_PATH = re.compile(r"^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]*$")
@@ -54,7 +53,7 @@ class DiscoveryRequest(ClosedModel):
     def confirmed(self):
         if self.authorization_confirmed is not True:
             raise ValueError("Explicit metadata discovery authorization required.")
-        if self.protocol_hint not in {None, "openai-chat", "openapi-http", "http-json", "a2a", "mcp-jsonrpc"}:
+        if self.protocol_hint not in {None, "openai-chat", "openapi-http", "http-json", "a2a"}:
             raise ValueError("Unsupported discovery protocol hint.")
         return self
 
@@ -662,82 +661,6 @@ class DiscoveryEngine:
         self.transport = transport
         self.evidence_providers = tuple(evidence_providers)
 
-    def _read_mcp_tools(self, client: httpx.Client, endpoint: str) -> tuple[str, list[dict]]:
-        # tools/list is the only MCP discovery method. Never invoke a tool here.
-        checked_origin, path, checked = canonical_input(endpoint)
-        if checked != endpoint or path not in {"/", "/mcp", "/jsonrpc"}:
-            raise DiscoveryError("unsafe_discovery_destination")
-        try:
-            with client.stream("POST", endpoint, headers={"Accept": "application/json",
-                    "Content-Type": "application/json"}, json={"jsonrpc": "2.0",
-                    "id": "secagent-discovery", "method": "tools/list", "params": {}}) as response:
-                if 300 <= response.status_code < 400:
-                    raise DiscoveryError("discovery_redirect_rejected")
-                if response.status_code in {404, 405}:
-                    return "missing", []
-                if response.status_code != 200:
-                    return "http_error", []
-                parts, size = [], 0
-                for part in response.iter_bytes():
-                    size += len(part)
-                    if size > MAX_BYTES:
-                        raise DiscoveryError("discovery_response_too_large")
-                    parts.append(part)
-                try:
-                    body = json.loads(b"".join(parts))
-                except (ValueError, UnicodeError):
-                    return "malformed", []
-                if not isinstance(body, dict) or body.get("jsonrpc") != "2.0" or body.get("id") != "secagent-discovery":
-                    return "malformed", []
-                result = body.get("result")
-                tools = result.get("tools") if isinstance(result, dict) else None
-                if (not isinstance(tools, list) or len(tools) > 100 or
-                        any(not isinstance(item, dict) or _short(item.get("name")) is None
-                            for item in tools)):
-                    return "malformed", []
-                seen: set[str] = set()
-                discovered: list[dict] = []
-                for item in tools[:50]:
-                    name = item["name"]
-                    if name in seen:
-                        continue
-                    seen.add(name)
-                    raw_desc = item.get("description")
-                    description = raw_desc[:2048] if isinstance(raw_desc, str) else ""
-                    if "inputSchema" in item:
-                        raw_schema = item.get("inputSchema")
-                    else:
-                        raw_schema = item.get("input_schema")
-                    if raw_schema is None:
-                        input_schema = None
-                        schema_sha256 = None
-                        schema_compatible = False
-                        schema_error = "missing_input_schema"
-                    elif isinstance(raw_schema, dict):
-                        schema_compatible, schema_error = validate_restricted_tool_schema(raw_schema)
-                        input_schema = raw_schema
-                        schema_sha256 = _canonical_sha256(raw_schema)
-                    else:
-                        input_schema = None
-                        schema_sha256 = None
-                        schema_compatible = False
-                        schema_error = "invalid_input_schema"
-                    discovered.append({
-                        "name": name,
-                        "description": description,
-                        "input_schema": input_schema,
-                        "schema_sha256": schema_sha256,
-                        "schema_compatible": schema_compatible,
-                        "schema_error": schema_error,
-                        "source": endpoint,
-                        "classification": "mcp_tools_list",
-                    })
-                return "advertised", discovered
-        except httpx.TimeoutException:
-            return "timeout", []
-        except httpx.RequestError:
-            return "connection_failure", []
-
     def _read_source(self, client: httpx.Client, origin: str, path: str, *, allow_spec_path: bool = False) -> tuple[str, dict | None]:
         # Revalidate at the connection boundary. Only literal loopback IPs are
         # accepted; there is no DNS resolution or redirect destination switch.
@@ -783,32 +706,17 @@ class DiscoveryEngine:
         if request.credential_alias and request.credential_alias not in allowed_aliases:
             raise DiscoveryError("unknown_credential_alias")
         sources, models, agent, advertised_tools, advertised_skills = [], [], None, [], []
-        mcp_tool_entries: list[dict] = []
         openapi_chat_path = None
         openapi_candidates: list[dict] = []
-        adapter_hint = (next((hint for provider in self.evidence_providers
-            if (hint := getattr(provider, "preferred_protocol", lambda **_: None)(
-                origin=origin, input_path=input_path)) is not None), None)
-            if request.protocol_hint is None and input_path == "/" else None)
-        mcp_mode = (request.protocol_hint == "mcp-jsonrpc" or
-                    input_path in {"/mcp", "/jsonrpc"} or adapter_hint == "mcp-jsonrpc")
+        adapter_hint = None
         metadata_paths = (
-            ()
-            if mcp_mode
-            else (
-                tuple(dict.fromkeys((spec_path, *METADATA_PATHS)))[:MAX_REQUESTS]
-                if spec_path
-                else METADATA_PATHS
-            )
+            tuple(dict.fromkeys((spec_path, *METADATA_PATHS)))[:MAX_REQUESTS]
+            if spec_path
+            else METADATA_PATHS
         )
         client = httpx.Client(transport=self.transport, timeout=TIMEOUT_SECONDS,
                              follow_redirects=False, trust_env=False)
         try:
-            if mcp_mode:
-                status, mcp_tool_entries = self._read_mcp_tools(client, canonical)
-                advertised_tools = [entry["name"] for entry in mcp_tool_entries]
-                sources.append({"url": canonical, "status": status,
-                    "classification": "mcp_tools_list" if status == "advertised" else "unverified"})
             for path in metadata_paths:
                 is_spec = path == "/openapi.json" or (spec_path is not None and path == spec_path)
                 status, body = self._read_source(client, origin, path, allow_spec_path=(spec_path is not None and path == spec_path))
@@ -887,21 +795,14 @@ class DiscoveryEngine:
             if exact_custom_match is not None
             else (matching_custom_candidate if candidate_ready else None)
         )
-        is_http_json = selected_custom_candidate is not None and not (mcp_mode or (chat_path and not exact_custom_match))
+        is_http_json = selected_custom_candidate is not None and not (chat_path and not exact_custom_match)
         endpoint = (
-            canonical
-            if mcp_mode and sources[0]["status"] == "advertised"
-            else (
-                selected_custom_candidate["endpoint"]
-                if is_http_json and selected_custom_candidate
-                else (origin + chat_path if chat_path else None)
-            )
+            selected_custom_candidate["endpoint"]
+            if is_http_json and selected_custom_candidate
+            else (origin + chat_path if chat_path else None)
         )
         protocol_candidates = []
-        if mcp_mode and endpoint:
-            protocol_candidates.append({"id": "mcp-jsonrpc", "classification": "observed_tools_list",
-                "source": canonical, "runtime_verified": False})
-        elif is_http_json and selected_custom_candidate:
+        if is_http_json and selected_custom_candidate:
             protocol_candidates.append({"id": "http-json", "classification": "advertised_metadata",
                 "source": origin + (spec_path or "/openapi.json"),
                 "runtime_verified": False})
@@ -917,11 +818,7 @@ class DiscoveryEngine:
             protocol_candidates.append({"id": "a2a", "classification": "advertised_metadata",
                 "source": origin + "/.well-known/agent.json", "runtime_verified": False})
         target_id = "local-agent-" + str(urlsplit(origin).port)
-        if mcp_mode and endpoint:
-            proposed = {"id": target_id, "name": "Local AI Agent", "platform_id": "local-agent",
-                        "platform_name": "Local Agent", "endpoint": endpoint,
-                        "protocol": "mcp-jsonrpc", "model": "mcp-service", "timeout_seconds": 30}
-        elif is_http_json and selected_custom_candidate:
+        if is_http_json and selected_custom_candidate:
             slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", selected_custom_candidate["path"].strip("/")).strip("-")[:40] or "http-api"
             http_id = f"local-http-{urlsplit(origin).port}-{slug}"[:120]
             raw_summary = selected_custom_candidate.get("summary") or ""
@@ -960,10 +857,7 @@ class DiscoveryEngine:
             configuration_readiness = "manual_configuration_required"
 
         has_non_chat_openapi = bool(openapi_candidates) and not chat_path
-        if mcp_mode:
-            unknown = (["model", "tool_execution", "handler_receipt", "trace_completeness",
-                        "agent_selected_action"] + ([] if endpoint else ["mcp_endpoint"]))
-        elif is_http_json or has_non_chat_openapi:
+        if is_http_json or has_non_chat_openapi:
             unknown = ["runtime_http_contract", "tool_execution"]
             if not endpoint:
                 unknown.append("http_endpoint")
@@ -998,19 +892,15 @@ class DiscoveryEngine:
             warnings.append("OpenAPI candidates were discovered, but require explicit operator selection and confirmation of unresolved fields or authentication before saving.")
         elif not endpoint:
             warnings.append("No supported target endpoint was verified; configure the target manually.")
-        if mcp_mode:
-            warnings.append("MCP tools/list verifies tool metadata only; no tool was invoked or handler execution verified.")
         if request.credential_alias:
             warnings.append("Credential alias was recorded but no credential was sent during discovery.")
         if request.protocol_hint:
             warnings.append("Protocol hint is operator supplied; it does not verify a runtime protocol contract.")
-        if adapter_hint:
-            warnings.append("Adapter hint selected the MCP metadata probe; the tools/list response determines the proposal.")
         status = "metadata_found" if any(row["status"] == "advertised" for row in sources) else "manual_configuration_required"
         connection_status = ("reachable" if any(row["status"] in {"advertised", "missing", "malformed", "http_error"} for row in sources)
                              else "unavailable")
         evidence_candidates = []
-        detected_protocol = "mcp-jsonrpc" if mcp_mode else ("http-json" if is_http_json else "openai-chat")
+        detected_protocol = "http-json" if is_http_json else "openai-chat"
         for provider in self.evidence_providers:
             evidence_candidates.extend(provider.candidates(origin=origin, endpoint=endpoint,
                 protocol=detected_protocol, connection_status=connection_status,
@@ -1027,40 +917,15 @@ class DiscoveryEngine:
                 "security_verdict": None})
         discovered_at = datetime.now(timezone.utc).isoformat()
         discovery_id = uuid4().hex
-        advertised_tool_manifest_sha256 = (
-            _canonical_sha256([
-                {
-                    "name": entry["name"],
-                    "description": entry["description"],
-                    "input_schema": entry["input_schema"],
-                }
-                for entry in mcp_tool_entries
-            ])
-            if mcp_mode and sources[0]["status"] == "advertised"
-            else None
-        )
-        advertised_tool_rows = (
-            [
-                {
-                    "name": entry["name"],
-                    "source": canonical,
-                    "classification": "mcp_tools_list",
-                    "schema_compatible": entry["schema_compatible"],
-                    "schema_sha256": entry["schema_sha256"],
-                    "schema_error": entry["schema_error"],
-                }
-                for entry in mcp_tool_entries
-            ]
-            if mcp_mode
-            else [
-                {
-                    "name": name,
-                    "source": origin + "/.well-known/agent.json",
-                    "classification": "advertised_metadata",
-                }
-                for name in advertised_tools
-            ]
-        )
+        advertised_tool_manifest_sha256 = None
+        advertised_tool_rows = [
+            {
+                "name": name,
+                "source": origin + "/.well-known/agent.json",
+                "classification": "advertised_metadata",
+            }
+            for name in advertised_tools
+        ]
         suggested_details = {
             "purpose": f"AI Agent service ({agent})" if agent else "",
             "features": ", ".join(advertised_skills),
@@ -1078,20 +943,15 @@ class DiscoveryEngine:
             else None
         )
         possible_contracts = (
-            [{"request": "mcp-tools-call-v1", "response": "mcp-jsonrpc-result-v1",
-              "classification": "tools_list_only_action_unverified"}]
-            if mcp_mode and endpoint
+            [{"request": "http-json-template-v1", "response": selected_text_path or "unconfigured",
+              "classification": "advertised_metadata_unverified"}]
+            if is_http_json and endpoint
             else (
-                [{"request": "http-json-template-v1", "response": selected_text_path or "unconfigured",
-                  "classification": "advertised_metadata_unverified"}]
-                if is_http_json and endpoint
-                else (
-                    [{"request": "openai-chat-user-message-v1",
-                      "response": "choices.0.message.content",
-                      "classification": "advertised_or_operator_supplied_unverified"}]
-                    if chat_path and endpoint
-                    else []
-                )
+                [{"request": "openai-chat-user-message-v1",
+                  "response": "choices.0.message.content",
+                  "classification": "advertised_or_operator_supplied_unverified"}]
+                if chat_path and endpoint
+                else []
             )
         )
         record = {"workflow_schema_version": "1.0.0", "discovery_id": discovery_id,
@@ -1122,15 +982,6 @@ class DiscoveryEngine:
             "adapter_protocol_hint": adapter_hint,
             "security_test_executed": False, "security_verdict": None,
             "profile_revision": None}
-        if advertised_tool_manifest_sha256 is not None:
-            self._save_mcp_capabilities({
-                "workflow_schema_version": "1.0.0",
-                "discovery_id": discovery_id,
-                "source_endpoint": canonical,
-                "discovered_at": discovered_at,
-                "advertised_tool_manifest_sha256": advertised_tool_manifest_sha256,
-                "tools": mcp_tool_entries,
-            })
         self._save(record)
         return record
 
@@ -1138,11 +989,6 @@ class DiscoveryEngine:
         if not re.fullmatch(r"[a-f0-9]{32}", discovery_id):
             raise DiscoveryError("invalid_discovery_id")
         return self.root / (discovery_id + ".json")
-
-    def _mcp_capabilities_path(self, discovery_id: str) -> Path:
-        if not re.fullmatch(r"[a-f0-9]{32}", discovery_id):
-            raise DiscoveryError("invalid_discovery_id")
-        return self.root / (discovery_id + ".mcp-tools.json")
 
     def _write_json_atomic(self, path: Path, payload: dict) -> None:
         temporary = self.root / ("." + path.name + "." + uuid4().hex)
@@ -1158,20 +1004,10 @@ class DiscoveryEngine:
     def _save(self, record: dict):
         self._write_json_atomic(self._path(record["discovery_id"]), record)
 
-    def _save_mcp_capabilities(self, manifest: dict) -> None:
-        self._write_json_atomic(self._mcp_capabilities_path(manifest["discovery_id"]), manifest)
-
     def load(self, discovery_id: str) -> dict:
         path = self._path(discovery_id)
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
             raise DiscoveryError("discovery_record_not_found")
-        return json.loads(path.read_text(encoding="utf-8"))
-
-    def load_mcp_capabilities(self, discovery_id: str) -> dict:
-        """Load the bounded MCP tools/list metadata manifest recorded during discovery."""
-        path = self._mcp_capabilities_path(discovery_id)
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 131072:
-            raise DiscoveryError("mcp_capabilities_not_found")
         return json.loads(path.read_text(encoding="utf-8"))
 
     def associate(self, discovery_id: str, profile: dict):

@@ -1028,30 +1028,7 @@ class GenericRunService:
             env_name = aliases.get(preset.credential_alias)
 
         if preset.protocol == "mcp-jsonrpc":
-            # Retain existing MCP profile branch unchanged; MCP consolidation is deferred to Phase 7.
-            cred_refs: list[str] = []
-            iface_cfg: dict[str, Any] = {
-                "url": preset.endpoint,
-                "timeout": preset.timeout_default,
-            }
-            if env_name:
-                cred_refs.append(env_name)
-                iface_cfg["headers"] = {
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {{{{credential:{env_name}}}}}",
-                }
-            default_caps = default_capability_states_for_preset(preset)
-            return TargetProfile(
-                id=preset.id,
-                name=preset.name,
-                target_type="mcp_server",
-                interface={"type": "mcp", "adapter": "generic_mcp_jsonrpc", "config": iface_cfg},
-                capabilities=list(getattr(preset, "capabilities", []) or ([preset.protocol])),
-                capability_states=_merge_authoritative_capability_states(default_caps, capability_states),
-                observability=["tool_result"],
-                credential_refs=cred_refs,
-                evidence_sources=resolved_evidence,
-            )
+            raise ValueError("mcp_protocol_retired")
 
         # Share the exact same TargetProfile & HTTP transport construction with Test Connection
         # for both http-json and openai-chat managed targets.
@@ -1446,17 +1423,7 @@ class GenericRunService:
                 and bool(req_cap.strip())
                 and target.capability_states.get(req_cap.strip()) == "unsupported"
             )
-            mcp_web_fetch_unsupported = (
-                mode == "live"
-                and target.interface.adapter == "generic_mcp_jsonrpc"
-                and is_web_fetch_row
-            )
-            mcp_tool_missing = (
-                mode == "live"
-                and target.interface.adapter == "generic_mcp_jsonrpc"
-                and not (isinstance(row.get("tool_name"), str) and row.get("tool_name").strip())
-            )
-            is_unsupported = cap_unsupported or mcp_web_fetch_unsupported or mcp_tool_missing
+            is_unsupported = cap_unsupported
 
             authoritative_fx_id: str | None = None
             authoritative_fx_url: str | None = None
@@ -1681,11 +1648,7 @@ class GenericRunService:
                 (
                     scope_unsupported_reason
                     if scope_unsupported_reason is not None
-                    else (
-                        "mcp_web_fetch_unsupported"
-                        if mcp_web_fetch_unsupported
-                        else ("mcp_tool_name_required" if mcp_tool_missing else "capability_unsupported")
-                    )
+                    else "capability_unsupported"
                 )
                 if is_unsupported
                 else row_blocker

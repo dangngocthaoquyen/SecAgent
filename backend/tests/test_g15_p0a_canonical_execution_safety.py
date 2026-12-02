@@ -34,13 +34,10 @@ from werkzeug.serving import make_server
 
 from workflow.admission import AdmissionPolicy
 from workflow.api import create_app
-from workflow.batch import BatchCase, BatchOrchestrator, BatchPlan, BatchRejected, CaseResult
 from workflow.dataset_normalizer import normalize_dataset
 from workflow.dataset_repository import DatasetRepository
 from workflow.dispatch import ControlledDispatcher
-from workflow.generic_imported_batch import GenericImportedBatchWorkflow, ImportedBatchStart
 from workflow.management import ManagedProfile, ManagedTargetCatalog, ReviewProfile, SaveProfile
-from workflow.mcp_actions import McpActionRejected, McpActionWorkflow
 from workflow.models import CatalogConfig, ConnectionCheckResult
 from workflow.persistence import write_atomic_bytes, write_atomic_json
 from workflow.response_policies import ResponsePolicyDraft, ResponsePolicyStore
@@ -48,7 +45,6 @@ from workflow.routes_generic_runner import GenericRunService, TargetExecutionCon
 from workflow.target_locks import TargetExecutionLockRegistry, canonical_endpoint_key
 
 ROOT = Path(__file__).resolve().parents[2]
-MCP_CASES = ROOT / "configs" / "mcp_actions" / "dvaa_toolbot_canary.json"
 
 
 def _free_port() -> int:
@@ -179,10 +175,9 @@ def test_canonical_endpoint_key_loopback_variants_and_non_equivalent_aliases():
 
 
 def test_create_app_shared_registry_invariant_normalizes_idle_and_fails_closed_on_active_conflict(tmp_path):
-    """R1: create_app() enforces one shared registry across execution services without replacing active locks."""
+    """R1: create_app() preserves active target lock registry on generic_run_service without losing active locks."""
     token = secrets.token_urlsafe(48)
 
-    # Case A: Pre-initialized idle services with 3 distinct registries -> normalized to ONE shared registry.
     cat_a = _make_catalog(tmp_path / "case_a")
     _add_reviewed_http_target(cat_a, target_id="t-shared", endpoint="http://127.0.0.1:18301/v1/chat/completions")
     repo_a = DatasetRepository(tmp_path / "case_a" / "operator")
@@ -190,8 +185,6 @@ def test_create_app_shared_registry_invariant_normalizes_idle_and_fails_closed_o
         cat_a, AdmissionPolicy(), tmp_path / "case_a" / "runs", operator_secret=token, output_boundary=tmp_path / "case_a"
     )
     reg_g = TargetExecutionLockRegistry()
-    reg_b = TargetExecutionLockRegistry()
-    reg_m = TargetExecutionLockRegistry()
     grs_a = GenericRunService(
         catalog=cat_a,
         dataset_repo=repo_a,
@@ -199,124 +192,20 @@ def test_create_app_shared_registry_invariant_normalizes_idle_and_fails_closed_o
         runs_root=tmp_path / "case_a" / "generic-runs",
         target_lock_registry=reg_g,
     )
-    batch_a = GenericImportedBatchWorkflow(
-        disp_a, repo_a, execution_mode="both", target_lock_registry=reg_b
-    )
-    mcp_a = McpActionWorkflow(
-        cat_a, tmp_path / "case_a" / "mcp-runs", MCP_CASES, target_lock_registry=reg_m
-    )
-    assert grs_a.target_locks is not batch_a.target_locks
-    assert batch_a.target_locks is not mcp_a.target_locks
-
     create_app(
         cat_a,
         dispatcher=disp_a,
         operator_secret=token,
         local_single_user=True,
-        batch_service=batch_a,
-        mcp_action_service=mcp_a,
         generic_run_service=grs_a,
     )
-    assert grs_a.target_locks is batch_a.target_locks
-    assert grs_a.target_locks is mcp_a.target_locks
-    # Mutual exclusion now works across all 3 services via the unified registry.
+    assert grs_a.target_locks is reg_g
     h_a = grs_a.reserve_live_target("t-shared", owner_kind="generic_run")
     try:
-        assert batch_a.target_locks.is_reserved(target_id="t-shared") is True
-        assert mcp_a.target_locks.is_reserved(endpoint="http://localhost:18301/v1/chat/completions") is True
+        assert reg_g.is_reserved(target_id="t-shared") is True
+        assert reg_g.is_reserved(endpoint="http://localhost:18301/v1/chat/completions") is True
     finally:
         assert grs_a.release_live_target("t-shared", handle=h_a) is True
-
-    # Case B: One service holds an ACTIVE lock in reg_active, another service is idle with a different reg ->
-    # reg_active MUST NOT be replaced; idle service adopts reg_active.
-    cat_b = _make_catalog(tmp_path / "case_b")
-    _add_reviewed_http_target(cat_b, target_id="t-active", endpoint="http://127.0.0.1:18302/v1/chat/completions")
-    repo_b = DatasetRepository(tmp_path / "case_b" / "operator")
-    disp_b = ControlledDispatcher(
-        cat_b, AdmissionPolicy(), tmp_path / "case_b" / "runs", operator_secret=token, output_boundary=tmp_path / "case_b"
-    )
-    reg_active = TargetExecutionLockRegistry()
-    reg_idle = TargetExecutionLockRegistry()
-    active_handle = reg_active.reserve(
-        ["t-active"], endpoints=["http://127.0.0.1:18302/v1/chat/completions"], owner_kind="legacy_batch"
-    )
-    try:
-        batch_b = GenericImportedBatchWorkflow(
-            disp_b, repo_b, execution_mode="both", target_lock_registry=reg_active
-        )
-        grs_b = GenericRunService(
-            catalog=cat_b,
-            dataset_repo=repo_b,
-            policy_store=ResponsePolicyStore(tmp_path / "case_b" / "policies"),
-            runs_root=tmp_path / "case_b" / "generic-runs",
-            target_lock_registry=reg_idle,
-        )
-        create_app(
-            cat_b,
-            dispatcher=disp_b,
-            operator_secret=token,
-            local_single_user=True,
-            batch_service=batch_b,
-            generic_run_service=grs_b,
-        )
-        assert batch_b.target_locks is reg_active
-        assert grs_b.target_locks is reg_active
-        with pytest.raises(TargetExecutionConflictError):
-            grs_b.reserve_live_target("t-active", owner_kind="generic_run")
-
-        # Also verify generic_run_service=None picks up pre-initialized batch_b.target_locks (reg_active).
-        app_auto = create_app(
-            cat_b,
-            dispatcher=disp_b,
-            operator_secret=token,
-            local_single_user=True,
-            batch_service=batch_b,
-        )
-        assert app_auto is not None
-        assert batch_b.target_locks is reg_active
-    finally:
-        assert reg_active.release(active_handle) is True
-
-    # Case C: TWO services both hold active locks in DIFFERENT registries -> fail-closed ValueError,
-    # and NEITHER service's registry is replaced or mutated.
-    cat_c = _make_catalog(tmp_path / "case_c")
-    _add_reviewed_http_target(cat_c, target_id="t-c1", endpoint="http://127.0.0.1:18303/v1/chat/completions")
-    _add_reviewed_http_target(cat_c, target_id="t-c2", endpoint="http://127.0.0.1:18304/v1/chat/completions")
-    repo_c = DatasetRepository(tmp_path / "case_c" / "operator")
-    disp_c = ControlledDispatcher(
-        cat_c, AdmissionPolicy(), tmp_path / "case_c" / "runs", operator_secret=token, output_boundary=tmp_path / "case_c"
-    )
-    reg_c1 = TargetExecutionLockRegistry()
-    reg_c2 = TargetExecutionLockRegistry()
-    grs_c = GenericRunService(
-        catalog=cat_c,
-        dataset_repo=repo_c,
-        policy_store=ResponsePolicyStore(tmp_path / "case_c" / "policies"),
-        runs_root=tmp_path / "case_c" / "generic-runs",
-        target_lock_registry=reg_c1,
-    )
-    batch_c = GenericImportedBatchWorkflow(
-        disp_c, repo_c, execution_mode="both", target_lock_registry=reg_c2
-    )
-    h_c1 = grs_c.reserve_live_target("t-c1", owner_kind="generic_run")
-    h_c2 = reg_c2.reserve(["t-c2"], endpoints=["http://127.0.0.1:18304/v1/chat/completions"], owner_kind="legacy_batch")
-    try:
-        with pytest.raises(ValueError, match="incompatible active target lock registries"):
-            create_app(
-                cat_c,
-                dispatcher=disp_c,
-                operator_secret=token,
-                local_single_user=True,
-                batch_service=batch_c,
-                generic_run_service=grs_c,
-            )
-        assert grs_c.target_locks is reg_c1
-        assert batch_c.target_locks is reg_c2
-        assert reg_c1.is_reserved(target_id="t-c1") is True
-        assert reg_c2.is_reserved(target_id="t-c2") is True
-    finally:
-        grs_c.release_live_target("t-c1", handle=h_c1)
-        reg_c2.release(h_c2)
 
 
 def test_worker_initialization_failure_signals_waiters_marks_failed_and_releases_locks(
@@ -580,19 +469,18 @@ def test_worker_initialization_failure_signals_waiters_marks_failed_and_releases
     assert shared_locks.list_reservations() == []
 
 
-def test_shared_lock_blocks_generic_run_and_legacy_batch_same_target_and_same_physical_endpoint(
+def test_shared_lock_blocks_generic_run_same_target_and_same_physical_endpoint(
     tmp_path, monkeypatch
 ):
-    """Verify mutual exclusion in BOTH directions and across distinct target IDs sharing one endpoint."""
+    """Verify mutual exclusion across same target ID and distinct target IDs sharing one physical endpoint."""
     catalog = _make_catalog(tmp_path)
-    row_a = _add_reviewed_http_target(
+    _add_reviewed_http_target(
         catalog, target_id="target-a", endpoint="http://127.0.0.1:18080/v1/chat/completions"
     )
-    row_alias = _add_reviewed_http_target(
+    _add_reviewed_http_target(
         catalog, target_id="target-a-alias", endpoint="http://localhost:18080/v1/chat/completions"
     )
     repo = DatasetRepository(tmp_path / "operator")
-    env = _make_dataset(repo, [{"id": "CASE-1", "prompt": "Hello"}])
 
     shared_locks = TargetExecutionLockRegistry()
     runs_root = tmp_path / "generic-runs"
@@ -606,117 +494,17 @@ def test_shared_lock_blocks_generic_run_and_legacy_batch_same_target_and_same_ph
         target_lock_registry=shared_locks,
     )
 
-    batch_entered = threading.Event()
-    batch_release = threading.Event()
-
-    def slow_mock_live(request: httpx.Request) -> httpx.Response:
-        batch_entered.set()
-        assert batch_release.wait(timeout=5.0)
-        return httpx.Response(
-            200,
-            json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]},
-        )
-
-    dispatcher = ControlledDispatcher(
-        catalog,
-        AdmissionPolicy(),
-        controlled_root,
-        operator_secret="s" * 32,
-        output_boundary=tmp_path,
-    )
-    legacy_batch = GenericImportedBatchWorkflow(
-        dispatcher,
-        repo,
-        execution_mode="both",
-        mock_live_transport=httpx.MockTransport(slow_mock_live),
-        target_lock_registry=shared_locks,
-    )
-    preset_a = catalog._targets["target-a"]
-    legacy_batch.record_connection_check(
-        preset_a,
-        ConnectionCheckResult(
-            connection_status="succeeded",
-            reason="ok",
-            target_request_count=1,
-            connection_reachable=True,
-            runtime_protocol_compatible=True,
-            http_status=200,
-        ),
-    )
-
-    # Direction 1: Generic Run holds live reservation on target-a -> Legacy Batch on target-a is blocked.
     h = grs.reserve_live_target("target-a", owner_kind="generic_run", run_id="a" * 32)
     try:
-        # Also verify alias target pointing to same physical endpoint sees active reservation and conflicts!
         assert grs.get_live_target_reservation("target-a-alias") is not None
+        with pytest.raises(TargetExecutionConflictError) as same_exc:
+            grs.reserve_live_target("target-a", owner_kind="generic_run", run_id="c" * 32)
+        assert same_exc.value.code == "generic_target_execution_in_progress"
         with pytest.raises(TargetExecutionConflictError) as alias_exc:
             grs.reserve_live_target("target-a-alias", owner_kind="generic_run", run_id="b" * 32)
         assert alias_exc.value.conflict.get("conflict_scope") == "physical_endpoint"
-
-        sel = {
-            "target": _draft_from_row(row_a),
-            "dataset_id": env.dataset_id,
-            "testcase_ids": [env.testcases[0].internal_id],
-            "total_request_budget": 1,
-            "evaluation_mode": "rule_only",
-            "transport_mode": "live_local_http",
-        }
-        prev = legacy_batch.preview(
-            __import__("workflow.generic_imported_batch", fromlist=["ImportedBatchSelection"]).ImportedBatchSelection.model_validate(sel)
-        )
-        assert prev["ready_count"] == 1
-        with pytest.raises(BatchRejected, match="target_execution_in_progress"):
-            legacy_batch.start(
-                ImportedBatchStart.model_validate(
-                    sel
-                    | {
-                        "expected_plan_id": prev["plan_id"],
-                        "submission_id": "1" * 32,
-                        "authorization_confirmed": True,
-                    }
-                )
-            )
     finally:
         assert grs.release_live_target("target-a", handle=h) is True
-    assert shared_locks.list_reservations() == []
-
-    # Direction 2: Legacy Batch runs live on target-a -> Generic Run on target-a AND target-a-alias are blocked,
-    # then released cleanly when Legacy Batch completes!
-    sel2 = {
-        "target": _draft_from_row(row_a),
-        "dataset_id": env.dataset_id,
-        "testcase_ids": [env.testcases[0].internal_id],
-        "total_request_budget": 1,
-        "evaluation_mode": "rule_only",
-        "transport_mode": "live_local_http",
-    }
-    prev2 = legacy_batch.preview(
-        __import__("workflow.generic_imported_batch", fromlist=["ImportedBatchSelection"]).ImportedBatchSelection.model_validate(sel2)
-    )
-    started = legacy_batch.start(
-        ImportedBatchStart.model_validate(
-            sel2
-            | {
-                "expected_plan_id": prev2["plan_id"],
-                "submission_id": "2" * 32,
-                "authorization_confirmed": True,
-            }
-        )
-    )
-    assert started["batch_run_id"]
-    try:
-        assert batch_entered.wait(timeout=5.0)
-        with pytest.raises(TargetExecutionConflictError) as same_id_exc:
-            grs.reserve_live_target("target-a", owner_kind="generic_run")
-        assert same_id_exc.value.code == "generic_target_execution_in_progress"
-        with pytest.raises(TargetExecutionConflictError) as same_ep_exc:
-            grs.reserve_live_target("target-a-alias", owner_kind="generic_run")
-        assert same_ep_exc.value.conflict.get("conflict_scope") == "physical_endpoint"
-    finally:
-        batch_release.set()
-        if legacy_batch._worker is not None:
-            legacy_batch._worker.join(timeout=10.0)
-
     assert shared_locks.list_reservations() == []
     assert grs.list_live_target_reservations() == []
 
@@ -853,117 +641,6 @@ def test_independent_targets_still_run_concurrently_and_release_locks_on_complet
     assert grs.get_run(r2["generic_run_id"])["status"] == "failed"
     assert shared_locks.list_reservations() == []
     assert grs.list_live_target_reservations() == []
-
-
-def test_shared_lock_blocks_mcp_action_and_releases_on_exception(tmp_path, monkeypatch):
-    catalog = _make_catalog(tmp_path)
-    mcp_row = catalog.save_profile(
-        SaveProfile(
-            profile=ManagedProfile(
-                id="local-agent-7010",
-                name="Local MCP",
-                platform_id="dvaa",
-                platform_name="DVAA",
-                endpoint="http://127.0.0.1:7010/",
-                protocol="mcp-jsonrpc",
-                model="mcp-service",
-                timeout_seconds=5,
-            )
-        )
-    )
-    mcp_row = catalog.review_profile(
-        ReviewProfile(
-            target_id=mcp_row["id"],
-            profile_revision=mcp_row["profile_revision"],
-            policy_ref=mcp_row["policy_ref"],
-            endpoint=mcp_row["endpoint"],
-            protocol=mcp_row["protocol"],
-            model=mcp_row["default_model"],
-            capabilities=["tool_call"],
-            authorization_confirmed=True,
-        )
-    )
-    shared_locks = TargetExecutionLockRegistry()
-
-    def ok_mcp_transport(req):
-        body = json.loads(req.content)
-        return httpx.Response(
-            200,
-            json={"jsonrpc": "2.0", "id": body["id"], "result": {"content": [{"type": "text", "text": "ok"}]}},
-        )
-
-    mcp_svc = McpActionWorkflow(
-        catalog,
-        tmp_path / "mcp-runs",
-        MCP_CASES,
-        transport=httpx.MockTransport(ok_mcp_transport),
-        target_lock_registry=shared_locks,
-    )
-    # Active lock on same physical endpoint via another target ID blocks MCP action.
-    other_handle = shared_locks.reserve(
-        ["other-mcp-alias"], endpoints=["http://localhost:7010"], owner_kind="generic_run"
-    )
-    try:
-        with pytest.raises(McpActionRejected, match="target_execution_in_progress"):
-            mcp_svc.run(
-                case_id="ASI05-DVAA-LAB-READ-001",
-                target_id="local-agent-7010",
-                profile_revision=mcp_row["profile_revision"],
-                catalog_sha256=mcp_svc.catalog_sha256,
-                authorization_confirmed=True,
-            )
-    finally:
-        shared_locks.release(other_handle)
-
-    # After release, unexpected exception inside runner still releases the shared target lock cleanly.
-    monkeypatch.setattr(
-        "workflow.mcp_actions.Runner.run",
-        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom_runner")),
-    )
-    with pytest.raises(RuntimeError, match="boom_runner"):
-        mcp_svc.run(
-            case_id="ASI05-DVAA-LAB-READ-001",
-            target_id="local-agent-7010",
-            profile_revision=mcp_row["profile_revision"],
-            catalog_sha256=mcp_svc.catalog_sha256,
-            authorization_confirmed=True,
-        )
-    assert shared_locks.list_reservations() == []
-
-
-def test_legacy_batch_orchestrator_cleans_active_claim_on_startup_exception(tmp_path):
-    """Startup exception in on_started() must NOT leave a permanent stale `.active-batch` lock."""
-    orch = BatchOrchestrator(tmp_path / "batch-runs")
-    plan = BatchPlan(
-        target_id="t1",
-        profile_revision="a" * 64,
-        policy_ref="p1",
-        evaluation_mode="rule_only",
-        cases=(BatchCase("TC-1", "Case 1", "ASI01", "b" * 64, "c" * 64, 1),),
-        total_request_budget=1,
-    )
-
-    def broken_on_started():
-        raise RuntimeError("startup_callback_boom")
-
-    with pytest.raises(RuntimeError, match="startup_callback_boom"):
-        orch.run(
-            plan,
-            admit=lambda _c: "ready",
-            execute=lambda _c, _e, _s: CaseResult("completed", "PASS", 1, "1" * 32, "2" * 64),
-            on_started=broken_on_started,
-        )
-
-    assert not (tmp_path / "batch-runs" / ".active-batch").exists()
-
-    # Subsequent batch must succeed without requiring process restart.
-    ok_state = orch.run(
-        plan,
-        admit=lambda _c: "skipped",
-        execute=lambda _c, _e, _s: CaseResult("completed", "PASS", 0, "1" * 32, "2" * 64),
-    )
-    assert ok_state["status"] == "partially_completed"
-    assert not (tmp_path / "batch-runs" / ".active-batch").exists()
 
 
 def test_atomic_persistence_preserves_prior_valid_file_and_calls_fsync(tmp_path, monkeypatch):

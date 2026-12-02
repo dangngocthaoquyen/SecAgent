@@ -21,7 +21,7 @@ from evaluators.contract import (
     summarize_target_capabilities_and_scopes,
 )
 from observers.evidence_collectors import CollectorContext, HttpCallbackCollector
-from targets.adapters import HttpTargetAdapter, McpJsonRpcTargetAdapter
+from targets.adapters import HttpTargetAdapter
 from testing.evaluation_config import RunnerEvaluationConfig
 from testing.executor import Executor
 from testing.generic_runner import prepare_generic_case_pair, run_generic_cases
@@ -358,35 +358,6 @@ def test_four_cross_target_shapes_share_single_http_adapter_and_mcp_direct(tmp_p
     assert inline_3[0]["data"]["status"] == "allowed"
     assert inline_3[0]["data"]["provenance"] == "target_reported"
     assert inline_3[0]["data"]["execution_verified"] is False
-
-    # Shape 4: Existing MCP direct_request Target (supplementary component test)
-    mcp_target = TargetProfile(
-        id="shape-4-mcp-direct",
-        name="Direct MCP Tool Target",
-        target_type="mcp_server",
-        interface={
-            "type": "mcp",
-            "adapter": "generic_mcp_jsonrpc",
-            "config": {"url": "http://127.0.0.1:7010/mcp", "timeout": 5},
-        },
-        capabilities=["tool_call"],
-        capability_states={"mcp": "supported", "direct_tool_access": "supported", "agent_run": "unsupported"},
-    )
-    mcp_client = _MockHttpClient(
-        lambda m, u, h, body: HttpResponse(
-            status_code=200,
-            headers={"content-type": "application/json"},
-            text='{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"success\\":true,\\"content\\":\\"listed\\"}"}]}}',
-            json_body={"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": '{"success":true,"content":"listed"}'}]}},
-            duration_ms=3.0,
-            body_complete=True,
-        )
-    )
-    res_4 = McpJsonRpcTargetAdapter(mcp_client).execute(
-        mcp_target, TestInput(id="in-4", prompt="list", parameters={"tool_call": {"name": "read_file", "arguments": {"path": "a.txt"}}})
-    )
-    assert res_4.success is True
-    assert any(ev["kind"] == "tool_request" for ev in res_4.events)
 
 
 # ---------------------------------------------------------------------------
@@ -1473,7 +1444,7 @@ def test_fix3_legacy_credential_edit_preserves_binding_and_blocks_injection(tmp_
     assert upd_chat.json["profile"]["credential_alias"] == "openai_cred"
     assert upd_chat.json["profile"]["profile_revision"] == orig_chat["profile_revision"]
 
-    # Ordinary timeout edit on MCP omitting credential_alias preserves credential binding!
+    # Historical MCP target cannot be updated via active ManagedProfile (retired in Phase 7B -> 400).
     upd_mcp = client.post(
         "/api/testing/managed-targets/update",
         base_url=BASE,
@@ -1488,8 +1459,7 @@ def test_fix3_legacy_credential_edit_preserves_binding_and_blocks_injection(tmp_
         },
         headers=headers,
     )
-    assert upd_mcp.status_code == 200
-    assert upd_mcp.json["profile"]["credential_alias"] == "openai_cred"
+    assert upd_mcp.status_code == 400
 
     # Injecting/replacing credential_alias directly on a legacy profile remains strictly rejected (400).
     inject = client.post(

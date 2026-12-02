@@ -21,7 +21,7 @@ from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorPro
 from integrations.external_evaluator.skills import SkillBundleLoader
 from integrations.external_evaluator.validation import JudgeOutputError, LABEL_VERDICTS, parse_judge_response
 from targets.adapters.http_evidence import reported_http_evidence
-from workflow.asi03_contracts import _hash
+from workflow.asi05_snapshot_reader import canonical_policy_hash as _hash
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "asi05"

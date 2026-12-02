@@ -1540,7 +1540,7 @@ export default function SecurityScanWizard({
        >
         {targets.length===0&&<option value="">-- No saved targets --</option>}
         {targets.map(t=>(
-         <option key={t.id} value={t.id}>
+         <option key={t.id} value={t.id} disabled={t.protocol==='mcp-jsonrpc'||t.protocol_retired===true}>
           {t.name} ({formatTargetProtocolLabel(t.protocol)} · {t.endpoint})
          </option>
         ))}

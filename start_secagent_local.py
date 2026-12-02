@@ -84,9 +84,7 @@ def runtime_settings(data: Path, override: str | None) -> dict:
         raise ValueError('Runtime configuration must be a bounded operator-owned file outside the repository.')
     try:
         value = json.loads(path.read_text(encoding='utf-8'))
-        allowed = {'schema_version', 'judge_config', 'evidence_policy', 'mcp_action_catalog',
-                   'reviewed_mcp_catalog_sha256', 'dvaa_mcp_receipt_root',
-                   'target_catalog'}
+        allowed = {'schema_version', 'judge_config', 'evidence_policy', 'target_catalog'}
         if not isinstance(value, dict) or set(value) - allowed or value.get('schema_version') != '1.0.0':
             raise ValueError()
         for key in allowed - {'schema_version'}:
@@ -166,23 +164,15 @@ def main(argv=None) -> int:
                         help="Explicitly register newly added credential aliases from --catalog into an existing managed target catalog (strictly additive, atomic backup)")
     parser.add_argument("--runtime-config", help="Optional operator-owned runtime references; defaults to runtime.json in the local data directory")
     parser.add_argument("--no-browser", action="store_true", help="Print the URL without opening a browser")
-    parser.add_argument("--enable-custom-imported-batch", action="store_true",
-                        help="Enable Generic Custom Imported Testcase batch (Offline Mock by default)")
-    parser.add_argument("--enable-imported-live-local", action="store_true",
-                        help="Permit explicitly selected Live Local imported batches for reviewed loopback chat targets")
     parser.add_argument("--judge-config", help="Operator-owned non-secret RunnerEvaluationConfig JSON; explicitly enables Hybrid Judge")
     parser.add_argument("--evidence-policy", help="Operator-owned non-secret HTTP evidence endpoint allowlist; collection remains manual")
-    parser.add_argument("--mcp-action-catalog", help="Structured MCP action case catalog; tool calls still require explicit confirmation")
-    parser.add_argument("--reviewed-mcp-catalog-sha256", help="Pin an independently reviewed MCP action catalog by exact SHA-256")
-    parser.add_argument("--dvaa-mcp-receipt-root", help="Optional instrumented DVAA receipt directory")
     args = parser.parse_args(argv)
     data = local_data_dir(args.data_dir)
     _, storage_warning = check_storage_free_space(data)
     if storage_warning:
         print(storage_warning, file=sys.stderr)
     settings = runtime_settings(data, args.runtime_config)
-    for key in ('judge_config','evidence_policy','mcp_action_catalog',
-                'reviewed_mcp_catalog_sha256','dvaa_mcp_receipt_root'):
+    for key in ('judge_config', 'evidence_policy'):
         if getattr(args, key) is None and settings.get(key):
             setattr(args, key, settings[key])
     if args.catalog is None and settings.get('target_catalog'):
@@ -190,9 +180,6 @@ def main(argv=None) -> int:
     catalog_path = Path(args.catalog).absolute() if args.catalog else SEED
     if not catalog_path.is_file() or catalog_path.is_symlink():
         raise ValueError("Target catalog configuration is unavailable.")
-    unified = not args.enable_custom_imported_batch
-    if args.dvaa_mcp_receipt_root and not args.mcp_action_catalog:
-        parser.error("DVAA receipt collection requires --mcp-action-catalog.")
     processes = []
     try:
         node = shutil.which("node")
@@ -285,22 +272,10 @@ def main(argv=None) -> int:
                "--run-output-dir", str(RUNS), "--port", str(workflow_port)]
         if args.sync_credential_aliases:
             workflow_command.append("--sync-credential-aliases")
-        if unified:
-            workflow_command.append('--enable-unified-runtime')
-        if args.enable_custom_imported_batch:
-            workflow_command.append("--enable-custom-imported-batch")
-        if args.enable_imported_live_local:
-            workflow_command.append("--enable-imported-live-local")
         if evidence_path is not None:
             workflow_command.extend(['--evidence-policy', str(evidence_path)])
         if judge_path is not None:
             workflow_command.extend(["--enable-web-hybrid-judge", "--web-hybrid-config", str(judge_path)])
-        if args.mcp_action_catalog:
-            workflow_command.extend(["--mcp-action-catalog", str(Path(args.mcp_action_catalog).absolute())])
-        if args.reviewed_mcp_catalog_sha256:
-            workflow_command.extend(["--reviewed-mcp-catalog-sha256", args.reviewed_mcp_catalog_sha256])
-        if args.dvaa_mcp_receipt_root:
-            workflow_command.extend(["--dvaa-mcp-receipt-root", str(Path(args.dvaa_mcp_receipt_root).absolute())])
         start(workflow_command, ROOT, workflow_env)
         start([node, str(vite)], FRONTEND, frontend_env)
         token = ""  # The workflow child environment alone retains selected credentials.
@@ -311,11 +286,7 @@ def main(argv=None) -> int:
                      lambda response: (lambda h: h.get("status") == "ok"
                          and h.get("operator_mode") == "local_single_user"
                          and h.get("mode") == "controlled_execution_enabled"
-                         and h.get("asi01_batch_enabled") is False
-                         and h.get("web_lab_batch_enabled") is False
-                         and h.get("toolbot_lab_batch_enabled") is False
-                         and h.get("custom_imported_batch_enabled") is (args.enable_custom_imported_batch or unified)
-                         and h.get("imported_live_local_enabled") is (args.enable_imported_live_local or unified)
+                         and h.get("generic_runner_enabled") is True
                          and h.get("evaluation_modes") == (["rule_only", "hybrid"] if judge_path else ["rule_only"]))(json.load(response)),
                      attempts=60):
             raise RuntimeError("Workflow API did not become ready in bounded local mode.")

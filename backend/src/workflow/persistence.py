@@ -86,9 +86,11 @@ def write_exclusive_json(
     *,
     sort_keys: bool = False,
 ) -> None:
-    """Create a new UTF-8 JSON file exclusively (``open('x')``) with flush + fsync."""
+    """Create a new UTF-8 JSON file exclusively (``open('x')``) with flush + fsync.
+
+    The parent directory must already exist; missing parents fail closed with FileNotFoundError.
+    """
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     with target.open("x", encoding="utf-8") as stream:
         json.dump(payload, stream, sort_keys=sort_keys)
         stream.flush()

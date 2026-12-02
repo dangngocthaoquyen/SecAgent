@@ -13,10 +13,8 @@ const reviewed = {...preset, connection_probe:{status:'supported' as const,
  reason:'reviewed_exact_endpoint', active_probe_authorized:true, security_execution_authorized:false as const}};
 function setup(){
  vi.spyOn(testingApi,'health').mockResolvedValue({nonce:'n'.repeat(43), evaluationModes:['rule_only'],
-  managementEnabled:true, localSingleUser:true, controlledRunsEnabled:true, offlineBatchEnabled:false,
-  asi01BatchEnabled:false, asi01TextTargets:[], webLabBatchEnabled:false, toolbotLabBatchEnabled:false,
-  customImportedBatchEnabled:true, importedLiveLocalEnabled:true, importedLiveLocalMocked:false,
-  judgeSetupReason:'judge_configuration_missing',mcpActionSetupReason:'catalog_missing'});
+  managementEnabled:true, localSingleUser:true, controlledRunsEnabled:true,
+  judgeSetupReason:'judge_configuration_missing'});
  vi.spyOn(testingApi,'targets').mockResolvedValue({targets:[reviewed,{...reviewed,id:'other',name:'Other agent',
   platform_id:'other',platform_name:'Other',default_model:'other-model',models:['other-model'],
   endpoint:'http://127.0.0.1:7100/v1/chat/completions',profile_revision:'b'.repeat(64)}],protocols:[]});

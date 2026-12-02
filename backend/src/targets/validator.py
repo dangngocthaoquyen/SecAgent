@@ -9,8 +9,6 @@ from core.models import TargetProfile
 SUPPORTED_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 SUPPORTED_INTERFACE_ADAPTERS = {
     "http": "generic_http",
-    "mcp": "generic_mcp_jsonrpc",
-    "agent": "mcp_agent_runtime",
     "offline": "offline_stored",
 }
 ENV_CREDENTIAL_PATTERN = re.compile(

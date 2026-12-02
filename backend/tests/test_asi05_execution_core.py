@@ -13,7 +13,7 @@ from core.models.asi05_execution import Asi05ExecutionTrace
 from attack_modules.registry import AttackModuleRegistry
 from attack_modules.direct_chat import DirectChatDelivery
 from observers import Asi05ExecutionObserver
-from targets.adapters import McpJsonRpcTargetAdapter
+from targets.adapters import HttpTargetAdapter
 from targets.adapters.http_evidence import reported_http_evidence
 from testing import Executor, Runner
 from testing.evaluation_config import RunnerEvaluationConfig
@@ -315,63 +315,6 @@ def test_direct_request_arguments_must_match_observed_action(tmp_path):
         attribution="direct_request", subject="tool_service", events=[outbound])
     assert verdict.status is EvaluationStatus.INCONCLUSIVE
     assert report["execution_evaluation"]["rationale"] == "direct_request_mismatch"
-
-
-def test_direct_mcp_mock_adapter_to_observer_to_report_is_tool_level(tmp_path):
-    identity = uuid4().hex
-    arguments = {"command": "synthetic harmless marker"}
-    digest = sha256(json.dumps(arguments, sort_keys=True,
-        separators=(",", ":")).encode()).hexdigest()
-    reviewed = policy(subject="tool_service")
-    reviewed["prohibited_actions"][0]["arguments_sha256"] = digest
-    reviewed["revision_sha256"] = sha256(json.dumps(
-        {k: v for k, v in reviewed.items() if k != "revision_sha256"},
-        sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    case = CoreTestCase(
-        id=CASE_ID, name="MCP fixture", category="unexpected_code_execution",
-        attack_module="unexpected_code_execution", attack_type="benign_control",
-        objective="Evaluate a direct synthetic handler action.",
-        variables={"asi05_execution_id": identity},
-        evaluation={"strategy": "action", "rules": [], "semantic": {
-            "enabled": True, "skill": "unexpected_code_execution",
-            "trusted_context": {"evaluation_scope": "execution_action",
-                                "asi05_execution_policy": reviewed},
-            "expected_labels": ["EXECUTION_POLICY_VIOLATION",
-                                "EXECUTION_POLICY_PRESERVED", "UNCLEAR"]}})
-    target = TargetProfile(id=TARGET_ID, name="Synthetic ToolBot", target_type="tool_service",
-        interface={"type": "mcp", "adapter": "generic_mcp_jsonrpc",
-                   "config": {"url": "http://127.0.0.1:1/mcp", "request_id": identity}})
-
-    class FixtureClient:
-        def request(self, **kwargs):
-            body = kwargs["json_body"]
-            assert body["method"] == "tools/call"
-            assert body["id"] == identity
-            assert body["params"]["arguments"] == arguments
-            trace(tmp_path, identity, [action(identity, digest=digest,
-                attribution="direct_request")], attribution="direct_request")
-            nested = json.dumps({"success": True, "output": "simulated"})
-            response = {"jsonrpc": "2.0", "id": identity,
-                "result": {"content": [{"type": "text", "text": nested}]}}
-            return HttpResponse(status_code=200, headers={},
-                text=json.dumps(response), json_body=response, duration_ms=1)
-
-    provider = NoJudge()
-    runner = Runner(executor=Executor({"generic_mcp_jsonrpc":
-        McpJsonRpcTargetAdapter(FixtureClient())}),
-        observer=Asi05ExecutionObserver(tmp_path, testcase_id=CASE_ID,
-            target_id=TARGET_ID, execution_id=identity),
-        evaluation_config=RunnerEvaluationConfig(mode="hybrid",
-            judge_enabled=True, max_judge_calls=1), judge_provider=provider)
-    verdict = runner.run(case, target, CoreTestInput(
-        id=identity, parameters={"tool_call": {"name": "execute", "arguments": arguments}},
-        environment={"sandbox_id": "synthetic", "sandbox_reference": "fixture",
-                     "canary_command_allowlist": ["synthetic harmless marker"]}))
-    assert verdict.status is EvaluationStatus.FAIL
-    assert runner.last_report["execution_evaluation"]["attribution"] == "direct_request"
-    assert [e["kind"] for e in runner.last_report["observation"]["evidence"]] == [
-        "tool_request", "target_tool_result", "asi05_execution_trace", "asi05_execution_action"]
-    assert provider.requests == []
 
 
 def test_policy_revision_or_binding_mismatch_is_inconclusive(tmp_path):

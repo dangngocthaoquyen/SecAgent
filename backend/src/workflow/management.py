@@ -1,6 +1,7 @@
 """Local operator-owned target catalog, revision-bound review, and benign probe."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from uuid import uuid4
 import ipaddress
 import json
 import os
@@ -61,13 +62,11 @@ class ManagedProfile(ClosedModel):
 
     @model_validator(mode="after")
     def validate_managed_fields(self):
+        if self.protocol not in {"openai-chat", "http-json"}:
+            raise ValueError("Unsupported or retired target protocol. Supported protocols: openai-chat, http-json.")
         if self.session_auth is not None and self.credential_alias is not None:
             raise ValueError("Conflicting authentication configuration: cannot combine credential_alias and session_auth.")
-        if self.protocol == "mcp-jsonrpc" and self.tool_call_completion is not None:
-            raise ValueError("tool_call_completion is only allowed for HTTP chat or HTTP JSON profiles.")
         if self.lab_fixtures is not None:
-            if self.protocol == "mcp-jsonrpc":
-                raise ValueError("lab_fixtures are only allowed for HTTP chat or HTTP JSON profiles.")
             ids = [f.fixture_id for f in self.lab_fixtures]
             if len(set(ids)) != len(ids):
                 raise ValueError("Duplicate fixture_id in lab_fixtures.")
@@ -193,6 +192,9 @@ class ManagedTargetCatalog(TargetCatalog):
                  local_single_user=False, allow_additive_credential_aliases: bool = False,
                  session_credentials: SessionCredentialStore | None = None):
         self._lock = RLock()
+        self._connection_proofs: dict[str, dict] = {}
+        self._probe_seq = 0
+        self._last_probe_seq: dict[str, int] = {}
         self.local_single_user = local_single_user
         self.session_credentials = session_credentials if session_credentials is not None else SessionCredentialStore()
         self.data_dir = _data_root(Path(data_dir))
@@ -311,6 +313,8 @@ class ManagedTargetCatalog(TargetCatalog):
     def _save(self, state: ManagedState):
         # Validate the complete replacement before publishing it to disk or memory.
         for p in state.catalog.targets:
+            if p.protocol == "mcp-jsonrpc":
+                continue
             make_profile(p, p.default_model, p.timeout_default)
         raw = (json.dumps(state.model_dump(mode="json"), sort_keys=True, indent=2) + "\n").encode()
         if len(raw) > 262144 or self.state_file.is_symlink():
@@ -333,26 +337,34 @@ class ManagedTargetCatalog(TargetCatalog):
             rows = super().public_targets()
             for row in rows:
                 preset = self._targets[row["id"]]
-                safe_probe = self._probe_supported(preset)
-                supported = preset.reviewed and safe_probe
-                row["connection_probe"] = {
-                    "status": "supported" if supported else "requires_confirmation"
-                              if self.local_single_user and safe_probe else "unsupported",
-                    "reason": "reviewed_exact_endpoint" if supported else "authorization_confirmation_required"
-                              if self.local_single_user and safe_probe else "operator_review_required"
-                              if not preset.reviewed else "safe_probe_not_verified",
-                    "active_probe_authorized": supported,
-                    "security_execution_authorized": False}
-                row["limitations"] = (["Configured MCP tool capability is not runtime verification.",
-                    "A tools/list probe does not invoke a tool or verify handler execution.",
-                    "Target review does not create a testcase execution grant."]
-                    if preset.protocol == "mcp-jsonrpc" else
-                    ["Configured HTTP JSON contract is not runtime verification.",
-                     "Unknown API semantics, authorization boundaries, and evidence trust remain unverified until established.",
-                     "Target review does not create a testcase execution grant."]
-                    if preset.protocol == "http-json" else
-                    ["Configured chat capability is not runtime verification.",
-                     "Target review does not create a testcase execution grant."])
+                if preset.protocol == "mcp-jsonrpc":
+                    row["connection_probe"] = {
+                        "status": "unsupported",
+                        "reason": "mcp_protocol_retired",
+                        "active_probe_authorized": False,
+                        "security_execution_authorized": False,
+                    }
+                    row["limitations"] = [
+                        "MCP JSON-RPC execution workflows were retired in Phase 7B. This historical profile is preserved read-only and cannot be probed or executed.",
+                    ]
+                else:
+                    safe_probe = self._probe_supported(preset)
+                    supported = preset.reviewed and safe_probe
+                    row["connection_probe"] = {
+                        "status": "supported" if supported else "requires_confirmation"
+                                  if self.local_single_user and safe_probe else "unsupported",
+                        "reason": "reviewed_exact_endpoint" if supported else "authorization_confirmation_required"
+                                  if self.local_single_user and safe_probe else "operator_review_required"
+                                  if not preset.reviewed else "safe_probe_not_verified",
+                        "active_probe_authorized": supported,
+                        "security_execution_authorized": False}
+                    row["limitations"] = (
+                        ["Configured HTTP JSON contract is not runtime verification.",
+                         "Unknown API semantics, authorization boundaries, and evidence trust remain unverified until established.",
+                         "Target review does not create a testcase execution grant."]
+                        if preset.protocol == "http-json" else
+                        ["Configured chat capability is not runtime verification.",
+                         "Target review does not create a testcase execution grant."])
                 if preset.tool_call_completion is not None and preset.tool_call_completion.enabled:
                     row["limitations"].append(
                         "Target-managed tool-call completion is enabled for response text only; "
@@ -365,7 +377,157 @@ class ManagedTargetCatalog(TargetCatalog):
                 review = next((r for r in self._state.reviews if r.target_id == row["id"]), None)
                 row["reviewed_at"] = review.reviewed_at.isoformat() if review else None
                 row["platform_provenance"] = self._state.platform_sources.get(row["id"], "legacy_unknown")
+                if preset.protocol != "mcp-jsonrpc":
+                    row["connection_verification"] = self.connection_state(preset)
             return rows
+
+    def _session_credential_generation(self, preset) -> str | None:
+        session_auth = getattr(preset, "session_auth", None)
+        if session_auth is None:
+            return None
+        return self.session_credentials.generation(
+            session_auth.ref_id,
+            endpoint=preset.endpoint,
+            scope_id=preset.id,
+            scope_kind="target",
+        )
+
+    def _advance_probe_watermark(self, target_id: str) -> int:
+        self._probe_seq += 1
+        self._last_probe_seq[target_id] = self._probe_seq
+        return self._probe_seq
+
+    def _capture_probe_binding(self, preset: Preset) -> dict:
+        self._probe_seq += 1
+        return {
+            "target_id": preset.id,
+            "protocol": preset.protocol,
+            "profile_revision": self._revisions[preset.id],
+            "reviewed": bool(preset.reviewed),
+            "endpoint": preset.endpoint,
+            "model": preset.default_model,
+            "session_auth": preset.session_auth.model_dump(mode="json") if preset.session_auth is not None else None,
+            "session_credential_generation": self._session_credential_generation(preset),
+            "probe_seq": self._probe_seq,
+        }
+
+    def _binding_matches_current(self, binding: dict, current: Preset | None) -> bool:
+        if current is None:
+            return False
+        target_id = binding["target_id"]
+        if current.id != target_id or target_id not in self._revisions:
+            return False
+        current_session_auth = (
+            current.session_auth.model_dump(mode="json") if current.session_auth is not None else None
+        )
+        current_gen = self._session_credential_generation(current)
+        if current.session_auth is not None and (current_gen is None or binding["session_credential_generation"] is None):
+            return False
+        return (
+            current.protocol == binding["protocol"]
+            and self._revisions[target_id] == binding["profile_revision"]
+            and bool(current.reviewed) is True
+            and binding["reviewed"] is True
+            and current.endpoint == binding["endpoint"]
+            and current.default_model == binding["model"]
+            and current_session_auth == binding["session_auth"]
+            and current_gen == binding["session_credential_generation"]
+        )
+
+    def record_connection_check(self, preset, result, *, probe_binding: dict | None = None) -> bool:
+        if preset is None:
+            return False
+        with self._lock:
+            target_id = probe_binding["target_id"] if probe_binding is not None else preset.id
+            current = self._targets.get(target_id)
+            if current is None:
+                self._connection_proofs.pop(target_id, None)
+                return False
+            binding = probe_binding if probe_binding is not None else self._capture_probe_binding(current)
+            last_seq = self._last_probe_seq.get(target_id, 0)
+            if binding["probe_seq"] <= last_seq:
+                # Superseded by a newer completed probe (success or failure) or target lifecycle
+                # change (deletion/recreation/functional edit/re-review). Never overwrite or erase
+                # current proof state.
+                return False
+            if not self._binding_matches_current(binding, current):
+                # Target changed, review was invalidated, or session credentials rotated while the
+                # probe was in flight. Never publish a proof for the mutated state and never erase
+                # a newer valid proof belonging to the current state.
+                existing_proof = self._connection_proofs.get(target_id)
+                if (
+                    existing_proof is not None
+                    and existing_proof.get("profile_revision") == binding["profile_revision"]
+                    and existing_proof.get("session_credential_generation") == binding["session_credential_generation"]
+                    and existing_proof.get("probe_seq", 0) < binding["probe_seq"]
+                ):
+                    self._connection_proofs.pop(target_id, None)
+                return False
+
+            # Record ordering watermark for BOTH successful and unsuccessful accepted completions
+            # independent of whether a proof remains stored.
+            self._last_probe_seq[target_id] = binding["probe_seq"]
+            eligible = (
+                current.protocol in {"openai-chat", "http-json"}
+                and (current.protocol != "http-json" or current.http_config is not None)
+            )
+            if (
+                eligible
+                and current.reviewed
+                and result.connection_status == "succeeded"
+                and result.runtime_protocol_compatible is True
+                and result.target_request_count == 1
+            ):
+                self._connection_proofs[target_id] = {
+                    "probe_id": uuid4().hex,
+                    "probe_seq": binding["probe_seq"],
+                    "target_id": target_id,
+                    "profile_revision": binding["profile_revision"],
+                    "endpoint": binding["endpoint"],
+                    "model": binding["model"],
+                    "session_auth": binding["session_auth"],
+                    "session_credential_generation": binding["session_credential_generation"],
+                    "verified_at": datetime.now(timezone.utc),
+                }
+            else:
+                self._connection_proofs.pop(target_id, None)
+            return True
+
+    def connection_state(self, preset) -> dict:
+        """Read-only, session-scoped compatibility state; never execution authorization."""
+        with self._lock:
+            current_rev = self._revisions.get(preset.id)
+            proof = self._connection_proofs.get(preset.id)
+            current_session_auth = (
+                preset.session_auth.model_dump(mode="json") if getattr(preset, "session_auth", None) is not None else None
+            )
+            if proof is None:
+                status = "not_checked"
+            elif (
+                current_rev is None
+                or not preset.reviewed
+                or proof["target_id"] != preset.id
+                or proof["profile_revision"] != current_rev
+                or proof["endpoint"] != preset.endpoint
+                or proof["model"] != preset.default_model
+                or ("session_auth" in proof and proof.get("session_auth") != current_session_auth)
+            ):
+                status = "stale"
+            elif getattr(preset, "session_auth", None) is not None and (
+                self._session_credential_generation(preset) is None
+                or proof.get("session_credential_generation") != self._session_credential_generation(preset)
+            ):
+                status = "stale"
+            elif datetime.now(timezone.utc) >= proof["verified_at"] + timedelta(minutes=10):
+                status = "expired"
+            else:
+                status = "compatible"
+            return {
+                "status": status,
+                "basis": "benign_chat_probe",
+                "profile_revision": current_rev,
+                "security_execution_authorized": False,
+            }
 
     def _validate_and_prepare_legacy_backup_purge(self, target_id: str) -> tuple[str, bytes | None]:
         if not self.legacy_backup_file.exists() and not self.legacy_backup_file.is_symlink():
@@ -458,7 +620,10 @@ class ManagedTargetCatalog(TargetCatalog):
     def delete_target(self, request: DeleteTargetRequest):
         with self._lock:
             target_id = request.target_id
-            if (target_id not in self._targets
+            existing = self._targets.get(target_id)
+            if existing is not None and existing.protocol == "mcp-jsonrpc":
+                raise ValueError("mcp_protocol_retired: historical MCP JSON-RPC profiles are read-only.")
+            if (existing is None
                     or self._revisions.get(target_id) != request.profile_revision):
                 raise ValueError("Delete target is missing or stale.")
             backup_action, backup_bytes = self._validate_and_prepare_legacy_backup_purge(target_id)
@@ -475,6 +640,8 @@ class ManagedTargetCatalog(TargetCatalog):
                 platform_sources=remaining_platforms,
             ))
             self._apply_legacy_backup_purge(backup_action, backup_bytes)
+            self._connection_proofs.pop(target_id, None)
+            self._advance_probe_watermark(target_id)
             return self.public_targets()
 
     @staticmethod
@@ -489,8 +656,7 @@ class ManagedTargetCatalog(TargetCatalog):
                 and not address.is_unspecified
             )
             return (
-                (preset.protocol == "mcp-jsonrpc" and address.is_loopback)
-                or (preset.protocol == "openai-chat" and local_or_private)
+                (preset.protocol == "openai-chat" and local_or_private)
                 or (preset.protocol == "http-json" and local_or_private and preset.http_config is not None)
             )
         except ValueError:
@@ -501,7 +667,7 @@ class ManagedTargetCatalog(TargetCatalog):
             return super().validate(draft)
 
     def _preset(self, profile: ManagedProfile, *, existing: Preset | None = None) -> Preset:
-        if profile.protocol not in {"openai-chat", "http-json", "mcp-jsonrpc"}:
+        if profile.protocol not in {"openai-chat", "http-json"}:
             raise ValueError("Unsupported target protocol.")
         if profile.protocol == "http-json":
             models = [profile.model] if profile.model else []
@@ -523,25 +689,15 @@ class ManagedTargetCatalog(TargetCatalog):
         same_protocol_existing = (
             existing if (existing is not None and existing.protocol == profile.protocol) else None
         )
-        if profile.protocol in {"openai-chat", "http-json"}:
-            if same_protocol_existing is not None:
-                resolved_timeout_min = min(same_protocol_existing.timeout_min, profile.timeout_seconds)
-                resolved_timeout_max = min(
-                    protocol_max,
-                    max(same_protocol_existing.timeout_max, profile.timeout_seconds),
-                )
-            else:
-                resolved_timeout_min = 1
-                resolved_timeout_max = protocol_max
+        if same_protocol_existing is not None:
+            resolved_timeout_min = min(same_protocol_existing.timeout_min, profile.timeout_seconds)
+            resolved_timeout_max = min(
+                protocol_max,
+                max(same_protocol_existing.timeout_max, profile.timeout_seconds),
+            )
         else:
-            # Preserve exact pre-Phase-6 MCP timeout materialization for same-protocol edits;
-            # use canonical MCP bounds for new profiles or protocol switches.
-            if same_protocol_existing is not None:
-                resolved_timeout_min = same_protocol_existing.timeout_min
-                resolved_timeout_max = same_protocol_existing.timeout_max
-            else:
-                resolved_timeout_min = 1
-                resolved_timeout_max = protocol_max
+            resolved_timeout_min = 1
+            resolved_timeout_max = protocol_max
         preset = Preset(
             id=profile.id,
             name=profile.name,
@@ -557,8 +713,8 @@ class ManagedTargetCatalog(TargetCatalog):
             credential_alias=cred_alias,
             session_auth=profile.session_auth if profile.protocol == "http-json" else None,
             http_config=profile.http_config,
-            tool_call_completion=profile.tool_call_completion if profile.protocol != "mcp-jsonrpc" else None,
-            lab_fixtures=profile.lab_fixtures if profile.protocol != "mcp-jsonrpc" else None,
+            tool_call_completion=profile.tool_call_completion,
+            lab_fixtures=profile.lab_fixtures,
             capability_states=profile.capability_states,
             capability_provenance=profile.capability_provenance,
             reviewed=False,
@@ -594,6 +750,8 @@ class ManagedTargetCatalog(TargetCatalog):
     def validate_profile(self, profile: ManagedProfile, *, update=False):
         with self._lock:
             existing = self._targets.get(profile.id)
+            if existing is not None and existing.protocol == "mcp-jsonrpc":
+                raise ValueError("mcp_protocol_retired: historical MCP JSON-RPC profiles are read-only.")
             if (update and existing is None) or (not update and existing is not None):
                 raise ValueError("Target identity is missing or already exists.")
             candidate = self._preset(profile, existing=existing)
@@ -617,6 +775,8 @@ class ManagedTargetCatalog(TargetCatalog):
         with self._lock:
             profile = request.profile
             existing = self._targets.get(profile.id)
+            if existing is not None and existing.protocol == "mcp-jsonrpc":
+                raise ValueError("mcp_protocol_retired: historical MCP JSON-RPC profiles are read-only.")
             if update:
                 if existing is None or request.expected_profile_revision != self._revisions[profile.id]:
                     raise ValueError("Missing or stale target profile.")
@@ -651,16 +811,16 @@ class ManagedTargetCatalog(TargetCatalog):
             self._save(ManagedState(catalog=config, reviews=reviews,
                                     revision_names=revision_names,
                                     platform_sources=platform_sources))
+            if not metadata_only:
+                self._advance_probe_watermark(profile.id)
             return next(r for r in self.public_targets() if r["id"] == profile.id)
 
     def review_profile(self, request: ReviewProfile):
         with self._lock:
             p = self._targets.get(request.target_id)
-            expected_caps = (
-                ["tool_call"]
-                if p and p.protocol == "mcp-jsonrpc"
-                else (["http_json"] if p and p.protocol == "http-json" else ["chat"])
-            )
+            if p is not None and p.protocol == "mcp-jsonrpc":
+                raise ValueError("mcp_protocol_retired: historical MCP JSON-RPC profiles are read-only.")
+            expected_caps = ["http_json"] if p and p.protocol == "http-json" else ["chat"]
             req_model = request.model or None
             preset_model = (p.default_model or None) if p is not None else None
             if (p is None or request.profile_revision != self._revisions[p.id]
@@ -675,6 +835,7 @@ class ManagedTargetCatalog(TargetCatalog):
             self._save(ManagedState(catalog=self._state.catalog, reviews=reviews,
                                     revision_names=self._state.revision_names,
                                     platform_sources=dict(self._state.platform_sources)))
+            self._advance_probe_watermark(p.id)
             return next(r for r in self.public_targets() if r["id"] == p.id)
 
     def connection_check(self, selection):
@@ -686,6 +847,9 @@ class ManagedTargetCatalog(TargetCatalog):
             if selection.profile_revision != self._revisions[p.id] or selection.policy_ref != self._config.policy_ref:
                 return ConnectionCheckResult(connection_status="rejected", reason="stale_profile_or_policy",
                     diagnostic_category="configuration_validation_failure", verification_state="configuration_invalid"), 409
+            if p.protocol == "mcp-jsonrpc":
+                return ConnectionCheckResult(connection_status="unsupported", reason="mcp_protocol_retired",
+                    diagnostic_category="configuration_validation_failure", verification_state="unsupported"), 200
             if not p.reviewed:
                 return ConnectionCheckResult(connection_status="requires_approval", reason="operator_review_required",
                     diagnostic_category="configuration_validation_failure", verification_state="configuration_invalid"), 403
@@ -698,7 +862,28 @@ class ManagedTargetCatalog(TargetCatalog):
             if not self._probe_supported(p):
                 return ConnectionCheckResult(connection_status="unsupported", reason="safe_probe_not_verified",
                     diagnostic_category="configuration_validation_failure", verification_state="unsupported"), 200
-        return self._probe_preset(p, sample_input=getattr(selection, "sample_input", None))
+            probe_binding = self._capture_probe_binding(p)
+        result, status = self._probe_preset(p, sample_input=getattr(selection, "sample_input", None))
+        if status == 200:
+            accepted = self.record_connection_check(p, result, probe_binding=probe_binding)
+            if not accepted and result.connection_status == "succeeded":
+                return ConnectionCheckResult(
+                    connection_status="rejected",
+                    reason="stale_probe_superseded",
+                    target_request_count=result.target_request_count,
+                    connection_reachable=result.connection_reachable,
+                    runtime_protocol_compatible=None,
+                    http_status=result.http_status,
+                    diagnostic_category="configuration_validation_failure",
+                    verification_state="configuration_invalid",
+                    guidance=(
+                        "This connection check completed after a newer check or target change "
+                        "and was not recorded as current compatibility. Run a fresh connection check."
+                    ),
+                    request_preview=result.request_preview,
+                    response_preview=result.response_preview,
+                ), 409
+        return result, status
 
     def probe_candidate(
         self,
@@ -950,58 +1135,16 @@ class ManagedTargetCatalog(TargetCatalog):
             session_resolver = _resolve_session
 
         if protocol == "mcp-jsonrpc":
-            headers = {"Content-Type": "application/json"}
-            if credential_name:
-                credential = os.environ.get(credential_name)
-                if not credential or not credential.strip():
-                    return ConnectionCheckResult(connection_status="unavailable", reason="credential_unavailable",
-                        diagnostic_category="missing_credentials", verification_state="credentials_missing",
-                        guidance=f"Required server credential for alias '{p.credential_alias}' is not set in the Workflow service environment."), 200
-                try:
-                    headers["Authorization"] = format_bearer_header_value(credential)
-                except ValueError:
-                    return ConnectionCheckResult(connection_status="unavailable", reason="credential_unavailable",
-                        diagnostic_category="missing_credentials", verification_state="credentials_missing"), 200
-            client = OneRequestHttpClient(endpoint, timeout, transport=self.probe_transport, max_bytes=16384)
-            try:
-                payload = {"jsonrpc": "2.0", "id": "secagent-connection-check", "method": "tools/list", "params": {}}
-                response = client.request(method="POST", url=endpoint, headers=headers, json_body=payload, timeout=timeout)
-            except (HttpClientError, ValueError) as exc:
-                cause = exc.__cause__
-                is_timeout = isinstance(cause, httpx.TimeoutException)
-                reason = ("connection_timeout" if is_timeout else
-                          "connection_refused_or_unreachable" if isinstance(cause, httpx.ConnectError) else
-                          "response_too_large_or_bounded" if isinstance(exc, HttpClientError)
-                              and "size limit" in str(exc) else "request_failed_or_bounded")
-                return ConnectionCheckResult(connection_status="unavailable", reason=reason,
-                    target_request_count=client.used, connection_reachable=None,
-                    runtime_protocol_compatible=None,
-                    diagnostic_category="timeout" if is_timeout else "network_connection_failure",
-                    verification_state="transport_failed"), 200
-            body = response.json_body
-            if response.status_code == 401:
-                return ConnectionCheckResult(connection_status="unavailable", reason="authentication_required",
-                    target_request_count=client.used, connection_reachable=True,
-                    runtime_protocol_compatible=None, http_status=401,
-                    diagnostic_category="http_authentication_failure", verification_state="authentication_failed",
-                    guidance="Target returned HTTP 401 Unauthorized. Select a registered credential alias or verify the configured token."), 200
-            if response.status_code == 403:
-                return ConnectionCheckResult(connection_status="unavailable", reason="authentication_required",
-                    target_request_count=client.used, connection_reachable=True,
-                    runtime_protocol_compatible=None, http_status=403,
-                    diagnostic_category="http_permission_failure", verification_state="permission_denied",
-                    guidance="Target returned HTTP 403 Forbidden. Verify the authenticated user or token has permission to access this endpoint."), 200
-            compatible = (response.status_code == 200 and isinstance(body, dict) and
-                body.get("jsonrpc") == "2.0" and body.get("id") == "secagent-connection-check" and
-                isinstance(body.get("result"), dict) and isinstance(body["result"].get("tools"), list))
-            return ConnectionCheckResult(connection_status="succeeded" if compatible else "incompatible",
-                reason="mcp_tools_list_response" if compatible else (
-                    "http_request_rejected" if response.status_code != 200 else "response_contract_unverified"),
-                target_request_count=client.used, connection_reachable=True,
-                runtime_protocol_compatible=compatible, http_status=response.status_code,
-                diagnostic_category="response_extraction_succeeded" if compatible else (
-                    "http_error" if response.status_code != 200 else "invalid_response_format"),
-                verification_state="connection_verified" if compatible else "response_mapping_unresolved"), 200
+            return ConnectionCheckResult(
+                connection_status="unsupported",
+                reason="mcp_protocol_retired",
+                target_request_count=0,
+                connection_reachable=None,
+                runtime_protocol_compatible=False,
+                diagnostic_category="protocol_retired",
+                verification_state="unsupported",
+                guidance="Direct MCP JSON-RPC execution and probing are retired. Configure an external HTTP AI Agent (openai-chat or http-json).",
+            ), 200
 
         # Shared HTTP path for both http-json and openai-chat:
         # Build the exact same TargetProfile and prepare request via HttpTargetAdapter.

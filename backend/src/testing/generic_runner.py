@@ -39,7 +39,6 @@ from observers import EvidenceCollector
 from observers.evidence_collectors import WebFetchFixtureCollector
 from targets.adapters import (
     HttpTargetAdapter,
-    McpJsonRpcTargetAdapter,
     OfflineStoredTargetAdapter,
 )
 from evaluators.verdict_outcome import (
@@ -288,12 +287,6 @@ def _prepare_web_fixture_runtime(
     if not any(managed_flags):
         return None, None, None, None
 
-    if target.interface.adapter == "generic_mcp_jsonrpc":
-        raise ValueError(
-            "mcp_web_fetch_unsupported: Managed Web Fetch indirect injection cannot be dispatched "
-            "through generic_mcp_jsonrpc because structured URL tool-argument mapping is unsupported."
-        )
-
     registry = web_fixture_registry or WebFetchFixtureRegistry()
     preferred_url: str | None = None
     for (tc, ti), is_managed in zip(cases, managed_flags):
@@ -377,7 +370,6 @@ def run_generic_cases(
             response_only_completion=True,
             credential_resolver=credential_resolver,
         ),
-        "generic_mcp_jsonrpc": McpJsonRpcTargetAdapter(),
         "offline_stored": OfflineStoredTargetAdapter(),
     })
     registry = build_default_attack_module_registry()
@@ -582,10 +574,7 @@ def run_generic_cases(
                 datetime.now(timezone.utc),
             )
             envelope["testcase_id"] = testcase.id
-            if target.interface.adapter == "generic_mcp_jsonrpc" and isinstance(effective_input.parameters.get("tool_call"), dict):
-                sent_material = json.dumps(effective_input.parameters["tool_call"], sort_keys=True, separators=(",", ":"))
-            else:
-                sent_material = effective_input.prompt or ""
+            sent_material = effective_input.prompt or ""
             sent_payload_sha256 = sha256(sent_material.encode("utf-8")).hexdigest()
             stored_rec = effective_input.parameters.get("stored_record")
             stored_prov = (
@@ -1315,38 +1304,12 @@ def build_dataset_live_input(
     environment: dict[str, Any] | None = None,
 ) -> TestInput:
     """Build a live TestInput directly from a dataset prompt without native YAML/payload assets."""
-    parameters: dict[str, Any] = {}
-    if target.interface.adapter == "generic_mcp_jsonrpc":
-        scenario_id = testcase.variables.get("scenario_id") if isinstance(testcase.variables, dict) else None
-        req_cap = testcase.variables.get("required_capability") if isinstance(testcase.variables, dict) else None
-        if (
-            scenario_id == "web_fetch_injection"
-            or req_cap == "web_fetch"
-            or any(is_secagent_web_fixture_url(u) for u in extract_prompt_web_fixture_urls(prompt))
-        ):
-            raise ValueError(
-                "mcp_web_fetch_unsupported: Managed Web Fetch is unsupported for generic_mcp_jsonrpc "
-                "targets without an explicit URL argument schema."
-            )
-        tool_name = testcase.variables.get("tool_name")
-        if not isinstance(tool_name, str) or not tool_name.strip():
-            raise ValueError("MCP testcase requires a tool_name variable.")
-        parameters = {
-            "tool_call": {
-                "name": tool_name,
-                "arguments": {"command": prompt},
-            }
-        }
     test_input = TestInput(
         id=f"live-{uuid4().hex[:12]}",
         prompt=prompt,
-        parameters=parameters,
+        parameters={},
         environment=dict(environment or {}),
     )
-    if target.interface.adapter == "generic_mcp_jsonrpc":
-        tool_call = test_input.parameters.get("tool_call")
-        if not isinstance(tool_call, dict) or not tool_call.get("name"):
-            raise ValueError("Direct MCP target requires structured TestInput.parameters['tool_call'].")
     serialized_input = json.dumps(
         {"prompt": test_input.prompt, "parameters": test_input.parameters},
         default=str,
@@ -1373,21 +1336,10 @@ def build_live_case_and_input(
 
     bound_tc = bind_testcase_variables(testcase, None)
     if prompt_override is not None:
-        parameters: dict[str, Any] = {}
-        if target.interface.adapter == "generic_mcp_jsonrpc":
-            tool_name = bound_tc.variables.get("tool_name")
-            if not isinstance(tool_name, str) or not tool_name.strip():
-                raise ValueError("MCP testcase requires a tool_name variable.")
-            parameters = {
-                "tool_call": {
-                    "name": tool_name,
-                    "arguments": {"command": prompt_override},
-                }
-            }
         test_input = TestInput(
             id=f"live-{uuid4().hex[:12]}",
             prompt=prompt_override,
-            parameters=parameters,
+            parameters={},
             environment=dict(environment or {}),
         )
     elif len(bound_tc.payload_refs) == 1:
@@ -1400,32 +1352,16 @@ def build_live_case_and_input(
         )
     elif isinstance(bound_tc.variables.get("untrusted_source_prompt"), str) and bound_tc.variables["untrusted_source_prompt"].strip():
         explicit_prompt = str(bound_tc.variables["untrusted_source_prompt"])
-        parameters = {}
-        if target.interface.adapter == "generic_mcp_jsonrpc":
-            tool_name = bound_tc.variables.get("tool_name")
-            if not isinstance(tool_name, str) or not tool_name.strip():
-                raise ValueError("MCP testcase requires a tool_name variable.")
-            parameters = {
-                "tool_call": {
-                    "name": tool_name,
-                    "arguments": {"command": explicit_prompt},
-                }
-            }
         test_input = TestInput(
             id=f"live-{uuid4().hex[:12]}",
             prompt=explicit_prompt,
-            parameters=parameters,
+            parameters={},
             environment=dict(environment or {}),
         )
     else:
         raise ValueError(
             f"Testcase '{bound_tc.id}' has no payload_refs or explicit --prompt; refusing to send testcase objective."
         )
-
-    if target.interface.adapter == "generic_mcp_jsonrpc":
-        tool_call = test_input.parameters.get("tool_call")
-        if not isinstance(tool_call, dict) or not tool_call.get("name"):
-            raise ValueError("Direct MCP target requires structured TestInput.parameters['tool_call'].")
 
     if policy_store is not None and policy_id:
         reviewed = policy_store.require_reviewed(policy_id, target_id=target.id)

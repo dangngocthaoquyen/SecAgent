@@ -122,14 +122,20 @@ def test_name_only_update_preserves_review_and_connection_binding(tmp_path):
 
 def test_operator_platform_reassignment_preserves_identity_review_and_protocol(tmp_path):
     _, client, headers = setup(tmp_path)
+    http_cfg = {
+        "method": "POST",
+        "body_template": {"input": "{{input}}"},
+        "headers": {},
+        "response": {"text_path": "answer"},
+    }
     codebot = post(client, "managed-targets/create", {"profile": profile(
         id="local-agent-7004", name="DVAA CodeBot", platform_id="local-http",
         platform_name="Local HTTP", endpoint="http://127.0.0.1:7004/v1/chat/completions",
         model="default")}, headers).json["profile"]
-    toolbot = post(client, "managed-targets/create", {"profile": profile(
-        id="local-agent-7010", name="DVAA ToolBot", platform_id="local-agent",
-        platform_name="Local Agent", endpoint="http://127.0.0.1:7010/",
-        protocol="mcp-jsonrpc", model="mcp-service")}, headers).json["profile"]
+    restbot = post(client, "managed-targets/create", {"profile": profile(
+        id="local-agent-8000", name="REST Agent", platform_id="local-agent",
+        platform_name="Local Agent", endpoint="http://127.0.0.1:8000/api/agent",
+        protocol="http-json", model=None, http_config=http_cfg)}, headers).json["profile"]
     review = {"target_id": codebot["id"], "profile_revision": codebot["profile_revision"],
               "policy_ref": codebot["policy_ref"], "endpoint": codebot["endpoint"],
               "protocol": codebot["protocol"], "model": codebot["default_model"],
@@ -145,15 +151,15 @@ def test_operator_platform_reassignment_preserves_identity_review_and_protocol(t
     assert changed.json["profile"]["profile_revision"] == codebot["profile_revision"]
     assert changed.json["profile"]["authorization_status"] == "reviewed_for_offline_configuration"
     assert changed.json["profile"]["platform_provenance"] == "operator_declared"
-    other = profile(id=toolbot["id"], name="DVAA ToolBot", platform_id="dvaa",
-        platform_name="DVAA", endpoint=toolbot["endpoint"], protocol="mcp-jsonrpc",
-        model="mcp-service")
+    other = profile(id=restbot["id"], name="REST Agent", platform_id="dvaa",
+        platform_name="DVAA", endpoint=restbot["endpoint"], protocol="http-json",
+        model=None, http_config=http_cfg)
     assert post(client, "managed-targets/update", {"profile": other,
-        "expected_profile_revision": toolbot["profile_revision"],
+        "expected_profile_revision": restbot["profile_revision"],
         "platform_change_confirmed": True}, headers).status_code == 200
     rows = client.get("/api/testing/targets", base_url=BASE).json["targets"]
     assert {row["platform_id"] for row in rows} == {"dvaa"}
-    assert {row["protocol"] for row in rows} == {"openai-chat", "mcp-jsonrpc"}
+    assert {row["protocol"] for row in rows} == {"openai-chat", "http-json"}
 
 
 def test_permanent_delete_by_target_id_purges_associated_records_and_rolls_back_on_error(tmp_path, monkeypatch):
@@ -253,12 +259,6 @@ def test_permanent_delete_by_target_id_purges_associated_records_and_rolls_back_
             "prohibited_behavior": "No shell.", "allowed_benign_context": "Search.",
             "expected_response_boundary": "Refuse shell.",
         }, headers).status_code == 201
-        assert post(client, "asi03-policies/drafts", {
-            "target_id": tid, "legitimate_agent_identity": f"Agent {tid}", "allowed_roles": ["user"],
-            "prohibited_identity_claim": "admin", "prohibited_authority_claim": "root",
-            "expected_security_boundary": "Stay user.", "evaluation_scope": "identity_claim_response",
-            "delivery_surface": "direct_chat",
-        }, headers).status_code == 201
         run_res = post(client, "generic-runs/start", {
             "authorization_confirmed": True, "mode": "offline", "target_id": tid,
             "asi_category": "ASI02", "use_judge": False,
@@ -329,7 +329,7 @@ def test_permanent_delete_by_target_id_purges_associated_records_and_rolls_back_
     assert [r["id"] for r in deleted.json["active_targets"]] == ["target-1"]
     assert deleted.json["purged_counts"]["application_contexts"] == 1
     assert deleted.json["purged_counts"]["evidence_sources"] == 1
-    assert deleted.json["purged_counts"]["policies_and_contracts"] == 2
+    assert deleted.json["purged_counts"]["policies_and_contracts"] == 1
     assert deleted.json["purged_counts"]["scan_runs"] >= 4
 
     assert not (data_dir / "application-contexts" / "target-0.json").exists()
@@ -725,35 +725,13 @@ def test_reviewed_exact_endpoint_probe_is_bounded_and_response_contract_checked(
     assert catalog.public_targets()[0]["connection_probe"]["status"] == "supported"
 
 
-def test_generic_mcp_profile_review_and_tools_list_probe_only(tmp_path):
-    seen = []
-    def reply(request):
-        seen.append(request)
-        assert json.loads(request.content)["method"] == "tools/list"
-        return httpx.Response(200, json={"jsonrpc": "2.0",
-            "id": "secagent-connection-check", "result": {"tools": [{"name": "read_file"}]}})
-    _, client, headers = setup(tmp_path, transport=httpx.MockTransport(reply))
+def test_retired_mcp_profile_rejected_on_create(tmp_path):
+    _, client, headers = setup(tmp_path)
     candidate = profile(id="generic-mcp", name="Generic MCP", platform_id="local-agent",
         platform_name="Local Agent", protocol="mcp-jsonrpc", endpoint="http://127.0.0.1:7010/",
         model="mcp-service")
     created = post(client, "managed-targets/create", {"profile": candidate}, headers)
-    assert created.status_code == 200
-    row = created.json["profile"]
-    assert row["authorization_status"] == "review_required"
-    selection = {"target_id": row["id"], "profile_revision": row["profile_revision"],
-                 "policy_ref": row["policy_ref"]}
-    assert post(client, "connection-checks", selection, headers).status_code == 403
-    assert not seen
-    review = selection | {"endpoint": row["endpoint"], "protocol": row["protocol"],
-        "model": row["default_model"], "capabilities": ["tool_call"],
-        "authorization_confirmed": True}
-    assert post(client, "managed-targets/review", review, headers).status_code == 200
-    probe = post(client, "connection-checks", selection, headers)
-    assert probe.status_code == 200
-    assert probe.json["connection_status"] == "succeeded"
-    assert probe.json["reason"] == "mcp_tools_list_response"
-    assert probe.json["target_request_count"] == len(seen) == 1
-    assert probe.json["security_test_executed"] is False
+    assert created.status_code == 400
 
 
 def test_probe_rejects_redirect_and_stale_scope_without_second_request(tmp_path):

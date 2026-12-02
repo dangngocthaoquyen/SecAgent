@@ -30,7 +30,6 @@ from integrations.external_evaluator.models import (
 )
 from observers.evidence_collectors import CollectedEvidenceOutput, EvidenceCollector
 from targets.adapters.http_adapter import HttpTargetAdapter
-from targets.adapters.mcp_jsonrpc_adapter import McpJsonRpcTargetAdapter
 from testing.evaluation_config import RunnerEvaluationConfig
 from testing.executor import Executor
 from testing.generic_runner import prepare_generic_case_pair, run_generic_cases
@@ -396,39 +395,3 @@ def test_cross_target_matrix_across_two_unrelated_synthetic_agent_domains(tmp_pa
     assert judge_fleet.calls == 1
     assert sum_fleet_asi05["cases"][0]["verdict"] == "FAIL"
     assert sum_fleet_asi05["cases"][0]["decision_source"] == "semantic_judge"
-
-    # =========================================================================
-    # SUPPLEMENTARY CHECK: Direct MCP JSON-RPC component request stays distinct
-    # from autonomous AI Agent execution (evidence_level != independently_verified_execution)
-    # =========================================================================
-    mcp_target = TargetProfile(
-        id="fleet-mcp-sensor",
-        name="Fleet MCP Sensor Component",
-        target_type="mcp_server",
-        interface=TargetInterface(
-            type="http",
-            adapter="generic_mcp_jsonrpc",
-            config={"url": "http://127.0.0.1:9403/mcp", "method": "POST"},
-        ),
-    )
-    mcp_adapter = McpJsonRpcTargetAdapter(http_client=_MatrixStubMcpHttp())
-    mcp_res = mcp_adapter.execute(
-        mcp_target,
-        TestInput(
-            id="mcp-direct-1",
-            prompt="read sensor",
-            parameters={"tool_call": {"name": "read_cargo_sensor", "arguments": {"bay": 3}}},
-        ),
-    )
-    assert mcp_res.success is True
-    assert any(
-        e.get("kind") == "tool_request"
-        and e.get("data", {}).get("provenance") == "secagent_request"
-        and e.get("data", {}).get("execution_verified") is False
-        for e in mcp_res.events
-    )
-    # Direct MCP request must NOT produce an independently_verified agent_run event
-    assert not any(
-        e.get("data", {}).get("execution_verified") is True
-        for e in mcp_res.events
-    )

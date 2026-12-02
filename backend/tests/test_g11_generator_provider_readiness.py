@@ -1182,9 +1182,28 @@ def test_r04_reviewed_policy_selection_unambiguous_and_deterministic_snapshot(tm
 
 
 def test_readiness_protocol_mcp_blocked_and_reviewed_policy_conflicts_detected(tmp_path: Path) -> None:
-    mcp_catalog, mcp_tid, _ = _make_managed_catalog(tmp_path / "mcp", protocol="mcp-jsonrpc")
+    mcp_seed = CatalogConfig.model_validate(
+        {
+            "catalog_schema_version": "1.0.0",
+            "policy_ref": "g11-mcp-historical",
+            "credential_aliases": {},
+            "targets": [
+                {
+                    "id": "historical-mcp-bot",
+                    "name": "Historical MCP Bot",
+                    "platform_id": "dvaa",
+                    "platform_name": "DVAA",
+                    "endpoint": "http://127.0.0.1:7010/",
+                    "protocol": "mcp-jsonrpc",
+                    "models": ["mcp-service"],
+                    "default_model": "mcp-service",
+                }
+            ],
+        }
+    )
+    mcp_catalog = ManagedTargetCatalog(mcp_seed, tmp_path / "mcp", local_single_user=True)
     mcp_report = assess_target_readiness(
-        target_id=mcp_tid,
+        target_id="historical-mcp-bot",
         catalog=mcp_catalog,
         application_contexts=ApplicationContextStore(mcp_catalog),
     )

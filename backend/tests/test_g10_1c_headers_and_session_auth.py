@@ -37,7 +37,6 @@ from workflow.api import create_app
 from workflow.catalog import make_profile, serialize_preset_for_revision
 from workflow.dataset_repository import DatasetRepository
 from workflow.dispatch import ControlledDispatcher
-from workflow.generic_imported_batch import GenericImportedBatchWorkflow
 from workflow.management import ManagedTargetCatalog
 from workflow.models import CatalogConfig, HttpContractConfig, Preset, SessionAuthReference
 from workflow.response_policies import ResponsePolicyDraft, ResponsePolicyStore
@@ -176,12 +175,6 @@ def _build_env(
             operator_secret=OPERATOR_SECRET,
             transport=None,
         )
-        imported_svc = GenericImportedBatchWorkflow(
-            dispatcher,
-            DatasetRepository(managed_dir),
-            execution_mode="both",
-            mock_live_transport=probe_transport if isinstance(probe_transport, httpx.MockTransport) else None,
-        )
     policy_store = ResponsePolicyStore(managed_dir / "response_policies")
     gen_service = GenericRunService(
         catalog=catalog,
@@ -197,7 +190,6 @@ def _build_env(
         operator_secret=OPERATOR_SECRET,
         local_single_user=True,
         dispatcher=dispatcher,
-        batch_service=imported_svc,
         discovery_transport=discovery_transport,
         generic_run_service=gen_service,
     )

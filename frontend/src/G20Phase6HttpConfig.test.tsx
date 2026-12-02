@@ -53,6 +53,8 @@ const mcpPreset: TargetPreset = {
   ...preset,
   id: 'dvaa-toolbot',
   name: 'DVAA ToolBot',
+  authorization_status: 'retired_protocol',
+  protocol_retired: true,
   protocol: 'mcp-jsonrpc',
   endpoint: 'http://127.0.0.1:7010/',
   default_model: 'toolbot',
@@ -63,16 +65,22 @@ const mcpPreset: TargetPreset = {
   request_mapping: 'mcp-tools-call-v1',
   response_parser: 'mcp-jsonrpc-result-v1',
   capabilities: ['tool_call'],
+  connection_probe: {
+    status: 'unsupported',
+    reason: 'mcp_protocol_retired',
+    active_probe_authorized: false,
+    security_execution_authorized: false,
+  },
 };
 
 describe('G20 Phase 6 HTTP target labels, timeouts, and configuration clarity', () => {
   it('formats canonical protocol labels consistently', () => {
     expect(formatTargetProtocolLabel('openai-chat')).toBe('HTTP Chat');
     expect(formatTargetProtocolLabel('http-json')).toBe('HTTP JSON');
-    expect(formatTargetProtocolLabel('mcp-jsonrpc')).toBe('MCP');
+    expect(formatTargetProtocolLabel('mcp-jsonrpc')).toBe('Historical MCP (Retired)');
   });
 
-  it('displays accurate protocol labels in SecurityScanWizard for openai-chat, http-json, and mcp-jsonrpc', async () => {
+  it('displays accurate protocol labels in SecurityScanWizard and disables retired historical mcp-jsonrpc targets', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = String(input);
       if (url.endsWith('/api/testing/health')) {
@@ -101,7 +109,6 @@ describe('G20 Phase 6 HTTP target labels, timeouts, and configuration clarity', 
             protocols: [
               { id: 'openai-chat', state: 'supported' },
               { id: 'http-json', state: 'supported' },
-              { id: 'mcp-jsonrpc', state: 'supported' },
               { id: 'a2a', state: 'unsupported' },
             ],
             credential_aliases: [],
@@ -123,10 +130,13 @@ describe('G20 Phase 6 HTTP target labels, timeouts, and configuration clarity', 
 
     const select = await screen.findByLabelText(/Select Saved Target/i);
     await waitFor(() => {
-      const options = Array.from((select as HTMLSelectElement).options).map(o => o.textContent);
+      const optionEls = Array.from((select as HTMLSelectElement).options);
+      const options = optionEls.map(o => o.textContent);
       expect(options).toContain('DVAA ResearchBot (HTTP Chat · http://127.0.0.1:7015/v1/chat/completions)');
       expect(options).toContain('Custom REST Agent (HTTP JSON · http://127.0.0.1:8000/api/agent/runs)');
-      expect(options).toContain('DVAA ToolBot (MCP · http://127.0.0.1:7010/)');
+      expect(options).toContain('DVAA ToolBot (Historical MCP (Retired) · http://127.0.0.1:7010/)');
+      const mcpOpt = optionEls.find(o => o.value === 'dvaa-toolbot');
+      expect(mcpOpt?.disabled).toBe(true);
     });
 
     // Selecting http-json shows HTTP JSON label without trailing dot when default_model is empty
@@ -136,7 +146,7 @@ describe('G20 Phase 6 HTTP target labels, timeouts, and configuration clarity', 
     expect(summary.textContent).not.toContain('http-json ·');
   });
 
-  it('enforces canonical protocol timeout bounds (1-120 openai-chat, 1-600 http-json, 1-60 mcp) and labels in TargetManager', async () => {
+  it('enforces canonical HTTP protocol timeout bounds (1-120 openai-chat, 1-600 http-json) and excludes mcp-jsonrpc from creation in TargetManager', async () => {
     const validate = vi.spyOn(testingApi, 'validateManaged').mockResolvedValue(true);
 
     render(
@@ -150,13 +160,15 @@ describe('G20 Phase 6 HTTP target labels, timeouts, and configuration clarity', 
       />,
     );
 
-    // Target list rows use canonical protocol labels
+    // Target list rows use canonical protocol labels (including read-only historical MCP)
     expect(screen.getByText('HTTP Chat')).toBeInTheDocument();
     expect(screen.getByText('HTTP JSON')).toBeInTheDocument();
-    expect(screen.getByText('MCP')).toBeInTheDocument();
+    expect(screen.getByText('Historical MCP (Retired)')).toBeInTheDocument();
 
-    // Open Add Target form: default openai-chat has max=120
+    // Open Add Target form: default openai-chat has max=120, and mcp-jsonrpc is not selectable
     fireEvent.click(screen.getByRole('button', { name: 'Add Target' }));
+    const protocolSelect = screen.getByLabelText('Protocol') as HTMLSelectElement;
+    expect(Array.from(protocolSelect.options).map(o => o.value)).toEqual(['openai-chat', 'http-json']);
     const timeoutInput = screen.getByLabelText(/Timeout \(seconds, 1–120\)/) as HTMLInputElement;
     expect(timeoutInput.max).toBe('120');
 
@@ -178,19 +190,13 @@ describe('G20 Phase 6 HTTP target labels, timeouts, and configuration clarity', 
       ),
     );
 
-    // Switching to mcp-jsonrpc clamps to 60 and shows 1-60 limit
-    fireEvent.change(screen.getByLabelText('Protocol'), { target: { value: 'mcp-jsonrpc' } });
-    const mcpTimeoutInput = screen.getByLabelText(/Timeout \(seconds, 1–60\)/) as HTMLInputElement;
-    expect(mcpTimeoutInput.max).toBe('60');
-    expect(mcpTimeoutInput.value).toBe('60');
-
     // Switching to http-json exposes 1-600 limit
-    fireEvent.change(screen.getByLabelText('Protocol'), { target: { value: 'http-json' } });
+    fireEvent.change(protocolSelect, { target: { value: 'http-json' } });
     const restTimeoutInput = screen.getByLabelText(/HTTP request timeout \(seconds, 1–600\)/) as HTMLInputElement;
     expect(restTimeoutInput.max).toBe('600');
   });
 
-  it('clarifies saved live scan timeout vs legacy draft validation in TargetConfiguration', async () => {
+  it('clarifies saved live scan timeout vs target draft validation in TargetConfiguration', async () => {
     vi.spyOn(testingApi, 'health').mockResolvedValue({
       nonce: 'n'.repeat(43),
       managementEnabled: true,
@@ -221,7 +227,7 @@ describe('G20 Phase 6 HTTP target labels, timeouts, and configuration clarity', 
       screen.getByText(/Live scans and connection probes use the saved profile timeout \(90s\)/i),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/validate legacy target drafts only/i),
+      screen.getByText(/validate target drafts only/i),
     ).toBeInTheDocument();
   });
 });

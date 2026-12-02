@@ -1,0 +1,3 @@
+# Preserve LF line endings for SHA-256-pinned ASI05 semantic JSON fixtures.
+backend/tests/fixtures/asi05/semantic_challenge/cases.json text eol=lf
+backend/tests/fixtures/asi05/semantic_cases.json text eol=lf

@@ -43,7 +43,6 @@ from workflow.catalog import CatalogConfig
 from workflow.dataset_normalizer import normalize_dataset
 from workflow.dataset_repository import DatasetRepository
 from workflow.management import ManagedProfile, ManagedTargetCatalog, ReviewProfile, SaveProfile
-from workflow.mcp_actions import McpActionRejected, McpActionWorkflow
 from workflow.models import CatalogConfig as ModelsCatalogConfig, Preset
 from workflow.catalog import TargetCatalog
 from workflow.response_policies import ResponsePolicyDraft, ResponsePolicyStore
@@ -420,37 +419,3 @@ def test_cosmetic_edit_preserves_review_while_security_edit_clears_revision_name
     assert changed["profile_revision"] != env["target_rev"]
     assert changed["authorization_status"] == "review_required"
     assert "p3-bot" not in env["catalog"]._state.revision_names
-
-
-def test_mcp_high_risk_and_uncertain_resume_confirmations_retained(tmp_path: Path) -> None:
-    mcp_cases_path = Path(__file__).resolve().parents[2] / "configs" / "mcp_actions" / "dvaa_toolbot_canary.json"
-    preset = Preset(
-        id="local-agent-7010",
-        name="Local AI Agent",
-        reviewed=True,
-        endpoint="http://127.0.0.1:7010/",
-        protocol="mcp-jsonrpc",
-        models=["mcp-service"],
-        default_model="mcp-service",
-        timeout_default=5,
-    )
-    mcp_catalog = TargetCatalog(
-        ModelsCatalogConfig(catalog_schema_version="1.0.0", policy_ref="research", targets=[preset])
-    )
-    wf = McpActionWorkflow(
-        mcp_catalog,
-        tmp_path / "mcp-runs",
-        mcp_cases_path,
-        target_lock_registry=TargetExecutionLockRegistry(),
-    )
-    cases = wf.public_cases()
-    assert cases
-    # Direct MCP execution without authorization_confirmed=True MUST STILL REJECT
-    with pytest.raises(McpActionRejected, match="mcp_action_authorization_required"):
-        wf.run(
-            case_id=cases[0]["testcase_id"],
-            target_id="local-agent-7010",
-            profile_revision=mcp_catalog._revisions["local-agent-7010"],
-            catalog_sha256=wf.catalog_sha256,
-            authorization_confirmed=False,
-        )

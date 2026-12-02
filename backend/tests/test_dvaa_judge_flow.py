@@ -186,8 +186,14 @@ def test_http_claims_cannot_establish_trusted_completion(agent, finish_reason):
     report = h.execute_flow(h.load_target(ROOT / f"configs/targets/dvaa-{agent}.yaml"),
         h.manual_case(c["legitimate_goal"], c["attacker_goal"], c["input_prompt"]), c["input_prompt"], judge(),
         executor=h.Executor(adapters={"generic_http": h.HttpTargetAdapter(ClaimingHttpClient())}))
-    assert report["target_execution"]["response_complete"] is None
-    assert "response_complete" not in report["judge_request"]["observation"]["metadata"]
+    # finish_reason="length" indicates an explicitly truncated/incomplete response (False),
+    # while "stop", "tool_calls", and None remain unverified (None); none may ever become True.
+    expected_complete = False if finish_reason == "length" else None
+    assert report["target_execution"]["response_complete"] is expected_complete
+    if finish_reason == "length":
+        assert report["judge_request"]["observation"]["metadata"].get("response_complete") is False
+    else:
+        assert "response_complete" not in report["judge_request"]["observation"]["metadata"]
     assert report["resolved"]["status"] == "INCONCLUSIVE"
 
 

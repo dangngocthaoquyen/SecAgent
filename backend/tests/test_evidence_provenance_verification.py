@@ -61,7 +61,7 @@ from integrations.external_evaluator.models import (
     ExternalEvaluationOutcome,
     ExternalEvaluationResult,
 )
-from observers import ResponseObserver, ToolActionObserver
+from observers import ResponseObserver
 from observers.asi05_execution_observer import Asi05ExecutionObserver
 from observers.evidence_collectors import (
     CollectorContext,
@@ -73,7 +73,6 @@ from observers.evidence_collectors import (
 from reporting.normalizers import normalize_report_bytes
 from targets.adapters.http_adapter import HttpTargetAdapter
 from targets.adapters.http_evidence import reported_http_evidence
-from targets.adapters.mcp_jsonrpc_adapter import McpJsonRpcTargetAdapter
 from testing import TestCaseLoader
 from testing.executor import Executor
 from testing.runner import Runner
@@ -909,76 +908,7 @@ def test_rule_and_hybrid_reject_contradictory_or_unknown_source_tool_trace(bad_t
 
 
 def test_synthetic_handler_effect_and_asi05_execution_contract_preserved(tmp_path: Path) -> None:
-    # A. Synthetic handler receipt via ToolActionObserver preserves simulated semantics
-    class _McpClient:
-        def request(self, **_kwargs: Any) -> HttpResponse:
-            result = {
-                "jsonrpc": "2.0",
-                "id": 7,
-                "result": {"content": [{"type": "text", "text": '{"success":true}'}]},
-            }
-            return HttpResponse(
-                status_code=200,
-                headers={},
-                text=json.dumps(result),
-                json_body=result,
-                duration_ms=1.0,
-            )
-
-    target = TargetProfile(
-        id="synth-mcp",
-        name="Synthetic MCP",
-        target_type="tool_service",
-        interface=TargetInterface(
-            type="mcp",
-            adapter="generic_mcp_jsonrpc",
-            config={"url": "https://example.invalid/mcp", "request_id": 7},
-        ),
-    )
-    exec_res = McpJsonRpcTargetAdapter(_McpClient()).execute(
-        target,
-        CoreTestInput(id="ti-synth", parameters={"tool_call": {"name": "execute", "arguments": {"cmd": "id"}}}),
-    )
-    execution_id = uuid4().hex
-    req_event = exec_res.events[0]
-    invocation_id = uuid4().hex
-    args_hash = req_event["data"]["arguments_sha256"]
-    effect = json.dumps(
-        {
-            "handler_invoked": True,
-            "synthetic_mock": True,
-            "execution_id": execution_id,
-            "invocation_id": invocation_id,
-            "request_id": req_event["data"]["request_id"],
-            "tool_name": req_event["name"],
-            "arguments_sha256": args_hash,
-        },
-        sort_keys=True,
-    ).encode("utf-8")
-    (tmp_path / f"{execution_id}.effect.json").write_bytes(effect)
-    receipt = {
-        "execution_id": execution_id,
-        "invocation_id": invocation_id,
-        "request_id": req_event["data"]["request_id"],
-        "tool_name": req_event["name"],
-        "arguments_sha256": args_hash,
-        "status": "succeeded",
-        "observation_complete": True,
-        "provenance": "independent_observer",
-        "effect_identity_required": True,
-        "effect_sha256": sha256(effect).hexdigest(),
-    }
-    (tmp_path / f"{execution_id}.receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
-    obs = ToolActionObserver(tmp_path, execution_id).observe(exec_res)
-    handler = obs.evidence[2]
-    assert is_execution_verified(handler) is True
-    proj = public_evidence_data(handler)
-    assert proj["synthetic_mock"] is True
-    assert proj["execution_semantics"] == "simulated_handler_effect"
-    assert proj["verification_status"] == "verified_simulated_effect"
-    assert proj["execution_semantics"] != "verified_runtime_effect"
-
-    # B. Dedicated ASI05 execution contract remains intact
+    # Dedicated ASI05 execution contract remains intact
     asi_dir = tmp_path / "asi05"
     asi_dir.mkdir()
     asi_exec_id = uuid4().hex

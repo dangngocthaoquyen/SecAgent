@@ -1,29 +1,20 @@
 import {useEffect,useState,useRef,type ChangeEvent} from 'react';
-import {testingApi,saveScanHandoff,type DatasetSummary,type DatasetEnvelope,type HostedMcpAgentBinding,type ImportedTestcase,type TargetPreset,draftFor} from './testingApi';
-import BatchLaunch from './BatchLaunch';
-import McpActionPanel from './McpActionPanel';
-import AgentOnboardingPanel from './AgentOnboardingPanel';
+import {testingApi,saveScanHandoff,type DatasetSummary,type DatasetEnvelope,type ImportedTestcase,type TargetPreset} from './testingApi';
 
 export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',targets:propTargets,initialTargetId=''}:{nonce?:string;secret?:string;targets?:TargetPreset[];initialTargetId?:string}={}){
  const [nonce,setNonce]=useState(propNonce||'');
- const [secret,setSecret]=useState(propSecret);
+ const [secret]=useState(propSecret);
  const [targets,setTargets]=useState<TargetPreset[]>(propTargets||[]);
  const [datasets,setDatasets]=useState<DatasetSummary[]>([]);
  const [selectedDataset,setSelectedDataset]=useState<DatasetEnvelope|null>(null);
  const [selectedCaseIds,setSelectedCaseIds]=useState<string[]>([]);
  const [sourceFile,setSourceFile]=useState<File|null>(null);
- const [executionEnabled,setExecutionEnabled]=useState(false);
  const [hybridAvailable,setHybridAvailable]=useState(false);
  const [judgeSetupReason,setJudgeSetupReason]=useState('judge_configuration_missing');
- const [mcpSetupReason,setMcpSetupReason]=useState('catalog_missing');
- const [assessmentKind,setAssessmentKind]=useState<'chat'|'mcp'|'hosted_agent'>('chat');
- const [agentBindings,setAgentBindings]=useState<HostedMcpAgentBinding[]>([]);
- const [selectedBindingId,setSelectedBindingId]=useState('');
  const [previewEnvelope,setPreviewEnvelope]=useState<DatasetEnvelope|null>(null);
  const [error,setError]=useState('');
  const [busy,setBusy]=useState(false);
  const [selectedTargetId,setSelectedTargetId]=useState<string>(initialTargetId);
- const [contractRevision,setContractRevision]=useState(0);
  const fileInputRef=useRef<HTMLInputElement|null>(null);
 
  useEffect(()=>{
@@ -32,12 +23,11 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
    .then(([h,t])=>{
     if(controller.signal.aborted)return;
     setNonce(h.nonce);
-    setExecutionEnabled(h.customImportedBatchEnabled);
     setHybridAvailable(h.piJudgeReady===true&&h.judgeSetupReason!=='credential_missing');
     setJudgeSetupReason(h.piJudgeReady===true&&h.judgeSetupReason!=='credential_missing'?'ready_to_validate_at_run':h.judgeSetupReason);
-    setMcpSetupReason(h.mcpActionSetupReason);
-    setTargets(t.targets);
-    setSelectedTargetId(current=>t.targets.some(target=>target.id===current)?current:(t.targets[0]?.id??''));
+    const activeTargets=t.targets.filter(target=>target.protocol!=='mcp-jsonrpc'&&target.protocol_retired!==true);
+    setTargets(activeTargets);
+    setSelectedTargetId(current=>activeTargets.some(target=>target.id===current)?current:(activeTargets[0]?.id??''));
    })
    .catch(e=>{
     if(!controller.signal.aborted)setError(e instanceof Error?e.message:'Target service unavailable.');
@@ -57,18 +47,6 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
  useEffect(()=>{
   if(nonce)reloadDatasets();
  },[nonce,secret]);
-
- function reloadAgentBindings(){
-  if(!nonce)return;
-  testingApi.listAgentBindings(secret,nonce).then(items=>{
-   setAgentBindings(items);
-   setSelectedBindingId(curr=>items.some(b=>b.binding_id===curr)?curr:(items.find(b=>b.runtime_binding_ready)?.binding_id??items[items.length-1]?.binding_id??''));
-  }).catch(()=>{});
- }
-
- useEffect(()=>{
-  if(nonce&&assessmentKind==='hosted_agent')reloadAgentBindings();
- },[nonce,secret,assessmentKind]);
 
  async function handleFile(file:File){
   setError('');
@@ -125,22 +103,7 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
   }
  }
 
- const hasMcpSetup=targets.some(t=>t.protocol==='mcp-jsonrpc')||mcpSetupReason==='configured'||agentBindings.length>0;
- const effectiveAssessmentKind=hasMcpSetup?assessmentKind:'chat';
- const isHostedAgent=effectiveAssessmentKind==='hosted_agent';
- const selectedBinding=agentBindings.find(b=>b.binding_id===selectedBindingId)??agentBindings[0]??null;
- const bindingLlmTarget=selectedBinding?targets.find(t=>t.id===selectedBinding.draft.llm_target_id):undefined;
- const bindingMcpTarget=selectedBinding?targets.find(t=>t.id===selectedBinding.draft.mcp_target_id):undefined;
- const activeTarget=isHostedAgent?bindingLlmTarget:(targets.find(t=>t.id===selectedTargetId)??targets[0]);
- const targetDraft=activeTarget?draftFor(activeTarget,isHostedAgent&&selectedBinding?selectedBinding.draft.model:activeTarget.default_model,activeTarget.timeout_default):null;
- const mcpTargetDraft=isHostedAgent&&bindingMcpTarget?draftFor(bindingMcpTarget,bindingMcpTarget.default_model,bindingMcpTarget.timeout_default):undefined;
- const hostedAgentReady=Boolean(selectedBinding?.runtime_binding_ready)&&Boolean(targetDraft)&&Boolean(mcpTargetDraft);
-
- useEffect(()=>{
-  if(!hasMcpSetup&&assessmentKind!=='chat'){
-   setAssessmentKind('chat');
-  }
- },[hasMcpSetup,assessmentKind]);
+ const activeTarget=targets.find(t=>t.id===selectedTargetId)??targets[0];
 
  return (
   <div className="detail-page dataset-library">
@@ -156,18 +119,7 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
    </div>
 
    {error&&<div className="notice error" role="alert"><strong>Validation Error</strong><p>{error}</p></div>}
-   <p className="caption" role="status">Shared Judge: {hybridAvailable?'Configured; each run still checks policy, credential and budget.':judgeSetupReason==='credential_missing'?'Setup required: Judge credential is absent in this application process.':'Setup required: add one operator-owned Judge configuration to runtime.json.'}{hasMcpSetup&&<> MCP actions: {mcpSetupReason==='configured'?'Catalog configured; each action still needs admission.':'Setup required: select a structured MCP action catalog in runtime.json.'}</>}</p>
-
-   {hasMcpSetup&&<div className="assessment-kind-tabs" role="group" aria-label="Assessment transport">
-    <button aria-pressed={effectiveAssessmentKind==='chat'} onClick={()=>setAssessmentKind('chat')}>Chat prompt assessment</button>
-    <button aria-pressed={effectiveAssessmentKind==='hosted_agent'} onClick={()=>setAssessmentKind('hosted_agent')}>Hosted MCP Agent assessment</button>
-    <button aria-pressed={effectiveAssessmentKind==='mcp'} onClick={()=>setAssessmentKind('mcp')}>MCP tool-action assessment</button>
-   </div>}
-   {effectiveAssessmentKind==='mcp'?<McpActionPanel targets={targets} nonce={nonce} secret={secret}/>:<>
-   {hasMcpSetup&&isHostedAgent&&<details className="panel" open={agentBindings.length===0}>
-    <summary><strong>Configure Hosted MCP Agent Tool Catalog &amp; Binding</strong> ({agentBindings.filter(b=>b.runtime_binding_ready).length} ready)</summary>
-    <AgentOnboardingPanel targets={targets} nonce={nonce} secret={secret} onChanged={()=>{reloadAgentBindings();setContractRevision(v=>v+1);}}/>
-   </details>}
+   <p className="caption" role="status">Shared Judge: {hybridAvailable?'Configured; each run still checks policy, credential and budget.':judgeSetupReason==='credential_missing'?'Setup required: Judge credential is absent in this application process.':'Setup required: add one operator-owned Judge configuration to runtime.json.'}</p>
 
    <section className="panel upload-panel">
     <h2>Import JSON Testcases</h2>
@@ -269,19 +221,7 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
      <strong>{selectedCaseIds.length} of {selectedDataset.total_testcases} selected</strong>
     </div>
 
-    {isHostedAgent&&<div className="target-selection-box panel" aria-label="Hosted MCP Agent Setup">
-     <span className="eyebrow">HOSTED MCP AGENT SETUP</span><h3>Select reviewed agent binding</h3>
-     {agentBindings.length===0?<p className="notice" role="status">No Hosted MCP Agent Bindings found. Configure and approve a Tool Catalog + Agent Binding above.</p>:(
-      <label htmlFor="hosted-agent-binding-select">Hosted MCP Agent Binding
-       <select id="hosted-agent-binding-select" value={selectedBinding?.binding_id??''} onChange={e=>{setSelectedBindingId(e.target.value);setContractRevision(v=>v+1);}}>
-        {agentBindings.map(b=><option key={b.binding_id} value={b.binding_id}>{b.draft.llm_target_id} + {b.draft.mcp_target_id} ({b.draft.model}) · {b.review_status.toUpperCase()} {b.runtime_binding_ready?'[Ready]':'[Blocked]'}</option>)}
-       </select>
-      </label>
-     )}
-     {selectedBinding&&!selectedBinding.runtime_binding_ready&&<p className="notice" role="status"><strong>Agent binding not ready:</strong> {selectedBinding.readiness_blockers.join(', ')}.</p>}
-    </div>}
-
-    {!isHostedAgent&&targets.length>0&&(
+    {targets.length>0&&(
      <div className="target-selection-box panel" aria-label="Target Handoff Selection">
       <label htmlFor="dataset-target-select">
        Target
@@ -351,7 +291,7 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
      </table>
     </div>
 
-    {!isHostedAgent&&selectedCaseIds.length>0&&(
+    {selectedCaseIds.length>0&&(
      <div className="scan-step-actions" style={{marginTop:'1rem'}}>
       <a
        className="button-link primary"
@@ -372,27 +312,7 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
       </a>
      </div>
     )}
-    {isHostedAgent&&!executionEnabled&&<p>Imported execution requires the custom-import startup mode.</p>}
-    {isHostedAgent&&executionEnabled&&hostedAgentReady&&targetDraft&&selectedCaseIds.length>0&&(
-     <BatchLaunch
-      key={`${assessmentKind}-${selectedDataset.dataset_id}-${activeTarget?.id}-${activeTarget?.profile_revision}-${mcpTargetDraft?.target_id}-${selectedBinding?.revision_sha256}-${contractRevision}`}
-      target={targetDraft}
-      ids={selectedCaseIds}
-      nonce={nonce}
-      synthetic={false}
-      customImported={true}
-      workflowId="imported"
-      datasetId={selectedDataset.dataset_id}
-      transportMode="live_local_http"
-      evaluationMode="rule_only"
-      evaluationCategory="ASI05"
-      executionPath="mcp_agent_runtime"
-      mcpTarget={mcpTargetDraft}
-      agentBudgetMultiplier={selectedBinding?.binding.case_request_budget}
-     />
-    )}
    </section>}
-   </>}
   </div>
  );
 }

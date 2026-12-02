@@ -375,10 +375,10 @@ class TargetDraft(ClosedModel):
     profile_revision: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     policy_ref: Identifier
     endpoint: Annotated[str, StringConstraints(min_length=1, max_length=256)]
-    protocol: Literal["openai-chat", "http-json", "mcp-jsonrpc"]
+    protocol: Literal["openai-chat", "http-json"]
     method: Literal["POST"]
     model: ModelName | None = None
-    request_mapping: Literal["openai-chat-user-message-v1", "http-json-template-v1", "mcp-tools-call-v1"]
+    request_mapping: Literal["openai-chat-user-message-v1", "http-json-template-v1"]
     response_parser: Annotated[str, StringConstraints(min_length=1, max_length=256)]
     timeout_seconds: int = Field(ge=1, le=600)
     credential_alias: Identifier | None
@@ -387,9 +387,6 @@ class TargetDraft(ClosedModel):
     def coherent_protocol(self):
         if self.protocol == "openai-chat":
             if (self.request_mapping, self.response_parser) != ("openai-chat-user-message-v1", "choices.0.message.content") or self.model is None or self.timeout_seconds > 120:
-                raise ValueError("Protocol, request mapping and response parser differ.")
-        elif self.protocol == "mcp-jsonrpc":
-            if (self.request_mapping, self.response_parser) != ("mcp-tools-call-v1", "mcp-jsonrpc-result-v1") or self.model is None or self.timeout_seconds > 120:
                 raise ValueError("Protocol, request mapping and response parser differ.")
         else:
             if self.request_mapping != "http-json-template-v1" or not re.fullmatch(

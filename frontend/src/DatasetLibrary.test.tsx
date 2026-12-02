@@ -200,23 +200,18 @@ it('G20 P1.3: warns in ScanPreviewPanel when Rule-only is selected with zero rev
  expect(screen.getByTestId('rule-only-incomplete-coverage-warning')).toHaveTextContent('mix partial PASS-only / FAIL-only');
 });
 
-it('G20 P1 Final Closure: resets hosted MCP selection safely when zero MCP setup exists on rerender',async()=>{
- const mcpTarget={...preset,id:'mcp-1',name:'MCP Server',protocol:'mcp-jsonrpc' as const,endpoint:'http://127.0.0.1:7020/mcp'};
- let serveMcp=true;
+it('Phase 7B: never renders retired Hosted MCP or Direct MCP tabs even when historical mcp-jsonrpc targets exist',async()=>{
+ const mcpTarget={...preset,id:'mcp-1',name:'Historical MCP Server',protocol:'mcp-jsonrpc' as const,authorization_status:'retired_protocol' as const,protocol_retired:true,endpoint:'http://127.0.0.1:7020/mcp'};
  vi.spyOn(globalThis,'fetch').mockImplementation(async input=>{
   const url=String(input);
-  if(url.endsWith('/health'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',status:'ok',mode:'offline_configuration_only',target_network_access:false,validation_nonce:'n'.repeat(43),mcp_action_setup_reason:serveMcp?'configured':'catalog_missing'}));
-  if(url.endsWith('/targets'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',targets:serveMcp?[preset,mcpTarget]:[preset],protocols:[]}));
-  if(url.endsWith('/mcp-agent-bindings'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',bindings:[]}));
+  if(url.endsWith('/health'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',status:'ok',mode:'offline_configuration_only',target_network_access:false,validation_nonce:'n'.repeat(43)}));
+  if(url.endsWith('/targets'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',targets:[preset,mcpTarget],protocols:[]}));
   if(url.endsWith('/datasets'))return new Response(JSON.stringify({workflow_schema_version:'1.0.0',datasets:mockDatasets}));
   return new Response('{}',{status:404});
  });
- const {rerender}=render(<DatasetLibrary nonce={'n'.repeat(43)} targets={[preset,mcpTarget]}/>);
+ render(<DatasetLibrary nonce={'n'.repeat(43)} targets={[preset,mcpTarget]}/>);
  await screen.findByText('codebot_asi02.json');
- fireEvent.click(await screen.findByRole('button',{name:'Hosted MCP Agent assessment'}));
- expect(screen.getByText(/Configure Hosted MCP Agent Tool Catalog/)).toBeInTheDocument();
- serveMcp=false;
- rerender(<DatasetLibrary nonce={'n'.repeat(43)} targets={[preset]}/>);
- await waitFor(()=>expect(screen.queryByRole('button',{name:'Hosted MCP Agent assessment'})).not.toBeInTheDocument());
+ expect(screen.queryByRole('button',{name:'Hosted MCP Agent assessment'})).not.toBeInTheDocument();
+ expect(screen.queryByRole('button',{name:'MCP tool-action assessment'})).not.toBeInTheDocument();
  expect(screen.queryByText(/Configure Hosted MCP Agent Tool Catalog/)).not.toBeInTheDocument();
 });

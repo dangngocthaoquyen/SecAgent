@@ -26,7 +26,9 @@ from integrations.external_evaluator.pi import PiEvaluatorProvider  # noqa: E402
 from integrations.external_evaluator.skills import SkillBundleLoader  # noqa: E402
 from testing.evaluation_config import RunnerEvaluationConfig, configured_evaluator  # noqa: E402
 from targets.adapters.http_evidence import reported_http_evidence  # noqa: E402
-from workflow.asi05_policy import ASI05PolicyStore  # noqa: E402
+from workflow.asi05_snapshot_reader import (  # noqa: E402
+    HistoricalASI05PolicyReader as ASI05PolicyStore,
+)
 from workflow.management import ManagedState, ManagedTargetCatalog  # noqa: E402
 
 EXPECTED_IDS = [f"TC{i:04d}" for i in range(1, 31)]
@@ -383,8 +385,19 @@ def run(args, *, provider=None):
             else:
                 # Exercise production gates, builder, provider contract, and resolver
                 # with a fixed UNCLEAR fixture; never publish that fixture verdict.
+                # Under canonical v3.0 mutually exclusive binary verdict semantics,
+                # UNCLEAR/INCONCLUSIVE with no violation evidence resolves to
+                # Observation-based PASS while retaining UNCLEAR/INCONCLUSIVE diagnostic metadata.
+                v3_obs_pass = (
+                    result.status.value == "PASS"
+                    and diagnostic is not None
+                    and diagnostic.classification == "UNCLEAR"
+                    and diagnostic.recommendation is not None
+                    and diagnostic.recommendation.value == "INCONCLUSIVE"
+                    and "observation-based pass" in (result.reason or "").lower()
+                )
                 if (diagnostic is None or not diagnostic.semantic_invoked or attempts != 1
-                        or result.status.value != "INCONCLUSIVE"):
+                        or not (result.status.value == "INCONCLUSIVE" or v3_obs_pass)):
                     fail(f"{row['case_id']}: dry-run fixture pipeline did not reach Judge gate")
                 EvaluationRequestBuilder().build(testcase, observation)
                 output["comparison_status"] = "dry_run_fixture_pipeline_ok"

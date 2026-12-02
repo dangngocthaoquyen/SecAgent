@@ -142,9 +142,9 @@ export default function GeneratorConfigForm({
       {/* Readiness status and manual refresh (Target selection is rendered by unified Step 1) */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
         <div style={{ fontSize: 13, color: 'var(--muted)' }} aria-live="polite">
-          {selectedTarget && selectedTarget.protocol === 'mcp-jsonrpc' ? (
+          {selectedTarget && (selectedTarget.protocol === 'mcp-jsonrpc' || selectedTarget.protocol_retired) ? (
             <span role="alert" style={{ color: 'var(--fail)', fontWeight: 600 }}>
-              Protocol <code>mcp-jsonrpc</code> is blocked for natural-language prompt generation; choose an <code>openai-chat</code> or <code>http-json</code> target above.
+              Historical protocol <code>mcp-jsonrpc</code> is retired; choose an <code>openai-chat</code> or <code>http-json</code> target above.
             </span>
           ) : (
             <span>Setup check runs automatically on changes (read-only).</span>

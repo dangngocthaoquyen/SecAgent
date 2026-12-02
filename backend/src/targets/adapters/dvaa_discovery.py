@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 
 class DvaaEvidenceDiscoveryProvider:
-    _ports = {7004: "openai-chat", 7010: "mcp-jsonrpc"}
+    _ports = {7004: "openai-chat"}
     _sources = (
         ("DVAA Attack Log", "/api/attack-log", "attack_log", "request_identity_not_guaranteed"),
         ("DVAA Sandbox Command Log", "/api/sandbox/cmd-log", "command_log", "request_identity_not_guaranteed"),
@@ -16,10 +16,7 @@ class DvaaEvidenceDiscoveryProvider:
     )
 
     def preferred_protocol(self, *, origin: str, input_path: str) -> str | None:
-        """A port hint selects a safe metadata probe, never a capability claim."""
-        parts = urlsplit(origin)
-        if parts.hostname in {"127.0.0.1", "::1"} and parts.port == 7010 and input_path == "/":
-            return "mcp-jsonrpc"
+        """No protocol override; HTTP discovery determines supported external Agent endpoints."""
         return None
 
     def candidates(self, *, origin: str, endpoint: str | None, protocol: str,

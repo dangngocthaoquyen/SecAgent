@@ -107,7 +107,7 @@ const ASI_CODE_BY_CATEGORY: Record<string, string> = {
 const TARGET_PROTOCOL_LABELS: Record<string, string> = {
   'openai-chat': 'HTTP Chat',
   'http-json': 'HTTP JSON',
-  'mcp-jsonrpc': 'MCP',
+  'mcp-jsonrpc': 'Historical MCP (Retired)',
 };
 
 export function formatTargetProtocolLabel(protocol: string): string {

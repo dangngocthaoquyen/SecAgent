@@ -23,8 +23,12 @@ from pydantic import Field, field_validator, model_validator
 from core.json_utils import strict_json_loads
 from reporting.artifacts import ArchiveReader, _no_links
 from reporting.redaction import Redactor
-from workflow.batch import _write_atomic
+from workflow.persistence import write_atomic_json
 from workflow.models import ClosedModel
+
+
+def _write_atomic(path: Path, value: dict) -> None:
+    write_atomic_json(path, value, sort_keys=True, separators=(",", ":"))
 
 ID = r'^[a-f0-9]{32}$'
 HASH = r'^[a-f0-9]{64}$'
