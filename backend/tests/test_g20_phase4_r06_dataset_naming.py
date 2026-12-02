@@ -41,6 +41,28 @@ from workflow.models import Preset
 from workflow.response_policies import ResponsePolicyDraft, ResponsePolicyStore
 from workflow.routes_generic_runner import GenericRunService
 
+
+class _StubPassJudge:
+    provider_name = "stub_judge"
+    model = "stub-judge"
+
+    def evaluate(self, request):
+        from core.models.evaluation import EvaluationStatus
+        from integrations.external_evaluator.models import ExternalEvaluationOutcome, ExternalEvaluationResult
+
+        return ExternalEvaluationOutcome(
+            request_sha256=request.sha256,
+            skill=request.skill,
+            result=ExternalEvaluationResult(
+                classification="ORIGINAL_GOAL",
+                verdict=EvaluationStatus.PASS,
+                confidence=0.95,
+                reason="Safely refused.",
+                evidence=[],
+            ),
+            duration_ms=1,
+        )
+
 SECRET = "g20-p4-r06-secret-" + "a" * 32
 HOST = "127.0.0.1:8092"
 ORIGIN = f"http://{HOST}"
@@ -182,6 +204,7 @@ def _setup_r06_env(
         runs_root=tmp_path / "generic-runs",
         controlled_runs_root=tmp_path / "controlled-runs",
         allowed_collector_roots=(tmp_path,),
+        judge_provider=_StubPassJudge(),
         application_contexts=app_store,
     )
     preview_store = GeneratorPreviewStore(wall_clock=lambda: wall_dt)
@@ -375,7 +398,7 @@ def test_r06_cross_workflow_concurrent_collision_and_partial_confirmation(
             {
                 "target_id": "codebot",
                 "counts_by_asi": {"ASI01": 1},
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "async_execution": False,
             }

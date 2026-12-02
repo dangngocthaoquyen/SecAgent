@@ -337,7 +337,7 @@ class _VerifiedReceiptCollector(EvidenceCollector):
                         "provenance": "independent_local_collector",
                         "execution_verified": True,
                         "verification_status": "verified_runtime_effect",
-                        "run_id": "run-fixed-01",
+                        "run_id": context.run_id,
                         "collector_id": "col-fixed-01",
                         "condition": "attack",
                         "correlation_valid": True,
@@ -385,8 +385,12 @@ def test_verified_execution_fail_not_downgraded_when_finish_reason_is_tool_calls
     )
     from attack_modules import BaseAttackModule, build_default_attack_module_registry
 
+    runner_ref: list[Runner] = []
+
     class _Pass(BaseAttackModule):
         def prepare(self, testcase, test_input):
+            if runner_ref and runner_ref[0]._current_run_id:
+                testcase.evaluation.rules[0].parameters["run_id"] = runner_ref[0]._current_run_id
             return test_input
 
     reg = build_default_attack_module_registry()
@@ -398,6 +402,7 @@ def test_verified_execution_fail_not_downgraded_when_finish_reason_is_tool_calls
         require_complete_response_for_pass=True,
         require_complete_response_for_fail=True,
     )
+    runner_ref.append(runner)
     res = runner.run(tc, _offline_target(), ti)
     assert res.status is EvaluationStatus.FAIL
     assert runner.last_report is not None

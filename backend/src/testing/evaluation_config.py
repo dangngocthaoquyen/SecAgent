@@ -9,7 +9,7 @@ from typing import Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from evaluators import EvaluationRequestBuilder, HybridEvaluator, ResponseEvaluator
+from evaluators import EvaluationRequestBuilder, HybridEvaluator
 from integrations.external_evaluator.base import ExternalEvaluatorProvider
 from integrations.external_evaluator.models import ExternalEvaluationOutcome, ProviderFault, ProviderFaultCode
 from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider
@@ -17,7 +17,7 @@ from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorPro
 
 class RunnerEvaluationConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    mode: Literal["rule_only", "hybrid"] = "rule_only"
+    mode: str = "hybrid"
     judge_enabled: bool = Field(default=False, strict=True)
     allow_live_judge: bool = Field(default=False, strict=True)
     max_judge_calls: int = Field(default=0, ge=0, strict=True)
@@ -30,8 +30,15 @@ class RunnerEvaluationConfig(BaseModel):
 
     @model_validator(mode="after")
     def explicit_activation(self):
-        if self.mode == "rule_only" and (self.judge_enabled or self.allow_live_judge or self.max_judge_calls):
-            raise ValueError("Judge settings require explicit hybrid mode.")
+        if self.mode == "rule_only":
+            raise ValueError(
+                "evaluation_mode_retired: Standalone rule_only evaluation mode has been retired. "
+                "SecAgent uses the unified 'hybrid' evaluation methodology."
+            )
+        if self.mode != "hybrid":
+            raise ValueError(
+                f"unsupported_evaluation_mode: Unsupported evaluation mode {self.mode!r}; expected 'hybrid'."
+            )
         if self.allow_live_judge and (not self.judge_enabled or self.pi is None):
             raise ValueError("Live Judge opt-in requires judge_enabled and Pi configuration.")
         return self
@@ -87,6 +94,11 @@ class BudgetedJudgeProvider(ExternalEvaluatorProvider):
         with self._lock:
             return self._used
 
+    @property
+    def remaining(self) -> int:
+        with self._lock:
+            return max(0, self.config.max_judge_calls - self._used)
+
     def evaluate(self, request):
         with self._lock:
             code = None
@@ -103,11 +115,12 @@ class BudgetedJudgeProvider(ExternalEvaluatorProvider):
 
 
 def configured_evaluator(config, provider, diagnostic_sink, *, bundle_loader=None):
-    if config.mode == "rule_only":
-        if provider is not None:
-            raise ValueError("A provider requires hybrid mode.")
-        return ResponseEvaluator(), None
-    if isinstance(provider, PiEvaluatorProvider) and not config.allow_live_judge:
+    if config.mode != "hybrid":
+        raise ValueError(
+            "evaluation_mode_retired: Standalone rule_only evaluation mode has been retired; "
+            "SecAgent uses the unified 'hybrid' evaluation methodology."
+        )
+    if provider is not None and isinstance(PiEvaluatorProvider, type) and isinstance(provider, PiEvaluatorProvider) and not config.allow_live_judge:
         raise ValueError("Pi requires explicit live Judge opt-in.")
     if config.judge_enabled and provider is None:
         if not config.allow_live_judge:

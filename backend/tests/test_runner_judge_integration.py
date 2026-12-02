@@ -107,8 +107,8 @@ def test_rule_only_default_is_unchanged_and_never_constructs_pi(monkeypatch):
     result = run(runner, case(rules=[rule("FAIL")]))
     from observers import ResponseObserver
     assert result == ResponseEvaluator().evaluate(case(rules=[rule("FAIL")]), ResponseObserver().observe(executor.result))
-    assert runner.last_report["evaluation_mode"] == "rule_only"
-    assert runner.last_report["judge"] is None
+    assert runner.last_report["evaluation_mode"] == "hybrid"
+    assert runner.last_report["judge"]["semantic_invoked"] is False
 
 
 @pytest.mark.parametrize("verdict", ["PASS", "FAIL"])

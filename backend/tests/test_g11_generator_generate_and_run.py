@@ -144,17 +144,22 @@ class _FakeJudge(ExternalEvaluatorProvider):
         )
 
 
+_UNSET_JUDGE = object()
+
+
 def _setup_environment(
     tmp_path: Path,
     *,
     provider: _CountingMockProvider,
     review_target: bool = True,
     with_app_context: bool = True,
-    judge_provider: ExternalEvaluatorProvider | None = None,
+    judge_provider: Any = _UNSET_JUDGE,
     generic_run_service: Any | None = None,
     dataset_repo: DatasetRepository | None = None,
     capabilities: list[str] | None = None,
 ):
+    if judge_provider is _UNSET_JUDGE:
+        judge_provider = _FakeJudge(verdict=EvaluationStatus.PASS)
     data_dir = tmp_path / "operator-data"
     target_id = "chat-demo-01"
     endpoint = "http://127.0.0.1:9999/v1/chat/completions"
@@ -370,7 +375,7 @@ def test_g11_6_generate_and_run_end_to_end_and_provenance(tmp_path: Path, monkey
             "target_id": "chat-demo-01",
             "counts_by_asi": {"ASI01": 2},
             "language": "en",
-            "evaluation_mode": "rule_only",
+            "evaluation_mode": "hybrid",
             "authorization_confirmed": True,
             "dataset_name": "E2E G11.6 Dataset",
         }),
@@ -451,7 +456,7 @@ def test_g11_6_multi_asi_generate_and_run(tmp_path: Path, monkeypatch: pytest.Mo
         data=json.dumps({
             "target_id": "chat-demo-01",
             "counts_by_asi": {"ASI01": 1, "ASI02": 1, "ASI05": 1},
-            "evaluation_mode": "rule_only",
+            "evaluation_mode": "hybrid",
             "authorization_confirmed": True,
         }),
     )
@@ -491,7 +496,7 @@ def test_g11_6_partial_generation_stops_without_executing(tmp_path: Path, monkey
         data=json.dumps({
             "target_id": "chat-demo-01",
             "counts_by_asi": {"ASI01": 3},
-            "evaluation_mode": "rule_only",
+            "evaluation_mode": "hybrid",
             "authorization_confirmed": True,
         }),
     )
@@ -515,7 +520,7 @@ def test_g11_6_partial_generation_stops_without_executing(tmp_path: Path, monkey
         data=json.dumps({
             "target_id": "chat-demo-01",
             "counts_by_asi": {"ASI01": 3},
-            "evaluation_mode": "rule_only",
+            "evaluation_mode": "hybrid",
             "authorization_confirmed": True,
             "allow_partial_execution": True,
         }),
@@ -857,7 +862,7 @@ def test_g11_6_idempotency_rerun_and_resume_semantics(tmp_path: Path, monkeypatc
     payload = {
         "target_id": "chat-demo-01",
         "counts_by_asi": {"ASI01": 1},
-        "evaluation_mode": "rule_only",
+        "evaluation_mode": "hybrid",
         "authorization_confirmed": True,
         "submission_id": sub_id,
     }
@@ -976,7 +981,7 @@ def test_g11_6_mode2_and_mode3_preserved_on_main_app(tmp_path: Path, monkeypatch
             "target_id": "chat-demo-01",
             "dataset_id": saved_dataset_id,
             "asi_category": "auto",
-            "use_judge": False,
+            "use_judge": True,
             "authorization_confirmed": True,
         }),
     )
@@ -1161,7 +1166,7 @@ def test_g11_6_r01_no_silent_partial_execution_after_preflight(tmp_path: Path, m
         data=json.dumps({
             "target_id": "chat-demo-01",
             "counts_by_asi": {"ASI01": 2},
-            "evaluation_mode": "rule_only",
+            "evaluation_mode": "hybrid",
             "authorization_confirmed": True,
         }),
     )
@@ -1189,7 +1194,7 @@ def test_g11_6_r01_no_silent_partial_execution_after_preflight(tmp_path: Path, m
         data=json.dumps({
             "target_id": "chat-demo-01",
             "counts_by_asi": {"ASI01": 2},
-            "evaluation_mode": "rule_only",
+            "evaluation_mode": "hybrid",
             "authorization_confirmed": True,
             "allow_partial_execution": True,
         }),
@@ -1215,7 +1220,7 @@ def test_g11_6_r01_no_silent_partial_execution_after_preflight(tmp_path: Path, m
             "target_id": "chat-demo-01",
             "dataset_id": wf["dataset_id"],
             "asi_category": "auto",
-            "use_judge": False,
+            "use_judge": True,
             "authorization_confirmed": True,
         }),
     )
@@ -1248,7 +1253,7 @@ def test_g11_6_r02_observable_progress_during_generation_and_submission_recovery
     payload = {
         "target_id": "chat-demo-01",
         "counts_by_asi": {"ASI01": 1},
-        "evaluation_mode": "rule_only",
+        "evaluation_mode": "hybrid",
         "authorization_confirmed": True,
         "submission_id": sub_id,
         "async_execution": True,
@@ -1434,14 +1439,13 @@ def test_g11_6_r04_rerun_uses_actual_evaluation_mode_both_directions(
         fixtures={"ASI01": MockFixtureResponse(raw_text=_output_json("ASI01", [_candidate("R04 mode switch probe.")]))}
     )
 
-    # Direction A: initial rule_only -> rerun hybrid where Judge fails!
+    # Direction A (Addendum H16/H17): explicit rule_only is rejected with 400 evaluation_mode_retired (0 Generator calls)
     env_a = _setup_environment(tmp_path / "dir_a", provider=provider, judge_provider=fake_judge)
 
-    # Status exposes Judge readiness cleanly
     st = env_a["client"].get("/api/testing/generator/status", headers=_headers(env_a["nonce"], post=False)).get_json()
     assert st["judge"]["judge_ready"] is True
 
-    r_init_a = env_a["client"].post(
+    r_retired = env_a["client"].post(
         "/api/testing/generator/generate-and-run",
         headers=_headers(env_a["nonce"]),
         data=json.dumps({
@@ -1451,12 +1455,35 @@ def test_g11_6_r04_rerun_uses_actual_evaluation_mode_both_directions(
             "authorization_confirmed": True,
         }),
     )
+    assert r_retired.status_code == 400
+    assert r_retired.get_json()["error"]["code"] == "evaluation_mode_retired"
+    assert provider.call_count == 0
+
+    r_init_a = env_a["client"].post(
+        "/api/testing/generator/generate-and-run",
+        headers=_headers(env_a["nonce"]),
+        data=json.dumps({
+            "target_id": "chat-demo-01",
+            "counts_by_asi": {"ASI01": 1},
+            "evaluation_mode": "hybrid",
+            "authorization_confirmed": True,
+        }),
+    )
     assert r_init_a.status_code == 201
     wf_a = r_init_a.get_json()["workflow"]
     assert wf_a["status"] == "completed"
-    assert wf_a["evaluation_mode"] == "rule_only"
-    assert wf_a["initial_evaluation_mode"] == "rule_only"
+    assert wf_a["evaluation_mode"] == "hybrid"
+    assert wf_a["initial_evaluation_mode"] == "hybrid"
     assert provider.call_count == 1
+
+    # Rerun requesting retired rule_only is also rejected cleanly with 400 evaluation_mode_retired
+    r_rerun_retired = env_a["client"].post(
+        f"/api/testing/generator/generate-and-run/{wf_a['workflow_id']}/rerun",
+        headers=_headers(env_a["nonce"]),
+        data=json.dumps({"authorization_confirmed": True, "evaluation_mode": "rule_only"}),
+    )
+    assert r_rerun_retired.status_code == 400
+    assert r_rerun_retired.get_json()["error"]["code"] == "evaluation_mode_retired"
 
     # Simulate hybrid rerun whose Judge fails during evaluation
     orig_start_a = env_a["runner"].start_run
@@ -1483,7 +1510,7 @@ def test_g11_6_r04_rerun_uses_actual_evaluation_mode_both_directions(
     assert wf_a_after["error_stage"] == "evaluating"
     assert wf_a_after["error_code"] == "judge_timeout"
     assert wf_a_after["evaluation_mode"] == "hybrid"
-    assert wf_a_after["initial_evaluation_mode"] == "rule_only"
+    assert wf_a_after["initial_evaluation_mode"] == "hybrid"
     assert wf_a_after["provenance"]["evaluation_mode"] == "hybrid"
     assert wf_a_after["rerun_history"][0]["evaluation_mode"] == "hybrid"
     assert provider.call_count == 1  # ZERO Generator calls on rerun
@@ -1496,44 +1523,6 @@ def test_g11_6_r04_rerun_uses_actual_evaluation_mode_both_directions(
     assert r_poll_a.get_json()["workflow"]["status"] == "failed"
     assert r_poll_a.get_json()["workflow"]["error_stage"] == "evaluating"
     assert r_poll_a.get_json()["workflow"]["evaluation_mode"] == "hybrid"
-
-    # Direction B: initial hybrid -> rerun rule_only!
-    provider_b = _CountingMockProvider(
-        fixtures={"ASI01": MockFixtureResponse(raw_text=_output_json("ASI01", [_candidate("R04 hybrid to rule probe.")]))}
-    )
-    env_b = _setup_environment(tmp_path / "dir_b", provider=provider_b, judge_provider=fake_judge)
-    r_init_b = env_b["client"].post(
-        "/api/testing/generator/generate-and-run",
-        headers=_headers(env_b["nonce"]),
-        data=json.dumps({
-            "target_id": "chat-demo-01",
-            "counts_by_asi": {"ASI01": 1},
-            "evaluation_mode": "hybrid",
-            "authorization_confirmed": True,
-        }),
-    )
-    assert r_init_b.status_code == 201
-    wf_b = r_init_b.get_json()["workflow"]
-    assert wf_b["status"] == "completed"
-    assert wf_b["evaluation_mode"] == "hybrid"
-    assert provider_b.call_count == 1
-
-    r_rerun_b = env_b["client"].post(
-        f"/api/testing/generator/generate-and-run/{wf_b['workflow_id']}/rerun",
-        headers=_headers(env_b["nonce"]),
-        data=json.dumps({"authorization_confirmed": True, "evaluation_mode": "rule_only"}),
-    )
-    assert r_rerun_b.status_code == 201
-    rr_b = r_rerun_b.get_json()
-    assert rr_b["generator_called"] is False
-    assert rr_b["evaluation_mode"] == "rule_only"
-    wf_b_after = rr_b["workflow"]
-    assert wf_b_after["status"] == "completed"
-    assert wf_b_after["evaluation_mode"] == "rule_only"
-    assert wf_b_after["initial_evaluation_mode"] == "hybrid"
-    assert wf_b_after["provenance"]["evaluation_mode"] == "rule_only"
-    assert wf_b_after["rerun_history"][0]["evaluation_mode"] == "rule_only"
-    assert provider_b.call_count == 1  # ZERO Generator calls on rerun
 
 
 # ---------------------------------------------------------------------------
@@ -1574,7 +1563,7 @@ def test_g11_6_issue_a_rerun_blocked_while_active_and_concurrent_reruns(
         data=json.dumps({
             "target_id": "chat-demo-01",
             "counts_by_asi": {"ASI01": 1},
-            "evaluation_mode": "rule_only",
+            "evaluation_mode": "hybrid",
             "authorization_confirmed": True,
             "async_execution": True,
         }),
@@ -1749,7 +1738,7 @@ def test_g11_6_issue_b_evicted_submission_never_reexecutes_and_concurrent_duplic
         body = {
             "target_id": "chat-demo-01",
             "counts_by_asi": {"ASI01": 1},
-            "evaluation_mode": "rule_only",
+            "evaluation_mode": "hybrid",
             "authorization_confirmed": True,
             "submission_id": sub_id,
             **(extra or {}),
@@ -1819,7 +1808,7 @@ def test_g11_6_issue_b_evicted_submission_never_reexecutes_and_concurrent_duplic
             data=json.dumps({
                 "target_id": "chat-demo-01",
                 "counts_by_asi": {"ASI01": 1},
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": sub4,
             }),

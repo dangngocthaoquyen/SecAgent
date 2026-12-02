@@ -89,12 +89,17 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
  });
 
  useEffect(()=>{
+  let cancelled=false;
   setDraft(blank(target));setRecord(null);setStatus('current');setMessage('');setError('');
   testingApi.getApplicationContext(target.id,secret,nonce).then(row=>{
+   if(cancelled)return;
    recordTargetBindingRevision(target.id,{applicationContextRevision:row.context?.revision_sha256??null});
    setRecord(row.context);setStatus(row.binding_status);
    if(row.context)setDraft({...blank(target),...row.context.draft,target_revision:target.profile_revision});
-  }).catch(e=>setError(e instanceof Error?e.message:'Application Context unavailable.'));
+  }).catch(e=>{
+   if(!cancelled)setError(e instanceof Error?e.message:'Application Context unavailable.');
+  });
+  return ()=>{cancelled=true;};
  },[target.id,target.profile_revision,secret,nonce]);
 
  function applyDiscoverySuggestions(){

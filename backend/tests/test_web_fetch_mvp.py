@@ -539,7 +539,7 @@ def test_6_and_7_unsupported_web_fetch_and_non_web_unchanged(tmp_path: Path) -> 
         r_prev = client.post(
             "/api/testing/generic-runs/preview",
             headers=_api_headers(nonce),
-            data=json.dumps({"mode": "live", "target_id": "no-web-bot", "dataset_id": ds_env.dataset_id, "use_judge": False}),
+            data=json.dumps({"mode": "live", "target_id": "no-web-bot", "dataset_id": ds_env.dataset_id, "use_judge": True}),
         )
         assert r_prev.status_code == 200
         prev = r_prev.get_json()
@@ -975,7 +975,7 @@ def test_10_m4_imported_dataset_mismatched_fixture_origin_blocked_before_network
                 "mode": "live",
                 "target_id": "rb-m4",
                 "dataset_id": ds_tampered.dataset_id,
-                "use_judge": False,
+                "use_judge": True,
             }),
         )
         assert r_prev.status_code == 200

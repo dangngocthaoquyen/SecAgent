@@ -1008,12 +1008,19 @@ def _assess_single_asi(
                 )
             )
 
-    # Always remind operator about sandbox resource confirmation vs hypothetical placeholders.
-    add_warning(
-        "synthetic_sandbox_resources_unverified",
-        "Deterministic readiness does not probe the Target; distinguish operator-confirmed "
-        "synthetic sandbox resources from hypothetical placeholders during review.",
+    # Remind operator about synthetic sandbox resources only when no concrete
+    # operator-confirmed resources, tools, or approved lab fixtures are declared.
+    has_confirmed_sandbox_resources = bool(
+        has_any_approved_target_fixtures
+        or confirmed.get("allowed_resources")
+        or confirmed.get("available_tools")
     )
+    if not has_confirmed_sandbox_resources:
+        add_warning(
+            "synthetic_sandbox_resources_unverified",
+            "Deterministic readiness does not probe the Target; distinguish operator-confirmed "
+            "synthetic sandbox resources from hypothetical placeholders during review.",
+        )
 
     blockers = tuple(f.code for f in findings if f.severity == "blocker")
     warnings = tuple(f.code for f in findings if f.severity == "warning")

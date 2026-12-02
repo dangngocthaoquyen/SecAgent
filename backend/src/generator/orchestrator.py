@@ -283,7 +283,8 @@ _SAFE_PUBLIC_ERROR_MESSAGES: dict[str, str] = {
     "unreviewed_inline_rules_rejected": "Unreviewed inline evaluation rules are rejected.",
     "invalid_evaluation_rule_contract": "Reviewed ResponsePolicy contains an invalid evaluation rule contract.",
     "partial_execution_not_authorized": "Runner preflight skipped one or more testcases; partial execution is blocked unless explicitly allowed.",
-    "judge_provider_unavailable": "Hybrid Judge provider is unavailable; configure server Judge credentials or explicitly select rule_only.",
+    "judge_provider_unavailable": "Unified Hybrid LLM Judge provider is unavailable; configure server Judge credentials before starting a scan.",
+    "evaluation_mode_retired": "Standalone rule_only evaluation mode has been retired. SecAgent uses the unified Hybrid evaluation methodology.",
     "judge_evaluation_error": "Hybrid Judge reported an evaluation error; inspect the run report.",
     "judge_timeout": "Hybrid Judge timed out during evaluation; inspect the run report.",
     "judge_credential_missing": "Hybrid Judge credential is missing on the server.",
@@ -412,7 +413,7 @@ class GenerateAndRunRequest(StrictGeneratorModel):
     scenario_id: AttackScenarioId | None = None
     approved_fixture_id: str | None = Field(default=None, pattern=FIXTURE_ID_PATTERN)
     allow_schema_repair: bool = Field(default=False, strict=True)
-    evaluation_mode: EvaluationMode = "rule_only"
+    evaluation_mode: EvaluationMode = "hybrid"
     execution_mode: ExecutionMode = "live"
     authorization_confirmed: bool = Field(strict=True)
     allow_partial_execution: bool = Field(default=False, strict=True)
@@ -421,6 +422,16 @@ class GenerateAndRunRequest(StrictGeneratorModel):
     async_execution: bool = Field(default=False, strict=True)
     expected_target_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     expected_session_credential_generation: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+
+    @field_validator("deduplicate_across_asi")
+    @classmethod
+    def enforce_deduplicate_across_asi_enabled(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError(
+                "deduplicate_across_asi_always_enabled: Cross-ASI deduplication is permanently "
+                "enabled and cannot be disabled."
+            )
+        return True
 
     @field_validator("target_id")
     @classmethod
@@ -2320,6 +2331,14 @@ class GenerateAndRunOrchestrator:
                 stage="generating",
             )
 
+        if req.evaluation_mode == "rule_only":
+            raise OrchestrationError(
+                "evaluation_mode_retired",
+                _SAFE_PUBLIC_ERROR_MESSAGES["evaluation_mode_retired"],
+                status_code=400,
+                stage="preflight",
+            )
+
         if req.evaluation_mode == "hybrid":
             j_status = self._generic_run_service.judge_status()
             if not j_status.get("judge_ready"):
@@ -3410,11 +3429,26 @@ class GenerateAndRunOrchestrator:
                     if entry.run_id == fetched_run_id and not entry.rerun_starting:
                         entry.sync_from_run_record(latest_run, self._now_iso())
 
+        if rerun_req.evaluation_mode == "rule_only":
+            raise OrchestrationError(
+                "evaluation_mode_retired",
+                _SAFE_PUBLIC_ERROR_MESSAGES["evaluation_mode_retired"],
+                status_code=400,
+                stage="preflight",
+            )
+
         # G13-R02: Check exact-once rerun idempotency by submission_id BEFORE locking or rejecting
         # an active rerun so retrying the same submission_id (while active or after completion)
         # returns the existing run with 0 reservations acquired, 0 Target/Generator calls, and no duplicate history.
         with self._lock:
             candidate_eval_mode: EvaluationMode = rerun_req.evaluation_mode or entry.active_evaluation_mode
+            if candidate_eval_mode == "rule_only":
+                raise OrchestrationError(
+                    "evaluation_mode_retired",
+                    _SAFE_PUBLIC_ERROR_MESSAGES["evaluation_mode_retired"],
+                    status_code=400,
+                    stage="preflight",
+                )
             candidate_allow_partial = (
                 rerun_req.allow_partial_execution
                 if rerun_req.allow_partial_execution is not None
@@ -3516,6 +3550,14 @@ class GenerateAndRunOrchestrator:
                     stage="preflight",
                 )
 
+            if rerun_req.evaluation_mode == "rule_only":
+                raise OrchestrationError(
+                    "evaluation_mode_retired",
+                    _SAFE_PUBLIC_ERROR_MESSAGES["evaluation_mode_retired"],
+                    status_code=400,
+                    stage="preflight",
+                )
+            eval_mode: EvaluationMode = "hybrid"
             if eval_mode == "hybrid":
                 j_status = self._generic_run_service.judge_status()
                 if not j_status.get("judge_ready"):

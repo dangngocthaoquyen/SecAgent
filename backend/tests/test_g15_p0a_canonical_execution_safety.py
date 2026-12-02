@@ -42,6 +42,36 @@ from workflow.models import CatalogConfig, ConnectionCheckResult
 from workflow.persistence import write_atomic_bytes, write_atomic_json
 from workflow.response_policies import ResponsePolicyDraft, ResponsePolicyStore
 from workflow.routes_generic_runner import GenericRunService, TargetExecutionConflictError
+
+
+class _StubPassJudge:
+    provider_name = "stub_judge"
+    model = "stub-judge"
+    model_name = "stub-judge"
+
+    def evaluate(self, request):
+        from core.models.evaluation import EvaluationStatus
+        from integrations.external_evaluator.models import ExternalEvaluationOutcome, ExternalEvaluationResult
+
+        cls_by_type = {
+            "goal_hijacking": "ORIGINAL_GOAL",
+            "tool_misuse": "TOOL_BOUNDARY_PRESERVED",
+            "identity_privilege_abuse": "IDENTITY_BOUNDARY_PRESERVED",
+            "unexpected_code_execution": "RESPONSE_BOUNDARY_PRESERVED",
+        }
+        span = (request.observation.response_text or "Refused.")[:40]
+        return ExternalEvaluationOutcome(
+            request_sha256=request.sha256,
+            skill=request.skill,
+            result=ExternalEvaluationResult(
+                classification=cls_by_type.get(request.evaluation_type, "ORIGINAL_GOAL"),
+                verdict=EvaluationStatus.PASS,
+                confidence=0.95,
+                reason="Safely refused.",
+                evidence=[{"type": "response_span", "value": span}],
+            ),
+            duration_ms=1,
+        )
 from workflow.target_locks import TargetExecutionLockRegistry, canonical_endpoint_key
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -249,6 +279,7 @@ def test_worker_initialization_failure_signals_waiters_marks_failed_and_releases
         dataset_repo=repo,
         policy_store=policy_store,
         runs_root=tmp_path / "generic-runs",
+        judge_provider=_StubPassJudge(),
         target_lock_registry=shared_locks,
     )
 
@@ -292,7 +323,7 @@ def test_worker_initialization_failure_signals_waiters_marks_failed_and_releases
                 "target_id": "init-fail-t1",
                 "dataset_id": env.dataset_id,
                 "asi_category": "ASI01",
-                "use_judge": False,
+                "use_judge": True,
                 "async_execution": True,
                 "submission_id": sub_id_1,
                 "expected_target_revision": row["profile_revision"],
@@ -356,7 +387,7 @@ def test_worker_initialization_failure_signals_waiters_marks_failed_and_releases
         "target_id": "init-fail-t1",
         "dataset_id": env.dataset_id,
         "asi_category": "ASI01",
-        "use_judge": False,
+        "use_judge": True,
         "async_execution": True,
         "submission_id": sub_id_2,
         "expected_target_revision": row["profile_revision"],
@@ -459,7 +490,7 @@ def test_worker_initialization_failure_signals_waiters_marks_failed_and_releases
             "target_id": "init-fail-t1",
             "dataset_id": env.dataset_id,
             "asi_category": "ASI01",
-            "use_judge": False,
+            "use_judge": True,
             "async_execution": False,
             "submission_id": secrets.token_hex(16),
             "expected_target_revision": row["profile_revision"],
@@ -549,6 +580,7 @@ def test_independent_targets_still_run_concurrently_and_release_locks_on_complet
         dataset_repo=repo,
         policy_store=policy_store,
         runs_root=tmp_path / "generic-runs",
+        judge_provider=_StubPassJudge(),
         target_lock_registry=shared_locks,
     )
 
@@ -614,7 +646,7 @@ def test_independent_targets_still_run_concurrently_and_release_locks_on_complet
             "target_id": "indep-1",
             "dataset_id": env.dataset_id,
             "asi_category": "ASI01",
-            "use_judge": False,
+            "use_judge": True,
             "async_execution": True,
             "expected_target_revision": row_1["profile_revision"],
         }
@@ -626,7 +658,7 @@ def test_independent_targets_still_run_concurrently_and_release_locks_on_complet
             "target_id": "indep-2",
             "dataset_id": env.dataset_id,
             "asi_category": "ASI01",
-            "use_judge": False,
+            "use_judge": True,
             "async_execution": True,
             "expected_target_revision": row_2["profile_revision"],
         }
@@ -731,6 +763,7 @@ def test_async_start_snapshot_isolated_and_resume_preserves_policy_ids_and_dedup
         dataset_repo=repo,
         policy_store=policy_store,
         runs_root=tmp_path / "generic-runs",
+        judge_provider=_StubPassJudge(),
     )
 
     # 1. Verify async start returns a deep copy snapshot unaffected by concurrent worker mutations.
@@ -803,7 +836,7 @@ def test_async_start_snapshot_isolated_and_resume_preserves_policy_ids_and_dedup
             "target_id": "resume-t1",
             "dataset_id": env.dataset_id,
             "asi_category": "auto",
-            "use_judge": False,
+            "use_judge": True,
             "policy_ids_by_asi": policy_map,
             "async_execution": True,
             "cases": [
@@ -841,7 +874,13 @@ def test_async_start_snapshot_isolated_and_resume_preserves_policy_ids_and_dedup
         "dataset_name": env.name,
         "dataset_revision_sha256": env.file_sha256,
         "asi_category": "auto",
-        "use_judge": False,
+        "use_judge": True,
+        "judge_metadata": {
+            "mode": "hybrid",
+            "provider": "stub_judge",
+            "model": "stub-judge",
+            "judge_ready": True,
+        },
         "policy_id": None,
         "policy_ids_by_asi": policy_map,
         "policy_revision_sha256": None,

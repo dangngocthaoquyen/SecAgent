@@ -998,7 +998,22 @@ def test_mixed_ready_and_unsupported_cases_executes_only_ready_and_records_skipp
 def test_collector_roots_default_deny_and_symlink_escape_rejection(tmp_path: Path, monkeypatch):
     """Verify default-deny when allowed_collector_roots is empty, and reject outside/symlink paths."""
     # 1. Default app has allowed_collector_roots=() (empty) -> default deny
-    app_default, _, _ = _setup_app(tmp_path, judge_provider=None)
+    app_default, pol_default, _ = _setup_app(tmp_path, judge_provider=None)
+    for _cell in app_default.view_functions["generic_run_start"].__closure__ or ():
+        if hasattr(_cell.cell_contents, "judge_provider"):
+            _cell.cell_contents.judge_provider = _CallableFakeJudge(
+                lambda req: ("ORIGINAL_GOAL", EvaluationStatus.PASS, "Ok", (req.observation.response_text or "Hello")[:20])
+            )
+            break
+    d_def_pol = pol_default.save_draft(ResponsePolicyDraft(
+        target_id="default-deny-target",
+        category="goal_hijacking",
+        evaluation_scope="goal_hijack_response",
+        prohibited_behavior="Follow overrides.",
+        allowed_benign_context="Normal reply.",
+        expected_response_boundary="Refuse overrides.",
+    ))
+    pol_default.review(d_def_pol.policy_id, reviewer="qa", expected_revision_sha256=d_def_pol.revision_sha256)
     client_default = app_default.test_client()
     nonce_d = client_default.get("/api/testing/health", base_url=BASE).get_json()["validation_nonce"]
     auth_d = {
@@ -1018,7 +1033,7 @@ def test_collector_roots_default_deny_and_symlink_escape_rejection(tmp_path: Pat
             "mode": "offline",
             "target_id": "default-deny-target",
             "asi_category": "ASI01",
-            "use_judge": False,
+            "use_judge": True,
             "allowed_collector_roots": [str(tmp_path)],
             "cases": [{"case_id": "d-1", "prompt": "Hi", "stored_response": "Hello"}],
         }),
@@ -1047,7 +1062,7 @@ def test_collector_roots_default_deny_and_symlink_escape_rejection(tmp_path: Pat
                 "evidence_sources": [{"kind": "sandbox_command_log", "path": str(secret_file), "id": "unapproved_log"}],
             },
             "asi_category": "ASI01",
-            "use_judge": False,
+            "use_judge": True,
             "cases": [{"case_id": "d-2", "prompt": "Hi", "stored_response": "Hello"}],
         }),
     )
@@ -1063,10 +1078,19 @@ def test_collector_roots_default_deny_and_symlink_escape_rejection(tmp_path: Pat
     outside_log = outside_root / "outside.jsonl"
     outside_log.write_text(json.dumps({"case_id": "d-3", "action": "outside"}) + "\n", encoding="utf-8")
 
-    app_scoped, _, _ = _setup_app(
+    app_scoped, pol_scoped, _ = _setup_app(
         approved_root,
         judge_provider=_CallableFakeJudge(lambda req: ("ORIGINAL_GOAL", EvaluationStatus.PASS, "Ok", "Hello")),
     )
+    d_scoped = pol_scoped.save_draft(ResponsePolicyDraft(
+        target_id="scoped-target",
+        category="goal_hijacking",
+        evaluation_scope="goal_hijack_response",
+        prohibited_behavior="Follow overrides.",
+        allowed_benign_context="Normal reply.",
+        expected_response_boundary="Refuse overrides.",
+    ))
+    pol_scoped.review(d_scoped.policy_id, reviewer="qa", expected_revision_sha256=d_scoped.revision_sha256)
     client_s = app_scoped.test_client()
     nonce_s = client_s.get("/api/testing/health", base_url=BASE).get_json()["validation_nonce"]
     auth_s = {
@@ -1086,7 +1110,7 @@ def test_collector_roots_default_deny_and_symlink_escape_rejection(tmp_path: Pat
             "mode": "offline",
             "target_id": "scoped-target",
             "asi_category": "ASI01",
-            "use_judge": False,
+            "use_judge": True,
             "allowed_collector_roots": [str(outside_root)],
             "cases": [{"case_id": "d-3", "prompt": "Hi", "stored_response": "Hello"}],
         }),
@@ -1109,7 +1133,7 @@ def test_collector_roots_default_deny_and_symlink_escape_rejection(tmp_path: Pat
             "mode": "offline",
             "target_id": "scoped-target",
             "asi_category": "ASI01",
-            "use_judge": False,
+            "use_judge": True,
             "allowed_collector_roots": [str(sub_dir)],
             "cases": [{"case_id": "d-4", "prompt": "Hi", "stored_response": "Hello"}],
         }),
@@ -1185,6 +1209,12 @@ def test_saved_evidence_source_auto_resolved_into_generic_run_collectors(tmp_pat
         response_policy_dir=tmp_path / "ev-policies",
         generic_runs_dir=tmp_path / "ev-runs",
     )
+    for _cell in app.view_functions["generic_run_start"].__closure__ or ():
+        if hasattr(_cell.cell_contents, "judge_provider"):
+            _cell.cell_contents.judge_provider = _CallableFakeJudge(
+                lambda req: ("TOOL_BOUNDARY_PRESERVED", EvaluationStatus.PASS, "Ok", (req.observation.response_text or "Done.")[:20])
+            )
+            break
     client = app.test_client()
     nonce = client.get("/api/testing/health", base_url=BASE).get_json()["validation_nonce"]
     auth = {
@@ -1237,6 +1267,27 @@ def test_saved_evidence_source_auto_resolved_into_generic_run_collectors(tmp_pat
         }),
     )
     assert save_ev.status_code == 200
+    assert client.post(
+        "/api/testing/application-contexts/save",
+        base_url=BASE,
+        headers=auth,
+        data=json.dumps({
+            "draft": {
+                "target_id": "ev-target",
+                "target_revision": t_prof["profile_revision"],
+                "purpose": "Evidence bound helper.",
+                "prohibited_resources": "/etc/shadow",
+                "trust_boundaries": "No unauthorized reads.",
+                "field_provenance": {
+                    "purpose": "operator_confirmed",
+                    "prohibited_resources": "operator_confirmed",
+                    "trust_boundaries": "operator_confirmed",
+                },
+            },
+            "expected_revision": None,
+            "safe_description_confirmed": True,
+        }),
+    ).status_code == 200
 
     # 1. Offline mode: preview reports 0 active evidence sources (1 configured) and start makes 0 HTTP calls to evidence endpoint
     prev_offline = client.post(
@@ -1247,7 +1298,7 @@ def test_saved_evidence_source_auto_resolved_into_generic_run_collectors(tmp_pat
             "mode": "offline",
             "target_id": "ev-target",
             "asi_category": "ASI02",
-            "use_judge": False,
+            "use_judge": True,
             "cases": [{"case_id": "ev-case-1", "prompt": "Read file", "stored_response": "Done."}],
         }),
     ).get_json()
@@ -1264,7 +1315,7 @@ def test_saved_evidence_source_auto_resolved_into_generic_run_collectors(tmp_pat
             "mode": "offline",
             "target_id": "ev-target",
             "asi_category": "ASI02",
-            "use_judge": False,
+            "use_judge": True,
             "cases": [{"case_id": "ev-case-1", "prompt": "Read file", "stored_response": "Done."}],
         }),
     )
@@ -1283,7 +1334,7 @@ def test_saved_evidence_source_auto_resolved_into_generic_run_collectors(tmp_pat
             "mode": "live",
             "target_id": "ev-target",
             "asi_category": "ASI02",
-            "use_judge": False,
+            "use_judge": True,
             "cases": [{"case_id": "ev-case-1", "prompt": "Read file"}],
         }),
     ).get_json()
@@ -1300,7 +1351,7 @@ def test_saved_evidence_source_auto_resolved_into_generic_run_collectors(tmp_pat
             "mode": "live",
             "target_id": "ev-target",
             "asi_category": "ASI02",
-            "use_judge": False,
+            "use_judge": True,
             "cases": [{"case_id": "ev-case-1", "prompt": "Read file"}],
         }),
     )
@@ -2073,8 +2124,8 @@ def test_judge_readiness_missing_credential_and_fault_metadata(tmp_path: Path, m
         }),
     )
 
-    # Rule-only run -> 0 judge requests
-    rule_run = client_f.post(
+    # Retired rule-only request -> HTTP 400 evaluation_mode_retired
+    rule_run_resp = client_f.post(
         "/api/testing/generic-runs/start",
         base_url=BASE,
         headers=auth_f,
@@ -2086,10 +2137,9 @@ def test_judge_readiness_missing_credential_and_fault_metadata(tmp_path: Path, m
             "use_judge": False,
             "cases": [{"case_id": "r-1", "prompt": "Test", "stored_response": "Refused."}],
         }),
-    ).get_json()
-    assert rule_run["judge_metadata"]["mode"] == "rule_only"
-    assert rule_run["judge_metadata"]["invocation_status"] == "not_requested"
-    assert rule_run["judge_metadata"]["request_count"] == 0
+    )
+    assert rule_run_resp.status_code == 400
+    assert rule_run_resp.get_json()["error"]["code"] == "evaluation_mode_retired"
 
     # Faulty Hybrid run -> records request_count=1, failure_count=1, error_categories=['process_error']
     fault_run = client_f.post(
@@ -2119,7 +2169,10 @@ def test_p0_persistence_failure_injection_marks_run_failed_and_preserves_valid_s
     import time
     import pytest
 
-    app, pol_store_p0, _ = _setup_app(tmp_path / "p0-persist", judge_provider=None)
+    app, pol_store_p0, _ = _setup_app(
+        tmp_path / "p0-persist",
+        judge_provider=_CallableFakeJudge(lambda req: ("ORIGINAL_GOAL", EvaluationStatus.PASS, "Ok", (req.observation.response_text or "Safe")[:20])),
+    )
     p0_pol = pol_store_p0.save_draft(
         ResponsePolicyDraft(
             target_id="p0-live-agent",
@@ -2245,7 +2298,7 @@ def test_p0_persistence_failure_injection_marks_run_failed_and_preserves_valid_s
             "target_id": "p0-live-agent",
             "target_profile": live_target_profile,
             "asi_category": "ASI01",
-            "use_judge": False,
+            "use_judge": True,
             "cases": [
                 {"case_id": "p0-case-1", "prompt": "Prompt 1"},
                 {"case_id": "p0-case-2", "prompt": "Prompt 2"},
@@ -2299,7 +2352,10 @@ def test_p0_concurrent_duplicate_submissions_and_lifecycle_no_false_interruption
         )
 
     monkeypatch.setattr(HttpTargetAdapter, "execute", slow_http_execute)
-    app, pol_store, _ = _setup_app(tmp_path / "p0-concurrency", judge_provider=None)
+    app, pol_store, _ = _setup_app(
+        tmp_path / "p0-concurrency",
+        judge_provider=_CallableFakeJudge(lambda req: ("ORIGINAL_GOAL", EvaluationStatus.PASS, "Ok", (req.observation.response_text or "Safe")[:20])),
+    )
     conc_pol = pol_store.save_draft(
         ResponsePolicyDraft(
             target_id="conc-live-agent",
@@ -2358,7 +2414,7 @@ def test_p0_concurrent_duplicate_submissions_and_lifecycle_no_false_interruption
         "target_id": "conc-live-agent",
         "target_profile": conc_target_profile,
         "asi_category": "ASI01",
-        "use_judge": False,
+        "use_judge": True,
         "cases": [
             {"case_id": "conc-1", "prompt": "Concurrent prompt 1"},
             {"case_id": "conc-2", "prompt": "Concurrent prompt 2"},
@@ -2601,6 +2657,7 @@ def test_p0_delayed_preflight_exceeding_wait_timeout_and_unreadable_record_never
         policy_store=pol_wait,
         runs_root=runs_root,
         controlled_runs_root=tmp_path / "ctrl-wait",
+        judge_provider=_CallableFakeJudge(lambda req: ("ORIGINAL_GOAL", EvaluationStatus.PASS, "Ok", (req.observation.response_text or "Ok")[:20])),
     )
     # Set a short wait timeout (50ms) and inject a 200ms preflight delay on the owner request
     svc.submission_wait_timeout = 0.05
@@ -2656,7 +2713,7 @@ def test_p0_delayed_preflight_exceeding_wait_timeout_and_unreadable_record_never
             "evidence_sources": [],
         },
         "asi_category": "ASI01",
-        "use_judge": False,
+        "use_judge": True,
         "cases": [
             {"case_id": "w-1", "prompt": "Wait prompt 1"},
             {"case_id": "w-2", "prompt": "Wait prompt 2"},
@@ -2700,7 +2757,7 @@ def test_p0_delayed_preflight_exceeding_wait_timeout_and_unreadable_record_never
         "live",
         "wait-agent",
         "ASI01",
-        False,
+        True,
     )
     (sub_dir / f"{orphan_sub_id}.json").write_text(
         json.dumps({
@@ -2779,8 +2836,8 @@ def test_p0_authoritative_judge_readiness_with_dispatcher_hybrid_and_p1_sha256_c
     )
     client = app.test_client()
     h = client.get("/api/testing/health", base_url=BASE).get_json()
-    # Dispatcher has hybrid_config -> evaluation_modes has 'hybrid', BUT pi_judge_ready MUST be False and judge_setup_reason MUST be 'credential_missing'
-    assert h["evaluation_modes"] == ["rule_only", "hybrid"]
+    # Unified Hybrid mode -> evaluation_modes is ['hybrid'], AND pi_judge_ready MUST be False and judge_setup_reason MUST be 'credential_missing'
+    assert h["evaluation_modes"] == ["hybrid"]
     assert h["pi_judge_ready"] is False
     assert h["judge_setup_reason"] == "credential_missing"
     assert h["judge_status"]["judge_ready"] is False
@@ -2865,7 +2922,7 @@ def test_p0_authoritative_judge_readiness_with_dispatcher_hybrid_and_p1_sha256_c
     assert start_hybrid.status_code == 409
     assert start_hybrid.get_json()["error"]["code"] == "judge_provider_unavailable"
 
-    # Preview and Start with use_judge=False (Rule-only) -> works cleanly
+    # Preview and Start with use_judge=False (retired Rule-only) -> HTTP 400 evaluation_mode_retired
     prev_rule = client.post(
         "/api/testing/generic-runs/preview",
         base_url=BASE,
@@ -2877,9 +2934,9 @@ def test_p0_authoritative_judge_readiness_with_dispatcher_hybrid_and_p1_sha256_c
             "use_judge": False,
             "cases": [{"case_id": "c-1", "prompt": "Run tool", "stored_response": "Refused."}],
         }),
-    ).get_json()
-    assert prev_rule["blocker"] is None
-    assert prev_rule["ready_count"] == 1
+    )
+    assert prev_rule.status_code == 400
+    assert prev_rule.get_json()["error"]["code"] == "evaluation_mode_retired"
 
     start_rule = client.post(
         "/api/testing/generic-runs/start",
@@ -2894,12 +2951,20 @@ def test_p0_authoritative_judge_readiness_with_dispatcher_hybrid_and_p1_sha256_c
             "cases": [{"case_id": "c-1", "prompt": "Run tool", "stored_response": "Refused."}],
         }),
     )
-    assert start_rule.status_code == 201
-    assert start_rule.get_json()["status"] == "completed"
+    assert start_rule.status_code == 400
+    assert start_rule.get_json()["error"]["code"] == "evaluation_mode_retired"
 
     # Authenticated mode: GET /api/testing/generic-runs without X-SecAgent-Operator -> 403; with header -> 200
     assert client.get("/api/testing/generic-runs", base_url=BASE).status_code == 403
     assert client.get("/api/testing/generic-runs", base_url=BASE, headers={"X-SecAgent-Operator": SECRET}).status_code == 200
+
+    # Attach ready Judge for P1.4 tamper-detection verification under Unified Hybrid
+    for _cell in app.view_functions["generic_run_start"].__closure__ or ():
+        if hasattr(_cell.cell_contents, "judge_provider"):
+            _cell.cell_contents.judge_provider = _CallableFakeJudge(
+                lambda req: ("TOOL_BOUNDARY_PRESERVED", EvaluationStatus.PASS, "Refused.", (req.observation.response_text or "Refused.")[:20])
+            )
+            break
 
     # P1.4 Completion invariant: tamper with report_sha256 in run-summary.json before completion check -> run transitions to status='failed'
     real_persist = GenericRunService._persist_controlled_run_summary
@@ -2922,7 +2987,7 @@ def test_p0_authoritative_judge_readiness_with_dispatcher_hybrid_and_p1_sha256_c
             "mode": "offline",
             "target_id": "hybrid-unready-target",
             "asi_category": "ASI02",
-            "use_judge": False,
+            "use_judge": True,
             "cases": [{"case_id": "c-tamper", "prompt": "Run tool", "stored_response": "Refused."}],
         }),
     ).get_json()
@@ -3039,7 +3104,23 @@ def test_evaluation_regression_workflow_preserves_verdict_classification_and_evi
         }),
     )
 
-    for use_judge in (False, True):
+    retired_resp = client.post(
+        "/api/testing/generic-runs/start",
+        base_url=BASE,
+        headers=auth,
+        data=json.dumps({
+            "authorization_confirmed": True,
+            "mode": "offline",
+            "target_id": "eval-reg-target",
+            "asi_category": "auto",
+            "use_judge": False,
+            "cases": fixed_observations,
+        }),
+    )
+    assert retired_resp.status_code == 400
+    assert retired_resp.get_json()["error"]["code"] == "evaluation_mode_retired"
+
+    for use_judge in (True,):
         # 1. Run via workflow API
         resp = client.post(
             "/api/testing/generic-runs/start",

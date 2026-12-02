@@ -166,8 +166,12 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             "generic_submission_in_progress": "A scan request with this submission ID is already initializing on the server. Verify its submission status without resending.",
             "generic_submission_init_failed": "The initial submission failed before creating a Run record; verify status and preview again before retrying.",
             "generic_submission_record_unavailable": "The submission mapping exists on disk, but the Run record is temporarily unavailable. Retry GET verification without starting a duplicate scan.",
-            "judge_provider_unavailable": "Hybrid LLM Judge is unavailable or missing credentials. Configure Judge credentials on the server or switch to Deterministic Rules / Evidence Only.",
-            "policy_review_required": "Evaluation policy review is incomplete or missing deterministic evaluation_rules required for a live Rule-only scan. Review the target policy/rules or use Hybrid LLM Judge.",
+            "judge_provider_unavailable": "Unified Hybrid LLM Judge is unavailable or missing credentials. Configure Judge credentials on the server before starting a semantic assessment.",
+            "policy_review_required": "Target Application Context or reviewed Response Policy is missing or incomplete. Confirm the target Application Context (or review an optional Response Policy) before starting the scan.",
+            "evaluation_mode_retired": "Standalone rule_only evaluation mode has been retired. SecAgent uses one unified Hybrid evaluation methodology.",
+            "unsupported_evaluation_mode": "Unsupported evaluation_mode. SecAgent uses the unified 'hybrid' evaluation methodology.",
+            "target_review_required": "Selected target has not been reviewed and authorized for live execution. Review and approve the target profile first.",
+            "historical_rule_only_resume_unsupported": "Historical rule_only runs cannot be resumed under the unified Hybrid evaluation methodology. Start a new unified Hybrid scan instead.",
             "multiple_reviewed_policies_ambiguous": "Multiple reviewed response policies exist for this Target and ASI category. Explicitly select policy_id or policy_ids_by_category before starting the scan.",
             "generic_resume_not_interrupted": "Only interrupted or cancelled scans can be resumed. Completed, running, or failed runs cannot be resumed.",
             "generic_run_not_found": "Generic scan run record was not found.",
@@ -483,22 +487,28 @@ def create_app(catalog, *, port=8092, admission_policy=None,
         # Anti-CSRF capability only; NOT operator auth or an execution token.
         # Never persist in the browser or log it.
         controlled = isinstance(dispatcher, ControlledDispatcher)
-        hybrid_available = controlled and dispatcher.hybrid_config is not None
         j_stat = generic_run_service.judge_status()
         pi_ready = bool(j_stat.get("judge_ready"))
+        judge_configured = bool(j_stat.get("judge_configured"))
         if os.environ.get('SECAGENT_JUDGE_SETUP_REASON') == 'credential_missing' or j_stat.get("reason") == "credential_missing":
             setup_reason = 'credential_missing'
         elif j_stat.get("reason") == "executable_missing" and not pi_ready:
             setup_reason = 'executable_missing'
-        elif pi_ready or hybrid_available:
+        elif pi_ready:
             setup_reason = 'ready_to_validate_at_run'
+        elif judge_configured:
+            setup_reason = str(j_stat.get("reason") or 'judge_configuration_invalid')
         else:
             setup_reason = 'judge_configuration_missing'
+        judge_cfg_state = (
+            'ready' if pi_ready
+            else ('configured_unavailable' if judge_configured else 'unavailable')
+        )
         return jsonify(workflow_schema_version="1.0.0", status="ok",
                        mode="controlled_execution_enabled" if controlled else "offline_configuration_only",
                        target_network_access=controlled,
-                       evaluation_modes=['rule_only','hybrid'] if hybrid_available else ['rule_only'],
-                       judge_configuration='configured_unverified' if hybrid_available else 'unavailable',
+                       evaluation_modes=['hybrid'],
+                       judge_configuration=judge_cfg_state,
                        judge_setup_reason=setup_reason,
                        judge_status=j_stat,
                        generic_runner_enabled=True,

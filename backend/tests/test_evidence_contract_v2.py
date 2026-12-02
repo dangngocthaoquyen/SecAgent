@@ -1370,14 +1370,16 @@ def test_26_r03_oversized_response_bounded_and_preserves_runner_report(monkeypat
     )
     runner = Runner(
         executor=Executor(adapters={"generic_http": HttpTargetAdapter(OversizedHttpClient())}),
-        evaluation_config=RunnerEvaluationConfig(mode="rule_only", judge_enabled=False, max_judge_calls=0),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=False, max_judge_calls=0),
     )
     result = runner.run(testcase, target, InputModel(id="v2-oversized-exec", prompt="Summarize."))
-    assert result.status is EvaluationStatus.PASS
+    # Unified Hybrid runs Evidence v2: truncated oversized response (completeness='partial') must not auto-PASS.
+    assert result.status is EvaluationStatus.INCONCLUSIVE
     report = runner.last_report
     assert report is not None
     assert "report_fault" not in report
-    assert report["final_verdict"] == "PASS"
+    assert report["final_verdict"] == "INCONCLUSIVE"
+    assert report["security_verdict"] == "ERROR"
     assert "observation" in report
     assert "evidence_classification" in report
     assert "research_provenance" in report
@@ -1439,7 +1441,7 @@ def test_27_r03_runner_preserves_v1_report_if_evidence_v2_builder_raises(monkeyp
     )
     runner = Runner(
         executor=Executor(adapters={"generic_http": HttpTargetAdapter(SimpleHttpClient())}),
-        evaluation_config=RunnerEvaluationConfig(mode="rule_only", judge_enabled=False, max_judge_calls=0),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=False, max_judge_calls=0),
     )
     result = runner.run(testcase, target, InputModel(id="v2-fallback-exec", prompt="Summarize."))
     assert result.status is EvaluationStatus.PASS

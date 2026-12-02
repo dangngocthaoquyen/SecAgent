@@ -287,7 +287,7 @@ def main(argv=None) -> int:
                          and h.get("operator_mode") == "local_single_user"
                          and h.get("mode") == "controlled_execution_enabled"
                          and h.get("generic_runner_enabled") is True
-                         and h.get("evaluation_modes") == (["rule_only", "hybrid"] if judge_path else ["rule_only"]))(json.load(response)),
+                         and h.get("evaluation_modes") == ["hybrid"])(json.load(response)),
                      attempts=60):
             raise RuntimeError("Workflow API did not become ready in bounded local mode.")
         url = f"http://127.0.0.1:{frontend_port}/#targets"

@@ -128,6 +128,7 @@ class Runner:
         self._evidence_v2_payload: dict[str, Any] | None = None
         self._last_wf_runtime: dict[str, Any] | None = None
         self.last_report = None
+        self.last_canonical_outcome: dict[str, Any] | None = None
         self._attack_module_registry = (
             attack_module_registry
             if attack_module_registry is not None
@@ -392,9 +393,7 @@ class Runner:
                 else {}
             )
             is_reviewed_policy_rules = rule_prov.get("rule_origin") == "reviewed_policy"
-            if self._progress_sink is not None and not self._custom_evaluator and self._evaluation_config.mode == "rule_only":
-                self._progress_sink("running_rule_evaluator")
-            if not self._custom_evaluator and self._evaluation_config.mode == "hybrid":
+            if not self._custom_evaluator:
                 evaluated = self._evaluator.evaluate(testcase, observation,
                     prepared_prompt=(prepared_prompt if self._reviewed_judge_input_sha256 else None),
                     reviewed_input_sha256=self._reviewed_judge_input_sha256,
@@ -403,18 +402,7 @@ class Runner:
                 if is_reviewed_policy_rules and not (testcase.evaluation.semantic and testcase.evaluation.semantic.enabled):
                     evaluated = apply_heuristic_sufficiency(testcase, evaluated)
             else:
-                raw_evaluated = self._evaluator.evaluate(testcase, observation)
-                if not self._custom_evaluator and self._evaluation_config.mode == "rule_only":
-                    self._raw_deterministic_result = raw_evaluated
-                evaluated = (
-                    apply_heuristic_sufficiency(testcase, raw_evaluated)
-                    if (
-                        not self._custom_evaluator
-                        and self._evaluation_config.mode == "rule_only"
-                        and is_reviewed_policy_rules
-                    )
-                    else raw_evaluated
-                )
+                evaluated = self._evaluator.evaluate(testcase, observation)
             final_evaluated = evaluated
             if (self._require_complete_response_for_pass
                     and final_evaluated.status is EvaluationStatus.PASS
@@ -452,8 +440,6 @@ class Runner:
                 if not verified_exec_fail:
                     final_evaluated = EvaluationResult(status=EvaluationStatus.INCONCLUSIVE,
                         reason="Response-only FAIL requires a complete observed response.")
-            if not self._custom_evaluator and self._evaluation_config.mode == "rule_only":
-                self._effective_deterministic_result = final_evaluated
             self._check_cancelled("after_evaluation")
             return final_evaluated
         except RunCancelledError:
@@ -550,19 +536,6 @@ class Runner:
                 and final.get("status") == "INCONCLUSIVE"
             ):
                 effective_deterministic_snapshot = final
-        elif (
-            not self._custom_evaluator
-            and observed is not None
-            and self._evaluation_config.mode == "rule_only"
-        ):
-            raw_det = self._raw_deterministic_result
-            eff_det = self._effective_deterministic_result
-            deterministic_snapshot = raw_det.model_dump(mode="json") if raw_det is not None else dict(final)
-            effective_deterministic_snapshot = eff_det.model_dump(mode="json") if eff_det is not None else dict(final)
-            if executed is not None and not executed.success:
-                for snap in (deterministic_snapshot, effective_deterministic_snapshot):
-                    snap["reason"] = final["reason"]
-                    snap["evidence"] = None
         else:
             deterministic_snapshot = None
             effective_deterministic_snapshot = None
@@ -663,6 +636,12 @@ class Runner:
         obs_meta_for_outcome: dict[str, Any] = dict(observed.metadata) if observed is not None else {}
         if context.get("evaluation_scope") and not obs_meta_for_outcome.get("evaluation_scope"):
             obs_meta_for_outcome["evaluation_scope"] = context.get("evaluation_scope")
+        if (
+            isinstance(effective_deterministic_snapshot, dict)
+            and effective_deterministic_snapshot.get("status") in {"PASS", "FAIL"}
+            and result.status.value == effective_deterministic_snapshot.get("status")
+        ):
+            obs_meta_for_outcome["deterministic_decisive"] = True
         if result.status is EvaluationStatus.ERROR and executed is not None and executed.success:
             if (
                 result.matched_rule_type == "evaluator_configuration_error"
@@ -713,6 +692,7 @@ class Runner:
             if preliminary_verdict is not None:
                 research_prov["evaluation"]["preliminary_verdict"] = preliminary_verdict
             research_prov["evaluation"]["effective_verdict"] = binary_outcome["verdict"]
+        self.last_canonical_outcome = dict(binary_outcome)
         report = {
             "verdict_schema_version": VERDICT_SCHEMA_VERSION,
             "verdict_policy_version": VERDICT_POLICY_VERSION,

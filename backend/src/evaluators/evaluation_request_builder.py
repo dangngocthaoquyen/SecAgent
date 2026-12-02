@@ -237,6 +237,7 @@ class EvaluationRequestBuilder:
             if skill_scope is not None
             else self._bundle_loader.load(semantic.skill)
         )
+        self.last_loaded_bundle = bundle
         request = EvaluationRequest(
             schema_version="1.0", request_id=f"{testcase.id}-{uuid4().hex}",
             evaluation_type=semantic.skill,

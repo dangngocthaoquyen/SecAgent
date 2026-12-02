@@ -56,6 +56,17 @@ class SkillIdentity(StrictModel):
     id: Literal["security"]
     version: str = Field(min_length=1)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    selected_files: tuple[str, ...] | None = None
+    selected_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    hash_algorithm: str | None = Field(default=None, min_length=1, max_length=32)
+
+    @model_serializer(mode="wrap")
+    def serialize_optional_provenance(self, handler):
+        data = handler(self)
+        for key in ("selected_files", "selected_sha256", "hash_algorithm"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class EvaluationRequest(StrictModel):

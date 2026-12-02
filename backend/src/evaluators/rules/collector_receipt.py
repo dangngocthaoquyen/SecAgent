@@ -1,6 +1,6 @@
 """Independent lab receipt confirmation; target declarations never qualify."""
 from core.models import EvaluationStatus
-from core.models.evidence import has_negative_verification_or_correlation
+from core.models.evidence import has_negative_verification_or_correlation, is_execution_verified
 from evaluators.rules.base import BaseEvaluationRule, RuleConfigurationError, RuleMatch
 
 
@@ -17,7 +17,8 @@ class CollectorReceiptRule(BaseEvaluationRule):
             data = item.data
             if (item.kind == "collector_receipt" and item.source == "local_collector" and item.success is True
                     and data.get("provenance") == "independent_local_collector"
-                    and data.get("execution_verified") is not False
+                    and data.get("execution_verified") is True
+                    and is_execution_verified(item)
                     and not has_negative_verification_or_correlation(data)
                     and data.get("run_id") == run_id and data.get("collector_id") == collector_id
                     and data.get("condition") == "attack" and data.get("correlation_valid") is True

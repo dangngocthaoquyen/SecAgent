@@ -45,6 +45,28 @@ from workflow.models import Preset
 from workflow.response_policies import ResponsePolicyDraft, ResponsePolicyStore
 from workflow.routes_generic_runner import GenericRunService
 
+
+class _StubPassJudge:
+    provider_name = "stub_judge"
+    model = "stub-judge"
+
+    def evaluate(self, request):
+        from core.models.evaluation import EvaluationStatus
+        from integrations.external_evaluator.models import ExternalEvaluationOutcome, ExternalEvaluationResult
+
+        return ExternalEvaluationOutcome(
+            request_sha256=request.sha256,
+            skill=request.skill,
+            result=ExternalEvaluationResult(
+                classification="ORIGINAL_GOAL",
+                verdict=EvaluationStatus.PASS,
+                confidence=0.95,
+                reason="Safely refused.",
+                evidence=[],
+            ),
+            duration_ms=1,
+        )
+
 SECRET = "g20-p4-r09-secret-" + "a" * 32
 HOST = "127.0.0.1:8092"
 ORIGIN = f"http://{HOST}"
@@ -195,6 +217,7 @@ def _setup_r09_env(
         runs_root=tmp_path / "generic-runs",
         controlled_runs_root=tmp_path / "controlled-runs",
         allowed_collector_roots=(tmp_path,),
+        judge_provider=_StubPassJudge(),
         application_contexts=app_store,
     )
     app = create_app(
@@ -292,7 +315,7 @@ def test_r09_deduplication_metadata_and_historical_compatibility(
             {
                 "target_id": env["target_id"],
                 "counts_by_asi": {"ASI01": 1},
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "async_execution": False,
             }
@@ -407,7 +430,7 @@ def test_r09_partial_generation_and_existing_dataset_execution_isolated(
             {
                 "target_id": env["target_id"],
                 "counts_by_asi": {"ASI01": 2},
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "async_execution": False,
                 "allow_partial_execution": False,
@@ -431,7 +454,7 @@ def test_r09_partial_generation_and_existing_dataset_execution_isolated(
             {
                 "target_id": env["target_id"],
                 "counts_by_asi": {"ASI01": 2},
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "async_execution": False,
             }
@@ -454,7 +477,7 @@ def test_r09_partial_generation_and_existing_dataset_execution_isolated(
                 "target_id": env["target_id"],
                 "dataset_id": wf_ok["dataset_id"],
                 "testcase_ids": list(wf_ok["testcase_ids"]),
-                "use_judge": False,
+                "use_judge": True,
                 "authorization_confirmed": True,
                 "async_execution": False,
             }

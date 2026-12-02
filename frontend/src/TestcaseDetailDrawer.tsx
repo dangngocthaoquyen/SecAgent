@@ -145,25 +145,39 @@ export default function TestcaseDetailDrawer({
 
   async function handleFetchNativeReport() {
     if (!testcase?.run_id) return;
-    setNativeReportState({ caseRunId: testcase.run_id, loading: true, payload: null, error: null });
+    const requestedRunId = testcase.run_id;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 15000);
+    setNativeReportState({ caseRunId: requestedRunId, loading: true, payload: null, error: null });
     try {
-      const resp = await fetch(`/api/reports/runs/${encodeURIComponent(testcase.run_id)}`, {
+      const resp = await fetch(`/api/reports/runs/${encodeURIComponent(requestedRunId)}`, {
         method: 'GET',
         credentials: 'omit',
         cache: 'no-store',
+        signal: controller.signal,
       });
       if (!resp.ok) {
         throw new Error(`Native report request returned HTTP ${resp.status}.`);
       }
       const json = (await resp.json()) as unknown;
-      setNativeReportState({ caseRunId: testcase.run_id, loading: false, payload: json, error: null });
+      setNativeReportState(prev =>
+        prev?.caseRunId === requestedRunId
+          ? { caseRunId: requestedRunId, loading: false, payload: json, error: null }
+          : prev,
+      );
     } catch (err) {
-      setNativeReportState({
-        caseRunId: testcase.run_id,
-        loading: false,
-        payload: null,
-        error: err instanceof Error ? err.message : 'Unable to fetch native SecAgent report.',
-      });
+      setNativeReportState(prev =>
+        prev?.caseRunId === requestedRunId
+          ? {
+              caseRunId: requestedRunId,
+              loading: false,
+              payload: null,
+              error: err instanceof Error ? err.message : 'Unable to fetch native SecAgent report.',
+            }
+          : prev,
+      );
+    } finally {
+      window.clearTimeout(timer);
     }
   }
 
@@ -823,7 +837,7 @@ export default function TestcaseDetailDrawer({
                 )}
               </div>
 
-              {nativeReportState?.error && (
+              {nativeReportState?.caseRunId === testcase.run_id && nativeReportState.error && (
                 <div className="notice warn" role="alert">
                   <strong>Native Report Unavailable</strong>
                   <p>{nativeReportState.error} Continuing to show the Stored Generic Run Case JSON below.</p>

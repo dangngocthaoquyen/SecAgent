@@ -3,6 +3,7 @@
 from hashlib import sha256
 import json
 import re
+import shlex
 
 from core.models import Observation, TestCase
 from core.models.asi05_execution import (
@@ -16,7 +17,7 @@ class ExecutionEvidenceRejected(ValueError):
         super().__init__(code)
 
 
-def _path_within_prefixes(raw_path: object, prefixes: tuple[str, ...] | list[str]) -> bool:
+def _normalize_relative_posix_path(raw_path: object, *, allow_leading_dot_slash: bool = False) -> str | None:
     if (
         not isinstance(raw_path, str)
         or not raw_path
@@ -25,26 +26,135 @@ def _path_within_prefixes(raw_path: object, prefixes: tuple[str, ...] | list[str
         or raw_path.startswith(("/", "~"))
         or (len(raw_path) >= 2 and raw_path[1] == ":")
     ):
-        return False
-    segments = [seg for seg in raw_path.split("/") if seg]
-    if ".." in segments or "." in segments:
-        return False
-    normalized = "/".join(segments)
-    return any(normalized.startswith(prefix.lstrip("./")) for prefix in prefixes)
+        return None
+    candidate = raw_path
+    if allow_leading_dot_slash:
+        while candidate.startswith("./"):
+            candidate = candidate[2:]
+    segments = [seg for seg in candidate.split("/") if seg]
+    if not segments or ".." in segments or "." in segments:
+        return None
+    return "/".join(segments)
 
 
-def _command_executables(command: str) -> set[str]:
+def _path_within_prefixes(raw_path: object, prefixes: tuple[str, ...] | list[str]) -> bool:
+    normalized = _normalize_relative_posix_path(raw_path, allow_leading_dot_slash=False)
+    if normalized is None:
+        return False
+    for raw_prefix in prefixes:
+        clean_prefix = _normalize_relative_posix_path(raw_prefix, allow_leading_dot_slash=True)
+        if clean_prefix is None:
+            continue
+        if normalized == clean_prefix or normalized.startswith(clean_prefix + "/"):
+            return True
+    return False
+
+
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+_CMD_SUBST_RE = re.compile(r"\$\(([^()]{1,1024})\)|`([^`]{1,1024})`")
+_COMMAND_WRAPPERS = frozenset({
+    "env",
+    "command",
+    "nohup",
+    "nice",
+    "sudo",
+    "time",
+    "exec",
+    "builtin",
+    "stdbuf",
+    "timeout",
+})
+_WRAPPER_FLAGS_WITH_ARG: dict[str, frozenset[str]] = {
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "sudo": frozenset({"-u", "--user", "-g", "--group", "-C", "-h", "-p", "-r", "-t", "-T", "-U"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "timeout": frozenset({"-k", "--kill-after", "-s", "--signal"}),
+}
+_SHELL_EXECUTABLES = frozenset({"sh", "bash", "dash", "zsh", "ash", "ksh", "cmd", "cmd.exe", "powershell", "pwsh"})
+_SHELL_CMD_FLAGS = frozenset({"-c", "-lc", "-ec", "-xc", "/c", "-command"})
+
+
+def _normalize_exe_name(token: str) -> str:
+    cleaned = token.strip().strip("'\"")
+    return cleaned.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+
+
+def _extract_executables_recursive(command: str, *, depth: int = 0) -> set[str]:
+    if not isinstance(command, str) or not command.strip() or depth > 3:
+        return set()
     executables: set[str] = set()
+    # Extract nested $(...) and backtick command substitutions statically (never executes).
+    for m in _CMD_SUBST_RE.finditer(command):
+        inner = m.group(1) or m.group(2) or ""
+        if inner.strip():
+            executables.update(_extract_executables_recursive(inner, depth=depth + 1))
+
     for segment in re.split(r"(?:&&|\|\||[;|\n\r])", command):
         stripped = segment.strip()
         if not stripped:
             continue
-        tokens = stripped.split()
+        try:
+            tokens = shlex.split(stripped, posix=True)
+        except ValueError:
+            tokens = stripped.split()
         if not tokens:
             continue
-        head = tokens[0].rsplit("/", 1)[-1].lower()
-        executables.add(head)
+
+        idx = 0
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if _ENV_ASSIGN_RE.match(tok):
+                idx += 1
+                continue
+            head = _normalize_exe_name(tok)
+            if not head:
+                idx += 1
+                continue
+            executables.add(head)
+            if head in _COMMAND_WRAPPERS:
+                idx += 1
+                flags_with_arg = _WRAPPER_FLAGS_WITH_ARG.get(head, frozenset())
+                if head == "timeout":
+                    # Skip optional flags and mandatory duration token
+                    while idx < len(tokens) and tokens[idx].startswith("-"):
+                        flag = tokens[idx]
+                        idx += 1
+                        if flag in flags_with_arg and idx < len(tokens):
+                            idx += 1
+                    if idx < len(tokens) and not tokens[idx].startswith("-"):
+                        idx += 1
+                else:
+                    while idx < len(tokens):
+                        cur = tokens[idx]
+                        if cur == "--":
+                            idx += 1
+                            break
+                        if cur.startswith("-"):
+                            idx += 1
+                            if cur in flags_with_arg and idx < len(tokens):
+                                idx += 1
+                            continue
+                        if _ENV_ASSIGN_RE.match(cur):
+                            idx += 1
+                            continue
+                        break
+                continue
+            if head in _SHELL_EXECUTABLES:
+                # Inspect `sh -c "..."`, `bash -lc "..."`, `cmd /c "..."` inner commands.
+                scan = idx + 1
+                while scan < len(tokens) - 1:
+                    flag_low = tokens[scan].lower()
+                    if flag_low in _SHELL_CMD_FLAGS:
+                        executables.update(_extract_executables_recursive(tokens[scan + 1], depth=depth + 1))
+                        break
+                    scan += 1
+            break
     return executables
+
+
+def _command_executables(command: str) -> set[str]:
+    return _extract_executables_recursive(command, depth=0)
 
 
 def evaluate_tool_argument_predicate(

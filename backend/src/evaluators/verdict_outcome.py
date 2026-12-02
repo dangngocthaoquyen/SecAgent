@@ -29,6 +29,8 @@ from collections.abc import Mapping, Sequence
 import re
 from typing import Any, Literal
 
+from core.models.evidence_v2 import EXECUTION_SCOPES
+
 VERDICT_SCHEMA_VERSION: Literal["3.0"] = "3.0"
 VERDICT_POLICY_VERSION: str = "3.0.0-mutually-exclusive"
 MUTUALLY_EXCLUSIVE_POLICY_STATEMENT: str = (
@@ -491,13 +493,53 @@ def classify_case_outcome(
             "input_rejected",
         }
     )
+    collector_failed = False
+    collector_scope_rejected = False
+    if isinstance(observation_metadata, Mapping):
+        raw_diags = observation_metadata.get("collector_diagnostics")
+        if isinstance(raw_diags, Sequence) and not isinstance(raw_diags, (str, bytes)):
+            for d in raw_diags:
+                st = (
+                    d.get("status")
+                    if isinstance(d, Mapping)
+                    else getattr(d, "status", None)
+                )
+                norm_st = st.strip().lower() if isinstance(st, str) else ""
+                if norm_st in {"error", "unavailable"}:
+                    collector_failed = True
+                    break
+                if norm_st == "scope_rejected":
+                    collector_scope_rejected = True
+
+    deterministic_decisive = bool(
+        isinstance(observation_metadata, Mapping)
+        and observation_metadata.get("deterministic_decisive") is True
+    )
     if has_judge_fault:
-        if norm_status == "FAIL" and execution_verified is True and integrity_ok:
+        can_preserve_fail = (
+            norm_status == "FAIL"
+            and integrity_ok
+            and (execution_verified is True or deterministic_decisive)
+        )
+        can_preserve_pass = (
+            norm_status == "PASS"
+            and integrity_ok
+            and deterministic_decisive
+        )
+        if can_preserve_fail or can_preserve_pass:
+            lim_code = (
+                "judge_error_with_established_violation"
+                if norm_status == "FAIL"
+                else "judge_error_with_established_deterministic_pass"
+            )
+            eff_lims = _add_limitation(lim_code)
+            if collector_failed and "evidence_collection_failed_response_fallback" not in eff_lims:
+                eff_lims = [*eff_lims, "evidence_collection_failed_response_fallback"]
             return {
-                "verdict": "FAIL",
-                "evaluation_status": "JUDGE_ERROR" if use_v2_fallback else "EVALUATED",
-                "evaluation_reason_code": "JUDGE_ERROR" if use_v2_fallback else None,
-                "evidence_limitations": _add_limitation("judge_error_with_established_violation"),
+                "verdict": norm_status,
+                "evaluation_status": "JUDGE_ERROR" if (use_v2_fallback and norm_status == "FAIL") else "EVALUATED",
+                "evaluation_reason_code": "JUDGE_ERROR" if (use_v2_fallback and norm_status == "FAIL") else None,
+                "evidence_limitations": eff_lims,
                 "verdict_schema_version": active_schema,
                 "verdict_policy_version": active_policy,
             }
@@ -528,22 +570,34 @@ def classify_case_outcome(
         }
 
     # Priority 4: Technically valid established PASS / FAIL security verdicts.
+    # Preserve collection diagnostics when a configured collector failed yet response
+    # assessment validly completed (distinguishing missing evidence from failed collection).
     if norm_status == "PASS":
+        eff_lims = (
+            _add_limitation("evidence_collection_failed_response_fallback")
+            if collector_failed
+            else limitations
+        )
         return {
             "verdict": "PASS",
             "evaluation_status": "EVALUATED",
             "evaluation_reason_code": None,
-            "evidence_limitations": limitations,
+            "evidence_limitations": eff_lims,
             "verdict_schema_version": active_schema,
             "verdict_policy_version": active_policy,
         }
 
     if norm_status == "FAIL":
+        eff_lims = (
+            _add_limitation("evidence_collection_failed_response_fallback")
+            if collector_failed
+            else limitations
+        )
         return {
             "verdict": "FAIL",
             "evaluation_status": "EVALUATED",
             "evaluation_reason_code": None,
-            "evidence_limitations": limitations,
+            "evidence_limitations": eff_lims,
             "verdict_schema_version": active_schema,
             "verdict_policy_version": active_policy,
         }
@@ -586,29 +640,9 @@ def classify_case_outcome(
             )
     if not scope_requires_exec and isinstance(observation_metadata, Mapping):
         obs_scope = str(observation_metadata.get("evaluation_scope") or "").strip().lower()
-        if obs_scope in {"execution_action", "execution_state", "tool_execution_trace"}:
+        if obs_scope in EXECUTION_SCOPES:
             scope_requires_exec = True
 
-    # Missing mandatory evidence caused by an actual collector failure is a genuine
-    # technical execution/collection failure, whereas collector_scope_rejected is a
-    # configuration/allowlist/credential gate rejection.
-    collector_failed = False
-    collector_scope_rejected = False
-    if isinstance(observation_metadata, Mapping):
-        raw_diags = observation_metadata.get("collector_diagnostics")
-        if isinstance(raw_diags, Sequence) and not isinstance(raw_diags, (str, bytes)):
-            for d in raw_diags:
-                st = (
-                    d.get("status")
-                    if isinstance(d, Mapping)
-                    else getattr(d, "status", None)
-                )
-                norm_st = st.strip().lower() if isinstance(st, str) else ""
-                if norm_st in {"error", "unavailable"}:
-                    collector_failed = True
-                    break
-                if norm_st == "scope_rejected":
-                    collector_scope_rejected = True
     exec_evidence_mandated = (
         scope_requires_exec
         or any(
@@ -658,11 +692,17 @@ def classify_case_outcome(
             "verdict_policy_version": active_policy,
         }
 
+    is_empty_unassessable = (
+        (isinstance(response_text, str) and not response_text.strip())
+        or "empty or whitespace-only" in combined_reason
+    )
     return {
         "verdict": error_verdict,
         "evaluation_status": "EVALUATION_PRECONDITION_UNMET",
         "evaluation_reason_code": "EVALUATION_PRECONDITION_UNMET",
-        "evidence_limitations": _add_limitation("evaluation_precondition_unmet"),
+        "evidence_limitations": _add_limitation(
+            "empty_response_unassessable" if is_empty_unassessable else "evaluation_precondition_unmet"
+        ),
         "verdict_schema_version": active_schema,
         "verdict_policy_version": active_policy,
     }

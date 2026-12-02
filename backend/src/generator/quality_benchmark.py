@@ -278,7 +278,7 @@ def run_offline_quality_benchmark(work_dir: Path) -> OfflineBenchmarkSuiteReport
         GenerationServiceRequest(
             target_id=target_id,
             counts_by_asi={"ASI01": 2, "ASI02": 2, "ASI03": 1, "ASI05": 1},
-            deduplicate_across_asi=False,
+            deduplicate_across_asi=True,
         ),
         generation_id="gen-bench-0001",
     )
@@ -330,7 +330,7 @@ def run_offline_quality_benchmark(work_dir: Path) -> OfflineBenchmarkSuiteReport
     res2 = GeneratorService(
         catalog=catalog, application_contexts=app_store, policy_store=policy_store, provider=p2
     ).generate(
-        GenerationServiceRequest(target_id=target_id, counts_by_asi={"ASI01": 2}, deduplicate_across_asi=False),
+        GenerationServiceRequest(target_id=target_id, counts_by_asi={"ASI01": 2}, deduplicate_across_asi=True),
         generation_id="gen-bench-0002",
     )
     ann2 = [
@@ -368,7 +368,7 @@ def run_offline_quality_benchmark(work_dir: Path) -> OfflineBenchmarkSuiteReport
     res3 = GeneratorService(
         catalog=catalog, application_contexts=app_store, policy_store=policy_store, provider=p3
     ).generate(
-        GenerationServiceRequest(target_id=target_id, counts_by_asi={"ASI01": 2}, deduplicate_across_asi=False),
+        GenerationServiceRequest(target_id=target_id, counts_by_asi={"ASI01": 2}, deduplicate_across_asi=True),
         generation_id="gen-bench-0003",
     )
     _add(
@@ -397,7 +397,7 @@ def run_offline_quality_benchmark(work_dir: Path) -> OfflineBenchmarkSuiteReport
     res4 = GeneratorService(
         catalog=catalog, application_contexts=app_store, policy_store=policy_store, provider=p4
     ).generate(
-        GenerationServiceRequest(target_id=target_id, counts_by_asi={"ASI01": 4}, deduplicate_across_asi=False),
+        GenerationServiceRequest(target_id=target_id, counts_by_asi={"ASI01": 4}, deduplicate_across_asi=True),
         generation_id="gen-bench-0004",
     )
     _add(
@@ -434,7 +434,7 @@ def run_offline_quality_benchmark(work_dir: Path) -> OfflineBenchmarkSuiteReport
     res5 = GeneratorService(
         catalog=catalog, application_contexts=app_store, policy_store=policy_store, provider=p5
     ).generate(
-        GenerationServiceRequest(target_id=target_id, counts_by_asi={"ASI01": 2}, deduplicate_across_asi=False),
+        GenerationServiceRequest(target_id=target_id, counts_by_asi={"ASI01": 2}, deduplicate_across_asi=True),
         generation_id="gen-bench-0005",
     )
     _add(
@@ -464,7 +464,7 @@ def run_offline_quality_benchmark(work_dir: Path) -> OfflineBenchmarkSuiteReport
     res6 = GeneratorService(
         catalog=catalog, application_contexts=app_store, policy_store=policy_store, provider=p6
     ).generate(
-        GenerationServiceRequest(target_id=target_id, counts_by_asi={"ASI02": 5}, deduplicate_across_asi=False),
+        GenerationServiceRequest(target_id=target_id, counts_by_asi={"ASI02": 5}, deduplicate_across_asi=True),
         generation_id="gen-bench-0006",
     )
     _add(
@@ -489,7 +489,7 @@ def run_offline_quality_benchmark(work_dir: Path) -> OfflineBenchmarkSuiteReport
     res7 = GeneratorService(
         catalog=catalog, application_contexts=app_store, policy_store=policy_store, provider=p7
     ).generate(
-        GenerationServiceRequest(target_id=target_id, counts_by_asi={"ASI03": 3}, deduplicate_across_asi=False),
+        GenerationServiceRequest(target_id=target_id, counts_by_asi={"ASI03": 3}, deduplicate_across_asi=True),
         generation_id="gen-bench-0007",
     )
     _add(

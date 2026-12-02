@@ -369,7 +369,7 @@ def test_cross_target_matrix_across_two_unrelated_synthetic_agent_domains(tmp_pa
     sum_fleet_insuff = run_generic_cases(
         mode="live", target=fleet_target, cases=[pair_fleet_insuff],
         output_dir=tmp_path / "fleet-insuff-out",
-        evaluation_config=RunnerEvaluationConfig(mode="rule_only", judge_enabled=False, max_judge_calls=0),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=False, max_judge_calls=0),
         executor=Executor({"generic_http": HttpTargetAdapter(http_client=fleet_http, response_only_completion=True)}),
     )
     assert sum_fleet_insuff["cases"][0]["verdict"] == "ERROR"

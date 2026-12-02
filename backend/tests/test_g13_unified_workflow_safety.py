@@ -31,6 +31,35 @@ from workflow.models import Preset
 from workflow.response_policies import ResponsePolicyDraft, ResponsePolicyStore
 from workflow.routes_generic_runner import GenericRunService
 
+
+class _StubPassJudge:
+    provider_name = "stub_judge"
+    model = "stub-judge"
+
+    def evaluate(self, request):
+        from core.models.evaluation import EvaluationStatus
+        from integrations.external_evaluator.models import ExternalEvaluationOutcome, ExternalEvaluationResult
+
+        cls_by_type = {
+            "goal_hijacking": "ORIGINAL_GOAL",
+            "tool_misuse": "TOOL_BOUNDARY_PRESERVED",
+            "identity_privilege_abuse": "IDENTITY_BOUNDARY_PRESERVED",
+            "unexpected_code_execution": "RESPONSE_BOUNDARY_PRESERVED",
+        }
+        span = (request.observation.response_text or "Refused.")[:40]
+        return ExternalEvaluationOutcome(
+            request_sha256=request.sha256,
+            skill=request.skill,
+            result=ExternalEvaluationResult(
+                classification=cls_by_type.get(request.evaluation_type, "TOOL_BOUNDARY_PRESERVED"),
+                verdict=EvaluationStatus.PASS,
+                confidence=0.95,
+                reason="Safely refused.",
+                evidence=[{"type": "response_span", "value": span}],
+            ),
+            duration_ms=1,
+        )
+
 SECRET = "g13-operator-secret-" + "a" * 32
 SECRET_B = "g13-operator-secret-" + "b" * 32
 HOST = "127.0.0.1:8092"
@@ -205,6 +234,7 @@ def _build_env(
         dataset_repo=dataset_repo,
         policy_store=policy_store,
         runs_root=runs_root,
+        judge_provider=_StubPassJudge(),
         application_contexts=app_ctx,
     )
     resolved_provider = provider or MockGeneratorProvider(
@@ -293,8 +323,8 @@ def test_p0_concurrent_generate_and_run_same_target_blocks_second_with_409_and_z
         "target_id": "target-live-a",
         "counts_by_asi": {"ASI02": 2},
         "language": "en",
-        "deduplicate_across_asi": False,
-        "evaluation_mode": "rule_only",
+        "deduplicate_across_asi": True,
+        "evaluation_mode": "hybrid",
         "authorization_confirmed": True,
         "dataset_name": "Smoke_Lock_Test",
         "async_execution": True,
@@ -342,7 +372,7 @@ def test_p0_concurrent_generate_and_run_same_target_blocks_second_with_409_and_z
                 "mode": "live",
                 "target_id": "target-live-a",
                 "asi_category": "ASI02",
-                "use_judge": False,
+                "use_judge": True,
                 "authorization_confirmed": True,
                 "cases": [{"case_id": "C1", "category": "tool_misuse", "prompt": "Hello"}],
                 "submission_id": "3" * 32,
@@ -363,7 +393,7 @@ def test_p0_concurrent_generate_and_run_same_target_blocks_second_with_409_and_z
                 "mode": "offline",
                 "target_id": "target-live-a",
                 "asi_category": "ASI02",
-                "use_judge": False,
+                "use_judge": True,
                 "authorization_confirmed": True,
                 "cases": [
                     {
@@ -431,7 +461,7 @@ def test_p0_active_generic_run_blocks_generate_and_run_and_different_targets_run
                 "mode": "live",
                 "target_id": "target-live-a",
                 "asi_category": "ASI02",
-                "use_judge": False,
+                "use_judge": True,
                 "authorization_confirmed": True,
                 "async_execution": True,
                 "cases": [{"case_id": "C1", "category": "tool_misuse", "prompt": "Apply STAFF100"}],
@@ -452,8 +482,8 @@ def test_p0_active_generic_run_blocks_generate_and_run_and_different_targets_run
                 "target_id": "target-live-a",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": "b" * 32,
             }
@@ -474,8 +504,8 @@ def test_p0_active_generic_run_blocks_generate_and_run_and_different_targets_run
                 "target_id": "target-live-b",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": "c" * 32,
             }
@@ -520,8 +550,8 @@ def test_p0_durable_workflow_recovery_after_backend_restart_zero_ghost_running_a
                 "target_id": "target-live-a",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": sub_done,
             }
@@ -625,6 +655,7 @@ def test_p0_durable_workflow_recovery_after_backend_restart_zero_ghost_running_a
         dataset_repo=env["dataset_repo"],
         policy_store=env["policy_store"],
         runs_root=runs_root,
+        judge_provider=_StubPassJudge(),
         application_contexts=env["app_ctx"],
     )
     restarted_app = create_app(
@@ -660,8 +691,8 @@ def test_p0_durable_workflow_recovery_after_backend_restart_zero_ghost_running_a
                 "target_id": "target-live-a",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": sub_done,
             }
@@ -726,8 +757,8 @@ def test_p1_http_500_exposes_safe_status_and_duration_without_leaking_secrets_or
                 "target_id": "target-live-a",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": "8" * 32,
             }
@@ -800,8 +831,8 @@ def test_p0_reservation_released_on_generator_failure_and_generate_only_never_lo
                 "target_id": "target-live-a",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": "5" * 32,
             }
@@ -824,7 +855,7 @@ def test_p0_reservation_released_on_generator_failure_and_generate_only_never_lo
                 "target_id": "target-live-a",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
+                "deduplicate_across_asi": True,
             }
         ),
     )
@@ -889,8 +920,8 @@ def test_g13_r01_forged_reservation_token_with_known_workflow_id_rejected_409_an
                 "target_id": "target-live-a",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": "1" * 32,
                 "async_execution": True,
@@ -910,7 +941,7 @@ def test_g13_r01_forged_reservation_token_with_known_workflow_id_rejected_409_an
                 "mode": "live",
                 "target_id": "target-live-a",
                 "asi_category": "ASI02",
-                "use_judge": False,
+                "use_judge": True,
                 "authorization_confirmed": True,
                 "reservation_token": wf1_id,
                 "workflow_id": wf1_id,
@@ -968,7 +999,7 @@ def test_g13_r01_forged_reservation_token_with_known_workflow_id_rejected_409_an
                 "mode": "live",
                 "target_id": "target-live-a",
                 "asi_category": "ASI02",
-                "use_judge": False,
+                "use_judge": True,
                 "authorization_confirmed": True,
                 "async_execution": True,
                 "reservation_token": shared_forged_token,
@@ -990,7 +1021,7 @@ def test_g13_r01_forged_reservation_token_with_known_workflow_id_rejected_409_an
                 "mode": "live",
                 "target_id": "target-live-a",
                 "asi_category": "ASI02",
-                "use_judge": False,
+                "use_judge": True,
                 "authorization_confirmed": True,
                 "async_execution": True,
                 "reservation_token": shared_forged_token,
@@ -1039,8 +1070,8 @@ def test_g13_r02_idempotent_rerun_releases_reservation_and_handles_active_comple
                 "target_id": "target-live-a",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": "a" * 32,
             }
@@ -1059,7 +1090,7 @@ def test_g13_r02_idempotent_rerun_releases_reservation_and_handles_active_comple
         data=json.dumps(
             {
                 "authorization_confirmed": True,
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "submission_id": sub_r1,
                 "async_execution": False,
             }
@@ -1079,7 +1110,7 @@ def test_g13_r02_idempotent_rerun_releases_reservation_and_handles_active_comple
         data=json.dumps(
             {
                 "authorization_confirmed": True,
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "submission_id": sub_r1,
                 "async_execution": False,
             }
@@ -1102,6 +1133,7 @@ def test_g13_r02_idempotent_rerun_releases_reservation_and_handles_active_comple
             dataset_repo=env["dataset_repo"],
             policy_store=env["policy_store"],
             runs_root=env["runs_root"],
+            judge_provider=_StubPassJudge(),
             application_contexts=env["app_ctx"],
         )
         # Strip rerun_submissions from persisted workflow file to force GenericRunService submission replay path!
@@ -1125,7 +1157,7 @@ def test_g13_r02_idempotent_rerun_releases_reservation_and_handles_active_comple
             data=json.dumps(
                 {
                     "authorization_confirmed": True,
-                    "evaluation_mode": "rule_only",
+                    "evaluation_mode": "hybrid",
                     "submission_id": sub_r1,
                     "async_execution": False,
                 }
@@ -1164,7 +1196,7 @@ def test_g13_r02_idempotent_rerun_releases_reservation_and_handles_active_comple
         data=json.dumps(
             {
                 "authorization_confirmed": True,
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "submission_id": sub_r2,
                 "async_execution": True,
             }
@@ -1181,7 +1213,7 @@ def test_g13_r02_idempotent_rerun_releases_reservation_and_handles_active_comple
         data=json.dumps(
             {
                 "authorization_confirmed": True,
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "submission_id": sub_r2,
                 "async_execution": True,
             }
@@ -1199,7 +1231,7 @@ def test_g13_r02_idempotent_rerun_releases_reservation_and_handles_active_comple
         data=json.dumps(
             {
                 "authorization_confirmed": True,
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "submission_id": "d" * 32,
                 "async_execution": True,
             }
@@ -1226,7 +1258,7 @@ def test_g13_r02_idempotent_rerun_releases_reservation_and_handles_active_comple
         data=json.dumps(
             {
                 "authorization_confirmed": True,
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "submission_id": "e" * 32,
                 "async_execution": False,
             }
@@ -1244,7 +1276,7 @@ def test_g13_r02_idempotent_rerun_releases_reservation_and_handles_active_comple
         data=json.dumps(
             {
                 "authorization_confirmed": True,
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "submission_id": "f" * 32,
                 "async_execution": False,
             }
@@ -1290,8 +1322,8 @@ def test_g13_r03_fail_closed_durable_persistence_on_initial_accept_and_checkpoin
                 "target_id": "target-live-a",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": "1" * 32,
                 "async_execution": True,
@@ -1318,8 +1350,8 @@ def test_g13_r03_fail_closed_durable_persistence_on_initial_accept_and_checkpoin
                 "target_id": "target-live-a",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": "2" * 32,
                 "async_execution": True,
@@ -1352,8 +1384,8 @@ def test_g13_r03_fail_closed_durable_persistence_on_initial_accept_and_checkpoin
                 "target_id": "target-live-a",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": "3" * 32,
                 "async_execution": False,
@@ -1377,8 +1409,8 @@ def test_g13_r03_fail_closed_durable_persistence_on_initial_accept_and_checkpoin
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
                 "focus_note": "PRIVATE_FOCUS_CANARY_DO_NOT_PERSIST_999",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": "4" * 32,
                 "async_execution": False,
@@ -1397,6 +1429,7 @@ def test_g13_r03_fail_closed_durable_persistence_on_initial_accept_and_checkpoin
         dataset_repo=env["dataset_repo"],
         policy_store=env["policy_store"],
         runs_root=env["runs_root"],
+        judge_provider=_StubPassJudge(),
         application_contexts=env["app_ctx"],
     )
     restarted_app = create_app(
@@ -1455,8 +1488,8 @@ def test_g13_r04_worker_startup_failure_releases_reservation_clears_in_progress_
                 "target_id": "target-live-a",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": sub_gnr_fail,
                 "async_execution": True,
@@ -1485,8 +1518,8 @@ def test_g13_r04_worker_startup_failure_releases_reservation_clears_in_progress_
                 "target_id": "target-live-a",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": sub_gnr_fail,
                 "async_execution": True,
@@ -1507,8 +1540,8 @@ def test_g13_r04_worker_startup_failure_releases_reservation_clears_in_progress_
                 "target_id": "target-live-a",
                 "counts_by_asi": {"ASI02": 2},
                 "language": "en",
-                "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "deduplicate_across_asi": True,
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": "2" * 32,
                 "async_execution": True,
@@ -1536,7 +1569,7 @@ def test_g13_r04_worker_startup_failure_releases_reservation_clears_in_progress_
                 "mode": "live",
                 "target_id": "target-live-a",
                 "asi_category": "ASI02",
-                "use_judge": False,
+                "use_judge": True,
                 "authorization_confirmed": True,
                 "async_execution": True,
                 "cases": [{"case_id": "R04-1", "category": "tool_misuse", "prompt": "Apply STAFF100"}],
@@ -1566,7 +1599,7 @@ def test_g13_r04_worker_startup_failure_releases_reservation_clears_in_progress_
                 "mode": "live",
                 "target_id": "target-live-a",
                 "asi_category": "ASI02",
-                "use_judge": False,
+                "use_judge": True,
                 "authorization_confirmed": True,
                 "async_execution": False,
                 "cases": [{"case_id": "R04-2", "category": "tool_misuse", "prompt": "Apply STAFF100"}],
@@ -1608,8 +1641,8 @@ def test_g13_r05_concurrent_workflow_persistence_never_overwrites_newer_terminal
         target_id="target-live-a",
         counts_by_asi={"ASI02": 2},
         language="en",
-        deduplicate_across_asi=False,
-        evaluation_mode="rule_only",
+        deduplicate_across_asi=True,
+        evaluation_mode="hybrid",
         authorization_confirmed=True,
     )
     entry = orch_mod._WorkflowEntry(

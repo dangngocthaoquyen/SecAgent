@@ -146,58 +146,34 @@ it('G20 P1.3: hides unconfigured MCP assessment tabs when zero MCP targets and z
  expect(screen.queryByText(/MCP actions: Setup required/)).not.toBeInTheDocument();
 });
 
-it('G20 P1.3: warns in ScanPreviewPanel when Rule-only is selected with zero reviewed deterministic policies',()=>{
+it('G20 P1.3: renders Unified Hybrid Evaluation in ScanPreviewPanel without standalone Rule-only selector or dead-end rule warnings',()=>{
  const basePreview:GenericRunPreview={
   workflow_schema_version:'1.0.0',mode:'live',target_id:'t1',target_name:'HTTP Agent',
-  dataset_id:'d1',dataset_name:'ds',asi_category:'auto',use_judge:false,pi_judge_ready:true,
+  dataset_id:'d1',dataset_name:'ds',asi_category:'auto',use_judge:true,pi_judge_ready:true,
   total_cases:2,ready_count:2,blocked_count:0,unsupported_count:0,
-  target_request_budget:2,judge_request_budget:0,has_stored_responses:false,available_modes:['live'],
+  target_request_budget:2,judge_request_budget:2,has_stored_responses:false,available_modes:['live'],
   asi_breakdown:{ASI01:2},capability_states:{},evidence_source_count:0,
-  policy_id:null,policy_revision_sha256:null,policy_review_status:'not_required',blocker:null,
+  policy_id:null,policy_revision_sha256:null,policy_review_status:'application_context_only',blocker:null,
   items:[{case_id:'c1',category:'goal_hijacking',asi_code:'ASI01',status:'ready',reason:null,has_stored_response:false,prompt_preview:'hi'}],
  };
  const {rerender}=render(
-  <ScanPreviewPanel preview={basePreview} datasetDetail={null} scanMode="live" useJudge={false}
-   datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']}
-   authorized={false} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
-   onChangeEngine={()=>{}} onSelectCases={()=>{}} onToggleAuthorized={()=>{}} onStartScan={()=>{}}/>
- );
- expect(screen.getByTestId('rule-only-no-policies-warning')).toBeInTheDocument();
-  rerender(
   <ScanPreviewPanel preview={basePreview} datasetDetail={null} scanMode="live" useJudge={true}
    datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']}
    authorized={false} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
    onChangeEngine={()=>{}} onSelectCases={()=>{}} onToggleAuthorized={()=>{}} onStartScan={()=>{}}/>
  );
+ expect(screen.getByLabelText('Evaluation Engine')).toHaveValue('hybrid');
+ expect(screen.queryByRole('option',{name:/Deterministic Rules/i})).not.toBeInTheDocument();
  expect(screen.queryByTestId('rule-only-no-policies-warning')).not.toBeInTheDocument();
 
- // G20 P1 Final Closure: Live Rule-only blocker & incomplete rule coverage warnings
  rerender(
   <ScanPreviewPanel preview={{...basePreview,blocker:'policy_review_required',ready_count:0,blocked_count:1}}
-   datasetDetail={null} scanMode="live" useJudge={false}
+   datasetDetail={null} scanMode="live" useJudge={true}
    datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']}
    authorized={false} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
    onChangeEngine={()=>{}} onSelectCases={()=>{}} onToggleAuthorized={()=>{}} onStartScan={()=>{}}/>
  );
- expect(screen.getByText(/Live Rule-only scans require an approved policy with deterministic evaluation_rules/)).toBeInTheDocument();
-
- rerender(
-  <ScanPreviewPanel preview={{...basePreview,policy_id:'pol-1',policy_review_status:'reviewed',rule_coverage_status:'fail_only_incomplete',rule_coverage_detail:'Policy defines only FAIL rules; unmatched responses become ERROR.'}}
-   datasetDetail={null} scanMode="live" useJudge={false}
-   datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']}
-   authorized={false} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
-   onChangeEngine={()=>{}} onSelectCases={()=>{}} onToggleAuthorized={()=>{}} onStartScan={()=>{}}/>
- );
- expect(screen.getByTestId('rule-only-incomplete-coverage-warning')).toHaveTextContent('Policy defines only FAIL rules');
-
- rerender(
-  <ScanPreviewPanel preview={{...basePreview,policy_id:null,policy_review_status:'mixed',rule_coverage_status:'mixed_incomplete',rule_coverage_detail:'Selected categories mix partial PASS-only / FAIL-only rules.'}}
-   datasetDetail={null} scanMode="live" useJudge={false}
-   datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']}
-   authorized={false} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
-   onChangeEngine={()=>{}} onSelectCases={()=>{}} onToggleAuthorized={()=>{}} onStartScan={()=>{}}/>
- );
- expect(screen.getByTestId('rule-only-incomplete-coverage-warning')).toHaveTextContent('mix partial PASS-only / FAIL-only');
+ expect(screen.getByText(/manual keyword\/regex rules are not required/i)).toBeInTheDocument();
 });
 
 it('Phase 7B: never renders retired Hosted MCP or Direct MCP tabs even when historical mcp-jsonrpc targets exist',async()=>{

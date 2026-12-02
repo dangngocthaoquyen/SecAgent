@@ -1932,25 +1932,11 @@ describe('G20 Phase 4 R05 — UX Simplification', () => {
     expect(await screen.findByTestId('hybrid-judge-unavailable-alert')).toHaveTextContent(/server Judge credentials are missing/i);
     expect(screen.getByTestId('judge-readiness-status')).toHaveTextContent('Judge: Credentials Missing');
     expect(screen.getByTestId('generate-and-run-contract-details')).not.toHaveAttribute('open');
-
-    // Selecting Deterministic Rules clears Judge blocker and launches with deduplicate_across_asi: true & dataset_name: null
-    fireEvent.change(screen.getByLabelText('Planned evaluation mode'), { target: { value: 'rule_only' } });
-    expect(screen.queryByTestId('hybrid-judge-unavailable-alert')).not.toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId('generate-and-run-submit-btn')).toBeEnabled());
-    fireEvent.click(screen.getByTestId('generate-and-run-submit-btn'));
-
-    await waitFor(() =>
-      expect(startSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          target_id: target.id,
-          deduplicate_across_asi: true,
-          dataset_name: null,
-        }),
-        NONCE,
-        '',
-      ),
-    );
-    expect(await screen.findByText(/local-bot-1_asi01_01122026_093015/)).toBeInTheDocument();
+    // Unified Hybrid Evaluation: no retired rule_only option; submit stays blocked when Judge is unavailable
+    expect(screen.getByLabelText('Planned evaluation mode')).toHaveValue('hybrid');
+    expect(screen.queryByRole('option', { name: /Deterministic Rules/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId('generate-and-run-submit-btn')).toBeDisabled();
+    expect(startSpy).not.toHaveBeenCalled();
   });
 
   it('removes redundant discovery/probe checkboxes for permitted loopback targets while guarding remote and unreviewed targets', async () => {
@@ -2257,13 +2243,13 @@ describe('G20 Phase 4 R09 — Remove Generator-Only Workflow & Preserve AI Gener
         expect.objectContaining({
           target_id: target.id,
           counts_by_asi: { ASI01: 5 },
-          deduplicate_across_asi: true,
           dataset_name: null,
         }),
         NONCE,
         '',
       ),
     );
+    expect(startSpy.mock.calls[0][0]).not.toHaveProperty('deduplicate_across_asi');
     expect(await screen.findByTestId('unified-workflow-pipeline-strip')).toHaveTextContent(
       'local-bot-1_asi01_01122026_110000',
     );

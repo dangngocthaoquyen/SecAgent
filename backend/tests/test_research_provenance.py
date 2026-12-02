@@ -361,10 +361,10 @@ def test_rule_only_and_skipped_judge_cases_do_not_claim_judge_invocation(tmp_pat
         target=_offline_target(),
         cases=[pair],
         output_dir=tmp_path / "rule-out",
-        evaluation_config=RunnerEvaluationConfig(mode="rule_only", judge_enabled=False, max_judge_calls=0),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=False, max_judge_calls=0),
     )
     prov = summary["cases"][0]["research_provenance"]
-    assert prov["evaluation"]["evaluation_mode"] == "rule_only"
+    assert prov["evaluation"]["evaluation_mode"] == "hybrid"
     assert prov["evaluation"]["context_source"] == "none"
     assert prov["judge"] == {
         "invoked": False,
@@ -674,7 +674,7 @@ def test_target_config_hash_reflects_changes_and_omits_all_secrets(tmp_path: Pat
         target=t_off_with_secret,
         cases=[pair],
         output_dir=tmp_path / "sec-out",
-        evaluation_config=RunnerEvaluationConfig(mode="rule_only", judge_enabled=False, max_judge_calls=0),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=False, max_judge_calls=0),
     )
     report_text = Path(summary["cases"][0]["report_path"]).read_text(encoding="utf-8")
     batch_text = Path(summary["summary_path"]).read_text(encoding="utf-8")
@@ -815,7 +815,7 @@ def test_enriched_research_provenance_redacts_configured_credentials(tmp_path: P
         target=target,
         cases=[pair],
         output_dir=tmp_path / "redact-out",
-        evaluation_config=RunnerEvaluationConfig(mode="rule_only", judge_enabled=False, max_judge_calls=0),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=False, max_judge_calls=0),
         target_revision_sha256=tgt_rev,
         dataset_metadata={
             "dataset_id": f"ds-{synthetic_secret}",

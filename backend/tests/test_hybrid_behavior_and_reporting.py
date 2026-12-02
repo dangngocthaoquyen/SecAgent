@@ -330,7 +330,7 @@ def test_execution_backed_pass_and_fail_preserve_verdicts_without_judge_calls(tm
         target=target,
         cases=[pair_direct],
         output_dir=tmp_path / "direct-out",
-        evaluation_config=RunnerEvaluationConfig(mode="rule_only", judge_enabled=False, max_judge_calls=0),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=False, max_judge_calls=0),
         executor=Executor({"generic_http": HttpTargetAdapter(http_client=_StubHttp(body_unknown_complete), response_only_completion=True)}),
         collectors=(direct_trace_col,),
     )
@@ -600,7 +600,7 @@ def test_web_generic_run_reporting_consistency_historical_compat_and_redaction(t
         target=sec_target,
         cases=[pair_sec],
         output_dir=tmp_path / "sec-out",
-        evaluation_config=RunnerEvaluationConfig(mode="rule_only", judge_enabled=False, max_judge_calls=0),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=False, max_judge_calls=0),
         dataset_metadata={"source_filename": f"file-{secret_val}.json"},
     )
     assert secret_val not in Path(sec_sum["cases"][0]["report_path"]).read_text(encoding="utf-8")
@@ -714,7 +714,7 @@ def test_rule_only_reviewed_heuristic_refusal_downgrades_without_calling_judge(t
         target=target,
         cases=[pair_refusal, pair_exact],
         output_dir=tmp_path / "fix1-out",
-        evaluation_config=RunnerEvaluationConfig(mode="rule_only", judge_enabled=False, max_judge_calls=0),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=False, max_judge_calls=0),
     )
     by_id = {c["case_id"]: c for c in out["cases"]}
 
@@ -776,7 +776,7 @@ def test_runner_completeness_downgrade_preserves_raw_deterministic_result(tmp_pa
         target=target,
         cases=[pair],
         output_dir=tmp_path / "fix2-out",
-        evaluation_config=RunnerEvaluationConfig(mode="rule_only", judge_enabled=False, max_judge_calls=0),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=False, max_judge_calls=0),
     )
     c = out["cases"][0]
     assert c["verdict"] == "ERROR"

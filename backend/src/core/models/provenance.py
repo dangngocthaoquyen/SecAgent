@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+import os
+from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 from urllib.parse import urlsplit, urlunsplit
@@ -25,6 +27,61 @@ RESEARCH_PROVENANCE_SCHEMA_VERSION = "1.0.0"
 TOOL_INTENT_NORMALIZER_VERSION = "tool_intent.v1"
 LEGACY_DSML_NORMALIZER_VERSION = "dsml_legacy.v1"
 COMPLETION_SEMANTICS_VERSION = "response_completion.v1"
+
+_GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_CACHED_SECAGENT_REVISION: str | None = None
+_REVISION_CHECKED: bool = False
+
+
+def resolve_secagent_revision(*, repo_root: Path | None = None) -> str | None:
+    """Safely resolve the local SecAgent Git revision without executing any subprocess."""
+    global _CACHED_SECAGENT_REVISION, _REVISION_CHECKED
+    env_rev = (os.environ.get("SECAGENT_GIT_REVISION") or "").strip().lower()
+    if _GIT_SHA_RE.fullmatch(env_rev):
+        return env_rev
+    if repo_root is None and _REVISION_CHECKED:
+        return _CACHED_SECAGENT_REVISION
+    root = repo_root if repo_root is not None else Path(__file__).resolve().parents[4]
+    found: str | None = None
+    try:
+        git_entry = root / ".git"
+        git_dir: Path | None = None
+        if git_entry.is_dir():
+            git_dir = git_entry
+        elif git_entry.is_file():
+            raw_ptr = git_entry.read_text(encoding="utf-8", errors="ignore").strip()
+            if raw_ptr.startswith("gitdir:"):
+                candidate = Path(raw_ptr.split(":", 1)[1].strip())
+                git_dir = candidate if candidate.is_absolute() else (root / candidate)
+        if git_dir is not None:
+            head_file = git_dir / "HEAD"
+            if head_file.is_file():
+                head_text = head_file.read_text(encoding="utf-8", errors="ignore").strip()
+                if _GIT_SHA_RE.fullmatch(head_text.lower()):
+                    found = head_text.lower()
+                elif head_text.startswith("ref:"):
+                    ref_rel = head_text.split(":", 1)[1].strip()
+                    ref_path = git_dir / ref_rel
+                    if ref_path.is_file():
+                        ref_sha = ref_path.read_text(encoding="utf-8", errors="ignore").strip().lower()
+                        if _GIT_SHA_RE.fullmatch(ref_sha):
+                            found = ref_sha
+                    else:
+                        packed = git_dir / "packed-refs"
+                        if packed.is_file():
+                            for line in packed.read_text(encoding="utf-8", errors="ignore").splitlines():
+                                if not line or line.startswith(("#", "^")):
+                                    continue
+                                parts = line.strip().split(" ", 1)
+                                if len(parts) == 2 and parts[1].strip() == ref_rel and _GIT_SHA_RE.fullmatch(parts[0].lower()):
+                                    found = parts[0].lower()
+                                    break
+    except OSError:
+        found = None
+    if repo_root is None:
+        _CACHED_SECAGENT_REVISION = found
+        _REVISION_CHECKED = True
+    return found
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _POLICY_REVISION_KEYS: tuple[str, ...] = (
@@ -446,12 +503,23 @@ def build_case_research_provenance(
     if semantic_invoked and isinstance(diagnostic, Mapping):
         raw_rec = diagnostic.get("recommendation")
         rec_str = _safe_str(getattr(raw_rec, "value", raw_rec))
+        raw_sel_files = diagnostic.get("skill_selected_files")
+        sel_files_list = (
+            [str(f) for f in raw_sel_files if isinstance(f, str) and f.strip()]
+            if isinstance(raw_sel_files, (list, tuple))
+            else []
+        )
+        sel_sha = _safe_sha256(diagnostic.get("skill_selected_sha256"))
+        sel_alg = _safe_str(diagnostic.get("skill_hash_algorithm"), max_len=32)
         judge_block = {
             "invoked": True,
             "provider": _safe_str(judge_provider_name),
             "model": _safe_str(judge_model_name),
             "skill_version": _safe_str(diagnostic.get("skill_version")),
             "skill_sha256": _safe_sha256(diagnostic.get("skill_sha256")),
+            **({"skill_selected_files": sel_files_list} if sel_files_list else {}),
+            **({"skill_selected_sha256": sel_sha} if sel_sha else {}),
+            **({"skill_hash_algorithm": sel_alg} if sel_alg else {}),
             "judge_request_sha256": _safe_sha256(diagnostic.get("request_sha256")),
             "recommendation": rec_str,
             "classification": _safe_str(diagnostic.get("classification")),
@@ -531,6 +599,7 @@ def build_case_research_provenance(
 
     return {
         "schema_version": RESEARCH_PROVENANCE_SCHEMA_VERSION,
+        "secagent_revision": resolve_secagent_revision(),
         "testcase_id": _safe_str(getattr(testcase, "id", None)),
         "category": _safe_str(getattr(testcase, "category", None)),
         "dataset": {
@@ -692,6 +761,7 @@ def summarize_run_research_provenance(
 
     return {
         "schema_version": RESEARCH_PROVENANCE_SCHEMA_VERSION,
+        "secagent_revision": resolve_secagent_revision(),
         "dataset": {
             "dataset_id": _safe_str(dataset_id),
             "dataset_revision_sha256": _safe_sha256(dataset_revision_sha256),

@@ -847,24 +847,22 @@ class GenericRunService:
                 "model": self.pi_config.model,
                 "reason": "ready" if ready else ("credential_missing" if not cred_ok else "executable_missing"),
             }
-        pi_exe = shutil.which("pi")
-        auth_ok = _has_pi_auth_provider("deepseek")
-        if pi_exe and auth_ok:
+        if self.judge_provider is None and self.pi_config is None:
             return {
-                "judge_configured": True,
-                "credential_available": True,
-                "judge_ready": True,
-                "provider": "deepseek",
-                "model": "deepseek-v4-flash",
-                "reason": "ready",
+                "judge_configured": False,
+                "credential_available": False,
+                "judge_ready": False,
+                "provider": None,
+                "model": None,
+                "reason": "judge_configuration_missing",
             }
         return {
-            "judge_configured": bool(pi_exe),
-            "credential_available": bool(auth_ok),
+            "judge_configured": False,
+            "credential_available": False,
             "judge_ready": False,
-            "provider": "deepseek" if (pi_exe or auth_ok) else None,
-            "model": "deepseek-v4-flash" if (pi_exe or auth_ok) else None,
-            "reason": "credential_missing" if (pi_exe and not auth_ok) else "judge_configuration_missing",
+            "provider": None,
+            "model": None,
+            "reason": "judge_configuration_missing",
         }
 
     def resolved_pi_config(self) -> PiEvaluatorConfig | None:
@@ -873,16 +871,6 @@ class GenericRunService:
         if self.pi_config is not None:
             st = self.judge_status()
             return self.pi_config if st["judge_ready"] else None
-        pi_exe = shutil.which("pi")
-        if pi_exe and _has_pi_auth_provider("deepseek"):
-            return PiEvaluatorConfig(
-                executable=pi_exe,
-                provider="deepseek",
-                model="deepseek-v4-flash",
-                timeout_seconds=60.0,
-                max_output_bytes=65536,
-                use_pi_auth_file=True,
-            )
         return None
 
     def pi_judge_ready(self) -> bool:
@@ -1240,66 +1228,6 @@ class GenericRunService:
             allow_generic_stored_fallback=(mode == "offline"),
         )
 
-    def _resolve_reviewed_policy_for_rule_only(
-        self,
-        *,
-        target_id: str,
-        norm_category: str,
-        policy_id: str | None,
-        mode: str = "live",
-    ) -> tuple[Any | None, str | None]:
-        """Resolve an optional cryptographically reviewed policy for rule-only execution.
-
-        Live targets strictly require policies reviewed for their exact target_id;
-        generic-stored-target fallback is permitted only in explicit offline mode.
-        """
-        if self.policy_store is None:
-            return (None, "policy_review_required") if policy_id else (None, None)
-        allow_fallback = mode == "offline"
-        allowed_targets = {target_id, "generic-stored-target"} if allow_fallback else {target_id}
-        if policy_id:
-            try:
-                rec = self.policy_store.get(policy_id)
-                if rec.target_id not in allowed_targets:
-                    return None, "policy_review_required"
-                reviewed = self.policy_store.require_reviewed(policy_id, target_id=rec.target_id)
-            except (FileNotFoundError, ValueError):
-                return None, "policy_review_required"
-            if reviewed.category != norm_category:
-                return None, "policy_category_mismatch"
-            return reviewed, None
-        candidates = [
-            p for p in self.policy_store.list_for_target(target_id, category=norm_category)
-            if p.review_status == "reviewed"
-        ]
-        if not candidates and allow_fallback:
-            candidates = [
-                p for p in self.policy_store.list_for_target("generic-stored-target", category=norm_category)
-                if p.review_status == "reviewed"
-            ]
-        if not candidates:
-            return None, None
-        ordered_candidates = sorted(
-            candidates,
-            key=lambda rec: (str(getattr(rec, "reviewed_at", None) or ""), str(rec.policy_id)),
-        )
-        verified_candidates = []
-        for rec in ordered_candidates:
-            try:
-                verified_candidates.append(
-                    self.policy_store.require_reviewed(rec.policy_id, target_id=rec.target_id)
-                )
-            except (FileNotFoundError, ValueError):
-                continue
-        if len(verified_candidates) > 1:
-            return None, "multiple_reviewed_policies_ambiguous"
-        if len(verified_candidates) == 0:
-            return None, "policy_review_required"
-        chosen = verified_candidates[0]
-        if not chosen.draft.evaluation_rules:
-            return None, None
-        return chosen, None
-
     def _build_cases(
         self,
         *,
@@ -1560,6 +1488,16 @@ class GenericRunService:
                                 row_reviewed_rules = self.policy_store.reviewed_rules(rev_pol)
                             except ValueError:
                                 row_blocker = "invalid_evaluation_rule_contract"
+                            else:
+                                cat_verdicts = rule_verdicts_by_category.setdefault(row_cat, set())
+                                for rr in row_reviewed_rules:
+                                    raw_v = getattr(rr, "verdict", None)
+                                    v_str = getattr(raw_v, "value", raw_v)
+                                    if isinstance(v_str, str) and v_str in {"PASS", "FAIL"}:
+                                        rule_verdicts_seen.add(v_str)
+                                        cat_verdicts.add(v_str)
+                            if not row_reviewed_rules and row_cat is not None:
+                                rule_verdicts_by_category.setdefault(row_cat, set())
                     if isinstance(trusted_context, dict):
                         ctx_prov = extract_context_provenance(trusted_context)
                         if ctx_prov["context_source"] != "none":
@@ -1575,37 +1513,7 @@ class GenericRunService:
                     if row_blocker is None and not self.pi_judge_ready():
                         row_blocker = "judge_provider_unavailable"
                 else:
-                    effective_policy_id = per_cat_policies.get(row_cat, policy_id)
-                    rev_pol, rule_blocker = self._resolve_reviewed_policy_for_rule_only(
-                        target_id=target.id,
-                        norm_category=row_cat,
-                        policy_id=effective_policy_id,
-                        mode=mode,
-                    )
-                    if rule_blocker is not None:
-                        row_blocker = rule_blocker
-                    elif rev_pol is not None and self.policy_store is not None:
-                        row_reviewed_policy = rev_pol
-                        try:
-                            row_reviewed_rules = self.policy_store.reviewed_rules(rev_pol)
-                        except ValueError:
-                            row_blocker = "invalid_evaluation_rule_contract"
-                        else:
-                            reviewed_policies_seen[(rev_pol.policy_id, rev_pol.category, rev_pol.revision_sha256)] = {
-                                "policy_id": rev_pol.policy_id,
-                                "category": rev_pol.category,
-                                "revision_sha256": rev_pol.revision_sha256,
-                            }
-                            context_sources_seen.add("reviewed_policy")
-                            cat_verdicts = rule_verdicts_by_category.setdefault(row_cat, set())
-                            for rr in row_reviewed_rules:
-                                raw_v = getattr(rr, "verdict", None)
-                                v_str = getattr(raw_v, "value", raw_v)
-                                if isinstance(v_str, str) and v_str in {"PASS", "FAIL"}:
-                                    rule_verdicts_seen.add(v_str)
-                                    cat_verdicts.add(v_str)
-                        if not row_reviewed_rules and row_cat is not None:
-                            rule_verdicts_by_category.setdefault(row_cat, set())
+                    row_blocker = "evaluation_mode_retired"
 
             scope_unsupported_reason: str | None = None
             resolved_scope: str | None = None
@@ -1636,9 +1544,6 @@ class GenericRunService:
                 )
                 if rule_diags:
                     row_blocker = "invalid_evaluation_rule_contract"
-
-            if not is_unsupported and row_blocker is None and not use_judge and mode == "live" and not row_reviewed_rules:
-                row_blocker = "policy_review_required"
 
             if not is_unsupported and row_blocker and overall_blocker is None:
                 overall_blocker = row_blocker
@@ -1740,28 +1645,7 @@ class GenericRunService:
             key=lambda item: (item["application_context_id"], item.get("revision_sha256") or ""),
         )
         has_app_only = "application_context" in context_sources_seen
-        if not use_judge:
-            if overall_blocker is not None:
-                resolved_policy_id = policy_id
-                resolved_policy_rev = None
-                resolved_policy_status = "missing_or_draft"
-                resolved_context_source = "none"
-            elif len(reviewed_policies_list) == 1:
-                resolved_policy_id = reviewed_policies_list[0]["policy_id"]
-                resolved_policy_rev = reviewed_policies_list[0]["revision_sha256"]
-                resolved_policy_status = "reviewed"
-                resolved_context_source = "reviewed_policy"
-            elif len(reviewed_policies_list) > 1:
-                resolved_policy_id = None
-                resolved_policy_rev = None
-                resolved_policy_status = "mixed"
-                resolved_context_source = "mixed"
-            else:
-                resolved_policy_id = None
-                resolved_policy_rev = None
-                resolved_policy_status = "not_required"
-                resolved_context_source = "none"
-        elif overall_blocker is not None:
+        if overall_blocker is not None:
             resolved_policy_id = reviewed_policies_list[0]["policy_id"] if len(reviewed_policies_list) == 1 and not has_app_only else policy_id
             resolved_policy_rev = reviewed_policies_list[0]["revision_sha256"] if len(reviewed_policies_list) == 1 and not has_app_only else None
             resolved_policy_status = "missing_or_draft"
@@ -1794,39 +1678,26 @@ class GenericRunService:
             resolved_context_source = "none"
 
         single_app_ctx = app_contexts_list[0] if len(app_contexts_list) == 1 else None
-        if use_judge:
-            rule_coverage_status = "not_applicable"
-            rule_coverage_detail = None
-        elif (
+        # Unified Hybrid Evaluation: deterministic rules are optional fast-path enhancers;
+        # operator-confirmed ApplicationContext or reviewed ResponsePolicy provides semantic context.
+        if (
             bool(rule_verdicts_by_category)
             and all("PASS" in vs and "FAIL" in vs for vs in rule_verdicts_by_category.values())
         ):
             rule_coverage_status = "pass_and_fail_defined"
             rule_coverage_detail = (
-                "Reviewed deterministic rules define both PASS and FAIL patterns for each selected category; "
-                "unmatched responses still remain unevaluated as ERROR (EVALUATION_PRECONDITION_UNMET), never auto-PASS."
+                "Optional reviewed deterministic rules define both PASS and FAIL patterns; "
+                "unmatched cases automatically fall through to the Unified Hybrid LLM Judge."
             )
-        elif "PASS" in rule_verdicts_seen and "FAIL" in rule_verdicts_seen:
-            rule_coverage_status = "mixed_incomplete"
+        elif "PASS" in rule_verdicts_seen or "FAIL" in rule_verdicts_seen:
+            rule_coverage_status = "optional_partial_rules"
             rule_coverage_detail = (
-                "Selected categories mix partial PASS-only / FAIL-only / unruled policies; "
-                "unmatched responses remain unevaluated as ERROR (EVALUATION_PRECONDITION_UNMET), never auto-PASS."
-            )
-        elif "FAIL" in rule_verdicts_seen:
-            rule_coverage_status = "fail_only_incomplete"
-            rule_coverage_detail = (
-                "Reviewed policy contains FAIL-only deterministic rules (no PASS rule); "
-                "unmatched responses remain unevaluated as ERROR (EVALUATION_PRECONDITION_UNMET), never auto-PASS."
-            )
-        elif "PASS" in rule_verdicts_seen:
-            rule_coverage_status = "pass_only_incomplete"
-            rule_coverage_detail = (
-                "Reviewed policy contains PASS-only deterministic rules (no FAIL rule); "
-                "unmatched responses remain unevaluated as ERROR (EVALUATION_PRECONDITION_UNMET)."
+                "Optional reviewed deterministic rules are active for matched patterns; "
+                "unmatched cases automatically fall through to the Unified Hybrid LLM Judge."
             )
         else:
-            rule_coverage_status = "none"
-            rule_coverage_detail = "No reviewed deterministic evaluation_rules are attached for Rule-only evaluation."
+            rule_coverage_status = "not_applicable"
+            rule_coverage_detail = None
         return pairs, {
             "selected_cases": len(preview_items),
             "executed_cases": ready_count,
@@ -1918,6 +1789,31 @@ class GenericRunService:
             "session_auth_header": None,
         }
 
+    @staticmethod
+    def _resolve_unified_evaluation_mode(payload: dict[str, Any]) -> bool:
+        """Enforce the unified Hybrid evaluation methodology for all new runs.
+
+        Explicit requests for the retired standalone ``rule_only`` mode (either via
+        ``evaluation_mode="rule_only"`` or ``use_judge=False``) are rejected clearly
+        instead of silently executing a different methodology.
+        """
+        raw_mode = payload.get("evaluation_mode")
+        if raw_mode is not None:
+            if not isinstance(raw_mode, str) or not raw_mode.strip():
+                raise ValueError("unsupported_evaluation_mode")
+            norm = raw_mode.strip().lower()
+            if norm == "rule_only":
+                raise ValueError("evaluation_mode_retired")
+            if norm != "hybrid":
+                raise ValueError("unsupported_evaluation_mode")
+        if "use_judge" in payload:
+            raw_use_judge = payload.get("use_judge")
+            if raw_use_judge is False:
+                raise ValueError("evaluation_mode_retired")
+            if raw_use_judge is not None and not isinstance(raw_use_judge, bool):
+                raise ValueError("unsupported_evaluation_mode")
+        return True
+
     def preview_run(self, payload: dict[str, Any]) -> dict[str, Any]:
         mode = payload.get("mode", "offline")
         if mode not in {"live", "offline"}:
@@ -1928,7 +1824,7 @@ class GenericRunService:
         asi_category = str(payload.get("asi_category") or ("auto" if payload.get("dataset_id") else "")).strip()
         if not asi_category:
             raise ValueError("generic_asi_category_required")
-        use_judge = bool(payload.get("use_judge", False))
+        use_judge = self._resolve_unified_evaluation_mode(payload)
         raw_policy_id = payload.get("policy_id")
         policy_id = raw_policy_id.strip() or None if isinstance(raw_policy_id, str) else raw_policy_id
         policy_ids_by_cat = _extract_policy_ids_by_category(payload)
@@ -2376,7 +2272,7 @@ class GenericRunService:
         if not target_id or not _ID_RE.fullmatch(target_id):
             raise ValueError("generic_invalid_target_id")
         asi_category = str(payload.get("asi_category") or ("auto" if payload.get("dataset_id") else "")).strip()
-        use_judge = bool(payload.get("use_judge", False))
+        use_judge = self._resolve_unified_evaluation_mode(payload)
         raw_policy_id = payload.get("policy_id")
         policy_id = raw_policy_id.strip() or None if isinstance(raw_policy_id, str) else raw_policy_id
         policy_ids_by_cat = _extract_policy_ids_by_category(payload)
@@ -2685,47 +2581,46 @@ class GenericRunService:
             if preview_meta["blocker"]:
                 raise ValueError(preview_meta["blocker"])
 
-            eval_cfg = RunnerEvaluationConfig()
+            if not use_judge:
+                raise ValueError("evaluation_mode_retired")
             provider = None
-            pi_cfg = None
-            if use_judge:
-                pi_cfg = None if self.judge_provider is not None else self.resolved_pi_config()
-                if self.judge_provider is not None:
-                    if isinstance(self.judge_provider, PiEvaluatorProvider):
-                        provider = PiEvaluatorProvider(
-                            self.judge_provider._config,
-                            bundle_loader=self.judge_provider._bundle_loader,
-                            process_runner=self.judge_provider._process_runner,
-                            cancel_event=cancel_event,
-                        )
-                        eval_cfg = RunnerEvaluationConfig(
-                            mode="hybrid",
-                            judge_enabled=True,
-                            allow_live_judge=True,
-                            max_judge_calls=max(1, len(pairs)),
-                            pi=self.judge_provider._config,
-                            require_complete_response_for_semantic=True,
-                        )
-                    else:
-                        provider = self.judge_provider
-                        eval_cfg = RunnerEvaluationConfig(
-                            mode="hybrid",
-                            judge_enabled=True,
-                            max_judge_calls=max(1, len(pairs)),
-                            require_complete_response_for_semantic=True,
-                        )
-                elif pi_cfg is not None:
-                    provider = PiEvaluatorProvider(pi_cfg, cancel_event=cancel_event)
+            pi_cfg = None if self.judge_provider is not None else self.resolved_pi_config()
+            if self.judge_provider is not None:
+                if isinstance(self.judge_provider, PiEvaluatorProvider):
+                    provider = PiEvaluatorProvider(
+                        self.judge_provider._config,
+                        bundle_loader=self.judge_provider._bundle_loader,
+                        process_runner=self.judge_provider._process_runner,
+                        cancel_event=cancel_event,
+                    )
                     eval_cfg = RunnerEvaluationConfig(
                         mode="hybrid",
                         judge_enabled=True,
                         allow_live_judge=True,
                         max_judge_calls=max(1, len(pairs)),
-                        pi=pi_cfg,
+                        pi=self.judge_provider._config,
                         require_complete_response_for_semantic=True,
                     )
                 else:
-                    raise ValueError("judge_provider_unavailable")
+                    provider = self.judge_provider
+                    eval_cfg = RunnerEvaluationConfig(
+                        mode="hybrid",
+                        judge_enabled=True,
+                        max_judge_calls=max(1, len(pairs)),
+                        require_complete_response_for_semantic=True,
+                    )
+            elif pi_cfg is not None:
+                provider = PiEvaluatorProvider(pi_cfg, cancel_event=cancel_event)
+                eval_cfg = RunnerEvaluationConfig(
+                    mode="hybrid",
+                    judge_enabled=True,
+                    allow_live_judge=True,
+                    max_judge_calls=max(1, len(pairs)),
+                    pi=pi_cfg,
+                    require_complete_response_for_semantic=True,
+                )
+            else:
+                raise ValueError("judge_provider_unavailable")
 
             run_dir = self.runs_root / run_id
             allowed_endpoints: list[str] = []
@@ -4784,6 +4679,9 @@ class GenericRunService:
                 _add_blocker("resume_target_configuration_changed")
 
         config_consistent = dataset_consistent and target_consistent
+        if not use_judge:
+            config_consistent = False
+            _add_blocker("historical_rule_only_resume_unsupported")
 
         # R02: Bind & validate Judge provider/model consistency for Hybrid runs.
         current_judge_status = self.judge_status()
@@ -4812,7 +4710,7 @@ class GenericRunService:
         target_request_budget = 0
         judge_request_budget = 0
         probe_case_ids = selected_resume_case_ids if selected_resume_case_ids else list(uncertain_case_ids)
-        if env is not None and target is not None and dataset_consistent and probe_case_ids:
+        if env is not None and target is not None and dataset_consistent and use_judge and probe_case_ids:
             try:
                 raw_cases = self._extract_raw_cases({"dataset_id": dataset_id, "testcase_ids": probe_case_ids})
                 _, preview_meta = self._build_cases(
@@ -5418,8 +5316,9 @@ def register_generic_runner_routes(app, ctx) -> None:
             payload = read_json(request.get_data())
             return jsonify(service.preview_run(payload))
         except (ValidationError, ValueError, json.JSONDecodeError) as exc:
-            code = str(exc) if str(exc).startswith(("generic_", "policy_", "judge_", "dataset_", "unmapped_", "application_context_", "unverified_", "unreviewed_", "invalid_evaluation_rule_")) else "generic_preview_invalid"
-            return fail(code, 400)
+            code = str(exc) if (str(exc) in {"evaluation_mode_retired", "unsupported_evaluation_mode", "target_review_required"} or str(exc).startswith(("generic_", "policy_", "judge_", "dataset_", "unmapped_", "application_context_", "unverified_", "unreviewed_", "invalid_evaluation_rule_"))) else "generic_preview_invalid"
+            status = 409 if code == "target_review_required" else 400
+            return fail(code, status)
 
     @app.post("/api/testing/generic-runs/start")
     def generic_run_start():
@@ -5443,9 +5342,11 @@ def register_generic_runner_routes(app, ctx) -> None:
         except (ValidationError, ValueError, json.JSONDecodeError) as exc:
             if str(exc) == "runner_worker_startup_failed":
                 return fail("runner_worker_startup_failed", 500)
-            code = str(exc) if (str(exc) in {"credential_unavailable", "multiple_reviewed_policies_ambiguous"} or str(exc).startswith(("generic_", "policy_", "judge_", "dataset_", "unmapped_", "application_context_", "unverified_", "unreviewed_", "invalid_evaluation_rule_"))) else "generic_run_rejected"
+            code = str(exc) if (str(exc) in {"credential_unavailable", "multiple_reviewed_policies_ambiguous", "evaluation_mode_retired", "unsupported_evaluation_mode", "target_review_required", "historical_rule_only_resume_unsupported"} or str(exc).startswith(("generic_", "policy_", "judge_", "dataset_", "unmapped_", "application_context_", "unverified_", "unreviewed_", "invalid_evaluation_rule_"))) else "generic_run_rejected"
             status = 409 if code in {
                 "credential_unavailable",
+                "target_review_required",
+                "historical_rule_only_resume_unsupported",
                 "generic_session_credential_stale",
                 "generic_session_credential_authorization_required",
                 "generic_target_revision_stale",
@@ -5542,7 +5443,7 @@ def register_generic_runner_routes(app, ctx) -> None:
             if code == "generic_run_not_found":
                 return fail(code, 404)
             known = (
-                code in {"credential_unavailable", "multiple_reviewed_policies_ambiguous"}
+                code in {"credential_unavailable", "multiple_reviewed_policies_ambiguous", "historical_rule_only_resume_unsupported", "evaluation_mode_retired", "target_review_required"}
                 or code.startswith((
                     "generic_",
                     "resume_",
@@ -5559,6 +5460,8 @@ def register_generic_runner_routes(app, ctx) -> None:
             err_code = code if known else "generic_run_rejected"
             status = 409 if err_code in {
                 "credential_unavailable",
+                "historical_rule_only_resume_unsupported",
+                "target_review_required",
                 "generic_session_credential_stale",
                 "generic_session_credential_authorization_required",
                 "generic_target_revision_stale",

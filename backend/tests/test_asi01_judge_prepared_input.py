@@ -166,7 +166,8 @@ def test_rule_only_with_reviewed_input_remains_rule_only():
     runner = Runner(executor=OfflineExecutor(SUMMARY),
         reviewed_judge_input_sha256=digest(test_input.prompt))
     result = runner.run(testcase, load_target(ROOT / "configs/targets/dvaa-securebot.yaml"), test_input)
-    assert result.status.value == "PASS" and runner.last_report["judge"] is None
+    assert result.status.value == "PASS"
+    assert runner.last_report["judge"]["semantic_invoked"] is False
 
 
 def test_known_credential_echo_in_response_is_blocked_before_provider(monkeypatch):

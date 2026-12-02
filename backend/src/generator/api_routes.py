@@ -7,8 +7,9 @@ Deliberately independent of `workflow/api.py` (which is shared with parallel G12
   Host, Origin, Sec-Fetch-Site, query-string, body-size, JSON-only, validation-nonce
   (`X-SecAgent-Validation`), operator-auth (`X-SecAgent-Operator`), and security header
   boundaries for end-to-end offline testing.
-- Enforces API default `deduplicate_across_asi=False` so per-ASI evaluations stay
-  independent unless the operator opts into cross-ASI deduplication.
+- Enforces always-on cross-ASI deduplication (`deduplicate_across_asi=True`) scoped by
+  trusted security objective/policy so distinct objectives remain preserved while rejecting
+  misleading `deduplicate_across_asi=False` overrides.
 - Rejects raw client credentials, arbitrary provider endpoints, and authority-injection
   fields before calling `GeneratorService`.
 """
@@ -214,8 +215,9 @@ class ReadinessApiRequest(StrictGeneratorModel):
 class GenerateApiRequest(StrictGeneratorModel):
     """Validated JSON input for POST /api/testing/generator/generate.
 
-    Legacy `deduplicate_across_asi=False` values are accepted for backward compatibility
-    but always normalized to `True` so deduplication stays active across every path.
+    Cross-ASI deduplication is permanently enabled (`True`). Omitting
+    `deduplicate_across_asi` or passing `True` is accepted; passing `False` is rejected
+    clearly so callers are never misled into believing deduplication was disabled.
     """
 
     target_id: str = Field(min_length=1, max_length=128)
@@ -232,6 +234,16 @@ class GenerateApiRequest(StrictGeneratorModel):
     scenario_id: AttackScenarioId | None = None
     approved_fixture_id: str | None = Field(default=None, pattern=FIXTURE_ID_PATTERN)
     allow_schema_repair: bool = Field(default=False, strict=True)
+
+    @field_validator("deduplicate_across_asi")
+    @classmethod
+    def enforce_deduplicate_across_asi_enabled(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError(
+                "deduplicate_across_asi_always_enabled: Cross-ASI deduplication is permanently "
+                "enabled and cannot be disabled."
+            )
+        return True
 
     @field_validator("scenario_id", mode="before")
     @classmethod

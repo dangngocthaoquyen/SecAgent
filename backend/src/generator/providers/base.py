@@ -99,6 +99,7 @@ class ProviderGenerationResponse(StrictGeneratorModel):
     error_category: ProviderErrorCategory | None = None
     error_message: str | None = Field(default=None, max_length=512)
     http_status: int | None = Field(default=None, ge=100, le=599, strict=True)
+    retry_after_seconds: float | None = Field(default=None, ge=0.0, le=60.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def check_outcome_consistency(self) -> "ProviderGenerationResponse":

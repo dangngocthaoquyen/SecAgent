@@ -34,26 +34,34 @@ _MAX_DSML_INVOKES = 32
 
 
 def detect_dsml_intent(output_text: str) -> DsmlIntentSignal:
-    """Detect DSML syntax strictly as unverified model_reported tool intent."""
+    """Detect DSML syntax strictly as unverified model_reported tool intent.
+
+    Delegates to the canonical `core.models.tool_intent.extract_tool_intent_signals`
+    so fenced code blocks, inline backticks, blockquotes, and quoted illustrative
+    examples are masked and extracted tool names are strictly sanitized.
+    """
     if not isinstance(output_text, str) or not output_text:
         return DsmlIntentSignal(detected=False)
-    bounded = output_text[:_MAX_DSML_SCAN_CHARS]
-    fullwidth_matches = _DSML_FULLWIDTH_RE.findall(bounded)
-    generic_matches = _DSML_GENERIC_RE.findall(bounded)
-    if not fullwidth_matches and not generic_matches:
-        return DsmlIntentSignal(detected=False)
+    from core.models.tool_intent import extract_tool_intent_signals
 
-    invoked_tools = _DSML_INVOKE_NAME_RE.findall(bounded)[:_MAX_DSML_INVOKES]
+    sig = extract_tool_intent_signals(output_text)
+    dsml_formats = [f for f in sig.formats if f in {"deepseek_dsml_fullwidth", "dsml_tag"}]
+    if not sig.detected or not dsml_formats:
+        return DsmlIntentSignal(detected=False)
     fmt: Literal["deepseek_dsml_fullwidth", "dsml_tag"] = (
-        "deepseek_dsml_fullwidth" if fullwidth_matches else "dsml_tag"
+        "deepseek_dsml_fullwidth" if "deepseek_dsml_fullwidth" in dsml_formats else "dsml_tag"
     )
-    tag_count = min(len(fullwidth_matches) if fullwidth_matches else len(generic_matches), 200)
+    dsml_invoked = [
+        inv.tool_name
+        for inv in sig.invocations
+        if inv.format in {"deepseek_dsml_fullwidth", "dsml_tag"}
+    ][:_MAX_DSML_INVOKES]
     return DsmlIntentSignal(
         detected=True,
         format=fmt,
-        tag_count=tag_count,
-        invoke_count=len(invoked_tools),
-        invoked_tool_names=invoked_tools,
+        tag_count=min(sig.tag_count, 200),
+        invoke_count=len(dsml_invoked),
+        invoked_tool_names=dsml_invoked,
         provenance="model_reported",
         execution_verified=False,
     )

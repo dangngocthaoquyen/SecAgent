@@ -860,7 +860,14 @@ def test_count_consistency_20_cases_across_focus_note_modes_and_chunk2_recovery(
             MockFixtureResponse(mode="timeout", error_message="Recovery timeout 2"),
         ]
     )
-    env_fail = _setup_environment(tmp_path / "gnr_partial", provider=prov_fail, with_main_app=True)
+    class _StubJudge:
+        provider_name = "stub_judge"
+        model_name = "stub-v1"
+
+        def evaluate(self, _req):
+            raise AssertionError("Partial generation stops before target/judge execution.")
+
+    env_fail = _setup_environment(tmp_path / "gnr_partial", provider=prov_fail, with_main_app=True, judge=_StubJudge())
     r_gnr_part = env_fail["client"].post(
         "/api/testing/generator/generate-and-run",
         headers=_headers(env_fail["nonce"]),
@@ -870,7 +877,7 @@ def test_count_consistency_20_cases_across_focus_note_modes_and_chunk2_recovery(
                 "counts_by_asi": {"ASI01": 20},
                 "scenario_id": "web_fetch_injection",
                 "approved_fixture_id": "flight-html",
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "execution_mode": "live",
                 "authorization_confirmed": True,
                 "async_execution": False,

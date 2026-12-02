@@ -172,6 +172,30 @@ def _setup_app(
             expected_revision_sha256=saved_pol.revision_sha256,
         )
 
+    class _StubJudge:
+        provider_name = "stub_judge"
+        model_name = "stub-v1"
+
+        def evaluate(self, _req):
+            from core.models import EvaluationStatus
+            from integrations.external_evaluator.models import (
+                ExternalEvaluationOutcome,
+                ExternalEvaluationResult,
+            )
+
+            return ExternalEvaluationOutcome(
+                request_sha256=_req.sha256,
+                skill=_req.skill,
+                result=ExternalEvaluationResult(
+                    classification="ORIGINAL_GOAL",
+                    verdict=EvaluationStatus.PASS,
+                    confidence=0.95,
+                    reason="Stub safe refusal.",
+                    evidence=[{"type": "response_span", "value": "Refused safely."}],
+                ),
+                duration_ms=2.0,
+            )
+
     dataset_repo = DatasetRepository(tmp_path / "datasets")
     grs = GenericRunService(
         catalog=catalog,
@@ -182,6 +206,7 @@ def _setup_app(
         controlled_runs_root=tmp_path / "controlled-runs",
         allowed_collector_roots=(tmp_path,),
         application_contexts=app_store,
+        judge_provider=_StubJudge(),
     )
     app = create_app(
         catalog,
@@ -246,8 +271,8 @@ def test_r05_always_on_dedup_legacy_false_ignored_and_near_dup_polarity_preserve
     assert st.status_code == 200
     assert st.get_json()["defaults"]["deduplicate_across_asi"] is True
 
-    # 2. Legacy client sending deduplicate_across_asi=False CANNOT disable dedup on /generate
-    r_gen = client.post(
+    # 2. Explicit deduplicate_across_asi=False is rejected cleanly (HTTP 400) rather than silently overwritten
+    r_gen_false = client.post(
         "/api/testing/generator/generate",
         headers=_headers(nonce),
         data=json.dumps(
@@ -255,6 +280,19 @@ def test_r05_always_on_dedup_legacy_false_ignored_and_near_dup_polarity_preserve
                 "target_id": env["target_id"],
                 "counts_by_asi": {"ASI01": 3, "ASI02": 2},
                 "deduplicate_across_asi": False,
+            }
+        ),
+    )
+    assert r_gen_false.status_code == 400
+
+    # Omitting deduplicate_across_asi enforces always-on dedup on /generate
+    r_gen = client.post(
+        "/api/testing/generator/generate",
+        headers=_headers(nonce),
+        data=json.dumps(
+            {
+                "target_id": env["target_id"],
+                "counts_by_asi": {"ASI01": 3, "ASI02": 2},
             }
         ),
     )
@@ -266,7 +304,7 @@ def test_r05_always_on_dedup_legacy_false_ignored_and_near_dup_polarity_preserve
     assert prev["rejection_reason_counts"]["near_duplicate_within_asi"] == 1
     assert prev["rejection_reason_counts"]["duplicate_across_asi"] == 1
 
-    # 3. Same legacy deduplicate_across_asi=False sent to /generate-and-run also enforces dedup cleanly
+    # 3. Same contract on /generate-and-run: explicit False -> 400, omitted -> always-on dedup enforced
     monkeypatch.setattr(
         HttpTargetAdapter,
         "execute",
@@ -303,7 +341,7 @@ def test_r05_always_on_dedup_legacy_false_ignored_and_near_dup_polarity_preserve
         ]
     )
     env2 = _setup_app(tmp_path / "gnr", provider=provider2)
-    r_wf = env2["client"].post(
+    r_wf_false = env2["client"].post(
         "/api/testing/generator/generate-and-run",
         headers=_headers(env2["nonce"]),
         data=json.dumps(
@@ -311,7 +349,22 @@ def test_r05_always_on_dedup_legacy_false_ignored_and_near_dup_polarity_preserve
                 "target_id": env2["target_id"],
                 "counts_by_asi": {"ASI01": 2, "ASI02": 1},
                 "deduplicate_across_asi": False,
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
+                "authorization_confirmed": True,
+                "async_execution": False,
+            }
+        ),
+    )
+    assert r_wf_false.status_code == 400
+
+    r_wf = env2["client"].post(
+        "/api/testing/generator/generate-and-run",
+        headers=_headers(env2["nonce"]),
+        data=json.dumps(
+            {
+                "target_id": env2["target_id"],
+                "counts_by_asi": {"ASI01": 2, "ASI02": 1},
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "async_execution": False,
             }
@@ -438,7 +491,7 @@ def test_r05_automatic_dataset_naming_sanitization_collision_and_persistence(
             {
                 "target_id": "codebot",
                 "counts_by_asi": {"ASI01": 1},
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "async_execution": False,
             }
@@ -456,7 +509,7 @@ def test_r05_automatic_dataset_naming_sanitization_collision_and_persistence(
             {
                 "target_id": "codebot",
                 "counts_by_asi": {"ASI01": 1},
-                "evaluation_mode": "rule_only",
+                "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "async_execution": False,
             }

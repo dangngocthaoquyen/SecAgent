@@ -986,7 +986,7 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
       }),
     );
 
-    // 1. Judge available -> operator explicitly selects Rule-only -> navigate away and return -> Rule-only MUST stay!
+    // 1. Unified Hybrid Evaluation stays active across #scan -> #targets -> #scan regardless of Judge health resolution
     window.location.hash = '#scan';
     render(<App />);
     fireEvent.click(await screen.findByTestId('source-tab-existing_dataset'));
@@ -996,12 +996,11 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /Continue to Scan Preview/i }));
     await screen.findByLabelText(/Evaluation Engine/);
-    fireEvent.change(screen.getByLabelText(/Evaluation Engine/), { target: { value: 'rule_only' } });
-    await waitFor(() => expect(previewSpy).toHaveBeenLastCalledWith(expect.objectContaining({ use_judge: false }), '', NONCE));
+    expect((screen.getByLabelText(/Evaluation Engine/) as HTMLSelectElement).value).toBe('hybrid');
 
-    // Also switch to Live mode explicitly so both Live and Rule-only are active
+    // Switch to Live mode explicitly and navigate away/back -> Live + Unified Hybrid MUST persist!
     fireEvent.change(screen.getByLabelText(/Execution Mode/), { target: { value: 'live' } });
-    await waitFor(() => expect(previewSpy).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'live', use_judge: false }), '', NONCE));
+    await waitFor(() => expect(previewSpy).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'live', use_judge: true }), '', NONCE));
 
     fireEvent.click(screen.getByRole('link', { name: /Targets/ }));
     expect(await screen.findByLabelText('Target management')).toBeInTheDocument();
@@ -1014,13 +1013,11 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
       expect(screen.getByRole('button', { name: /Continue to Scan Preview/i })).toBeEnabled(),
     );
     fireEvent.click(screen.getByRole('button', { name: /Continue to Scan Preview/i }));
-    await waitFor(() => expect(previewSpy).toHaveBeenCalledWith(expect.objectContaining({ mode: 'live', use_judge: false }), '', NONCE));
-    expect((screen.getByLabelText(/Evaluation Engine/) as HTMLSelectElement).value).toBe('rule_only');
+    await waitFor(() => expect(previewSpy).toHaveBeenCalledWith(expect.objectContaining({ mode: 'live', use_judge: true }), '', NONCE));
+    expect((screen.getByLabelText(/Evaluation Engine/) as HTMLSelectElement).value).toBe('hybrid');
     expect((screen.getByLabelText(/Execution Mode/) as HTMLSelectElement).value).toBe('live');
 
-    // 2. Switch to Hybrid & Offline explicitly, then navigate back when Judge becomes UNAVAILABLE -> Hybrid MUST NOT downgrade!
-    fireEvent.change(screen.getByLabelText(/Evaluation Engine/), { target: { value: 'hybrid' } });
-    await waitFor(() => expect(previewSpy).toHaveBeenLastCalledWith(expect.objectContaining({ use_judge: true }), '', NONCE));
+    // 2. Switch to Offline explicitly, then navigate back when Judge becomes UNAVAILABLE -> Unified Hybrid MUST NOT downgrade!
     fireEvent.change(screen.getByLabelText(/Execution Mode/), { target: { value: 'offline' } });
     await waitFor(() => expect(previewSpy).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'offline', use_judge: true }), '', NONCE));
 
@@ -1041,15 +1038,15 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
     expect((screen.getByLabelText(/Evaluation Engine/) as HTMLSelectElement).value).toBe('hybrid');
     expect((screen.getByLabelText(/Execution Mode/) as HTMLSelectElement).value).toBe('offline');
 
-    // 3. AI Generate & Run compatibility: switch back and adjust planned mode without executing or exposing Generate-only
+    // 3. AI Generate & Run compatibility: planned mode stays Unified Hybrid across navigation (no rule_only option)
     fireEvent.click(screen.getByRole('button', { name: /← Change Target or Dataset/i }));
     fireEvent.click(screen.getByTestId('source-tab-ai_generate'));
     expect(await screen.findByLabelText(/Planned evaluation mode/)).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText(/Planned evaluation mode/), { target: { value: 'rule_only' } });
+    expect((screen.getByLabelText(/Planned evaluation mode/) as HTMLSelectElement).value).toBe('hybrid');
     fireEvent.click(screen.getByRole('link', { name: /Targets/ }));
     expect(await screen.findByLabelText('Target management')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: /New Scan/ }));
-    expect(((await screen.findByLabelText(/Planned evaluation mode/)) as HTMLSelectElement).value).toBe('rule_only');
+    expect(((await screen.findByLabelText(/Planned evaluation mode/)) as HTMLSelectElement).value).toBe('hybrid');
     expect(screen.queryByTestId('ai-submode-generate_only')).not.toBeInTheDocument();
     expect(screen.queryByTestId('generate-only-panel')).not.toBeInTheDocument();
 
@@ -1162,7 +1159,7 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Continue to Scan Preview/i }));
     await waitFor(() =>
-      expect(previewSpy).toHaveBeenCalledWith(expect.objectContaining({ mode: 'live', use_judge: false }), '', NONCE),
+      expect(previewSpy).toHaveBeenCalledWith(expect.objectContaining({ mode: 'live', use_judge: true }), '', NONCE),
     );
   });
 

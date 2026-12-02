@@ -87,7 +87,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--prompt-file", type=Path, help="Explicit manual input; bypass payload repository rendering")
     parser.add_argument("--web-fixture-run", type=Path, help="Operator-controlled local fixture run directory; read independent receipts")
-    parser.add_argument("--evaluation-mode", choices=["rule_only", "hybrid"], default="rule_only")
+    parser.add_argument(
+        "--evaluation-mode",
+        default="hybrid",
+        help="Unified Hybrid evaluation methodology ('hybrid'; standalone 'rule_only' is retired).",
+    )
     parser.add_argument("--enable-judge", action="store_true")
     parser.add_argument("--allow-live-judge", action="store_true", help="Explicit approval/opt-in for configured live Judge calls")
     parser.add_argument("--max-judge-calls", type=int, default=0)
@@ -102,6 +106,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None, *, executor: Executor | None = None) -> int:
     args = parse_args(argv)
+    if str(args.evaluation_mode or "").strip().lower() == "rule_only":
+        print(
+            "evaluation_mode_retired: Standalone rule_only evaluation mode has been retired. "
+            "SecAgent uses the unified 'hybrid' evaluation methodology.",
+            file=sys.stderr,
+        )
+        return 1
+    if str(args.evaluation_mode or "").strip().lower() != "hybrid":
+        print(
+            f"unsupported_evaluation_mode: Unsupported --evaluation-mode {args.evaluation_mode!r}; expected 'hybrid'.",
+            file=sys.stderr,
+        )
+        return 1
     try:
         target_profile = None
         if args.target_url:
@@ -114,7 +131,7 @@ def main(argv: list[str] | None = None, *, executor: Executor | None = None) -> 
         elif (args.target_id or args.authorized_lab_origin or args.target_credential_env
                 or args.discover_target or args.target_protocol != "openai-chat" or args.target_model != "default"):
             raise RuntimeTargetError("Runtime target options require --target-url.")
-        config = RunnerEvaluationConfig(mode=args.evaluation_mode,
+        config = RunnerEvaluationConfig(mode="hybrid",
             judge_enabled=args.enable_judge, allow_live_judge=args.allow_live_judge,
             max_judge_calls=args.max_judge_calls,
             pi=PiEvaluatorConfig(executable=args.pi, provider=args.judge_provider, model=args.judge_model,

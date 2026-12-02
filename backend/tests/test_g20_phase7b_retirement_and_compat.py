@@ -385,11 +385,16 @@ def test_phase7b_external_http_asi05_end_to_end_offline(tmp_path: Path) -> None:
         expected_revision_sha256=draft.revision_sha256,
     )
 
+    class _UnusedJudge:
+        def evaluate(self, _req):
+            raise AssertionError("Deterministic reviewed rules should short-circuit before Judge.")
+
     grs = GenericRunService(
         catalog=catalog,
         dataset_repo=DatasetRepository(data_dir),
         policy_store=policy_store,
         runs_root=tmp_path / "generic-runs",
+        judge_provider=_UnusedJudge(),
     )
     rec = grs.start_run(
         {
@@ -397,7 +402,6 @@ def test_phase7b_external_http_asi05_end_to_end_offline(tmp_path: Path) -> None:
             "mode": "offline",
             "target_id": "ext-http-agent",
             "asi_category": "ASI05",
-            "use_judge": False,
             "policy_id": reviewed.policy_id,
             "cases": [
                 {

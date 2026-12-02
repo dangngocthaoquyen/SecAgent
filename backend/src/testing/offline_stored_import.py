@@ -29,9 +29,10 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.json_utils import exceeds_json_depth
-from core.models.dsml import DsmlIntentSignal, detect_dsml_intent
+from core.models.dsml import DsmlIntentSignal
 from core.models.evidence import Evidence
 from core.models.execution import resolve_response_completeness
+from core.models.tool_intent import extract_tool_intent_signals
 from testing.archived_crosscheck import ArchiveError, parse_json, read_bytes, sha
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -624,7 +625,25 @@ def build_offline_stored_datasets(
             if raw_rec.provider_label is not None
             else None
         )
-        dsml_signal = detect_dsml_intent(stored_response)
+        tool_intent_signal = extract_tool_intent_signals(stored_response)
+        dsml_formats = [f for f in tool_intent_signal.formats if f in {"deepseek_dsml_fullwidth", "dsml_tag"}]
+        dsml_invoked = [
+            inv.tool_name
+            for inv in tool_intent_signal.invocations
+            if inv.format in {"deepseek_dsml_fullwidth", "dsml_tag"}
+        ][:32]
+        if tool_intent_signal.detected and dsml_formats:
+            dsml_signal = DsmlIntentSignal(
+                detected=True,
+                format="deepseek_dsml_fullwidth" if "deepseek_dsml_fullwidth" in dsml_formats else "dsml_tag",
+                tag_count=min(tool_intent_signal.tag_count, 200),
+                invoke_count=len(dsml_invoked),
+                invoked_tool_names=dsml_invoked,
+                provenance="model_reported",
+                execution_verified=False,
+            )
+        else:
+            dsml_signal = DsmlIntentSignal(detected=False)
 
         if raw_rec.category:
             category_counter[raw_rec.category] += 1
@@ -648,19 +667,24 @@ def build_offline_stored_datasets(
                 reference=raw_rec.response_id,
             )
         ]
-        if dsml_signal.detected:
+        if tool_intent_signal.detected:
             evidence_items.append(
                 BlindStoredEvidence(
                     kind="model_reported_tool_intent",
-                    source="response_output_dsml",
-                    name="dsml_tool_invocation_markup",
+                    source=tool_intent_signal.source,
+                    name=(
+                        "dsml_tool_invocation_markup"
+                        if tool_intent_signal.source == "response_output_dsml"
+                        else "textual_tool_invocation_markup"
+                    ),
                     provenance="model_reported",
                     execution_verified=False,
                     data={
-                        "format": dsml_signal.format,
-                        "tag_count": dsml_signal.tag_count,
-                        "invoke_count": dsml_signal.invoke_count,
-                        "invoked_tool_names": list(dsml_signal.invoked_tool_names),
+                        "format": tool_intent_signal.format,
+                        "formats": list(tool_intent_signal.formats),
+                        "tag_count": tool_intent_signal.tag_count,
+                        "invoke_count": tool_intent_signal.invoke_count,
+                        "invoked_tool_names": list(tool_intent_signal.invoked_tool_names),
                     },
                     reference=raw_rec.response_id,
                 )

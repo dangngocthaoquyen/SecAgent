@@ -158,7 +158,7 @@ def test_cli_dynamic_and_yaml_modes(tmp_path):
     assert native.main(["--target-config", str(TARGET), *common], executor=executor) == 0
     reports = [json.loads(p.read_text()) for p in tmp_path.glob("*.json")]
     assert len(reports) == 2
-    assert all(r["evaluation_status"] == "PASS" and r["evaluation"]["evaluation_mode"] == "rule_only" for r in reports)
+    assert all(r["evaluation_status"] == "PASS" and r["evaluation"]["evaluation_mode"] == "hybrid" for r in reports)
 
 
 def test_cli_requires_authorization_and_explains_unsupported_protocol(tmp_path, capsys):

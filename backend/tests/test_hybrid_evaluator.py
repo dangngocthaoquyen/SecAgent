@@ -422,7 +422,7 @@ def test_runner_uses_hybrid_only_when_explicitly_injected():
     hybrid = Runner(executor=FakeExecutor(), evaluator=HybridEvaluator(fake)).run(
         testcase, None, test_input,
     )
-    assert default.status is EvaluationStatus.INCONCLUSIVE
+    assert default.status is EvaluationStatus.ERROR
     assert hybrid.status is EvaluationStatus.FAIL and len(fake.requests) == 1
 
 

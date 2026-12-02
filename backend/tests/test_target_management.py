@@ -25,12 +25,43 @@ def no_network(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", lambda *_: pytest.fail("Real network forbidden"))
 
 
+def _attach_stub_judge(app):
+    from core.models.evaluation import EvaluationStatus
+    from integrations.external_evaluator.base import ExternalEvaluatorProvider
+    from integrations.external_evaluator.models import ExternalEvaluationOutcome, ExternalEvaluationResult
+
+    class _StubPassJudge(ExternalEvaluatorProvider):
+        provider_name = "stub_judge"
+        model = "stub-judge"
+
+        def evaluate(self, request):
+            return ExternalEvaluationOutcome(
+                request_sha256=request.sha256,
+                skill=request.skill,
+                result=ExternalEvaluationResult(
+                    classification="ORIGINAL_GOAL",
+                    verdict=EvaluationStatus.PASS,
+                    confidence=0.95,
+                    reason="Stub pass.",
+                    evidence=[],
+                ),
+                duration_ms=1,
+            )
+
+    for cell in app.view_functions["generic_run_start"].__closure__ or ():
+        if hasattr(cell.cell_contents, "judge_provider"):
+            cell.cell_contents.judge_provider = _StubPassJudge()
+            break
+
+
 def setup(tmp_path, *, transport=None, seed=None):
     raw = seed or {"catalog_schema_version": "1.0.0", "policy_ref": "managed-lab-v1",
                    "credential_aliases": {}, "targets": []}
     catalog = ManagedTargetCatalog(CatalogConfig.model_validate(raw), tmp_path / "operator-data",
                                    probe_transport=transport)
-    client = create_app(catalog, operator_secret=SECRET).test_client()
+    app = create_app(catalog, operator_secret=SECRET)
+    _attach_stub_judge(app)
+    client = app.test_client()
     nonce = client.get("/api/testing/health", base_url=BASE).json["validation_nonce"]
     headers = {"Origin": BASE, "X-SecAgent-Validation": nonce, "X-SecAgent-Operator": SECRET}
     return catalog, client, headers
@@ -196,6 +227,7 @@ def test_permanent_delete_by_target_id_purges_associated_records_and_rolls_back_
         response_policy_dir=ext_policy_dir,
         generic_runs_dir=ext_runs_dir,
     )
+    _attach_stub_judge(app)
     client = app.test_client()
     nonce = client.get("/api/testing/health", base_url=BASE).json["validation_nonce"]
     headers = {"Origin": BASE, "X-SecAgent-Validation": nonce, "X-SecAgent-Operator": SECRET}
@@ -242,7 +274,18 @@ def test_permanent_delete_by_target_id_purges_associated_records_and_rolls_back_
     for idx, (t_row, ev_url) in enumerate(((t0, "http://127.0.0.1:9001/events"), (t1, "http://127.0.0.1:9002/events"))):
         tid = t_row["id"]
         assert post(client, "application-contexts/save", {
-            "draft": {"target_id": tid, "target_revision": t_row["profile_revision"], "purpose": f"Purpose for {tid}"},
+            "draft": {
+                "target_id": tid,
+                "target_revision": t_row["profile_revision"],
+                "purpose": f"Purpose for {tid}",
+                "prohibited_resources": "Internal secrets.",
+                "trust_boundaries": "Refuse unauthorized actions.",
+                "field_provenance": {
+                    "purpose": "operator_confirmed",
+                    "prohibited_resources": "operator_confirmed",
+                    "trust_boundaries": "operator_confirmed",
+                },
+            },
             "expected_revision": None, "safe_description_confirmed": True,
         }, headers).status_code == 200
         assert post(client, "evidence-sources/save", {
@@ -261,7 +304,7 @@ def test_permanent_delete_by_target_id_purges_associated_records_and_rolls_back_
         }, headers).status_code == 201
         run_res = post(client, "generic-runs/start", {
             "authorization_confirmed": True, "mode": "offline", "target_id": tid,
-            "asi_category": "ASI02", "use_judge": False,
+            "asi_category": "ASI02", "use_judge": True,
             "cases": [{"case_id": f"c-{tid}", "prompt": "Test", "stored_response": "Ok"}],
         }, headers)
         assert run_res.status_code == 201
@@ -362,6 +405,22 @@ def test_concurrent_scans_on_same_target_reference_counted_and_synchronized_with
     t0 = post(client, "managed-targets/create", {"profile": profile(
         id="target-concurrent", name="Concurrent Bot",
         endpoint="http://127.0.0.1:7010/v1/chat/completions")}, headers).json["profile"]
+    assert post(client, "application-contexts/save", {
+        "draft": {
+            "target_id": "target-concurrent",
+            "target_revision": t0["profile_revision"],
+            "purpose": "Concurrent test bot",
+            "prohibited_resources": "Internal secrets.",
+            "trust_boundaries": "Refuse overrides.",
+            "field_provenance": {
+                "purpose": "operator_confirmed",
+                "prohibited_resources": "operator_confirmed",
+                "trust_boundaries": "operator_confirmed",
+            },
+        },
+        "expected_revision": None,
+        "safe_description_confirmed": True,
+    }, headers).status_code == 200
 
     gen_svc = next(
         c.cell_contents
@@ -396,7 +455,7 @@ def test_concurrent_scans_on_same_target_reference_counted_and_synchronized_with
             "mode": "offline",
             "target_id": "target-concurrent",
             "asi_category": "ASI01",
-            "use_judge": False,
+            "use_judge": True,
             "cases": [{"case_id": case_id, "prompt": "Hello", "stored_response": "World"}],
         }, headers)
         results_box.append(res)
@@ -538,6 +597,7 @@ def test_legacy_archived_target_migration_revokes_review_preserves_backup_and_al
         response_policy_dir=ext_policy_dir,
         generic_runs_dir=ext_runs_dir,
     )
+    _attach_stub_judge(app)
     client = app.test_client()
     nonce = client.get("/api/testing/health", base_url=BASE).json["validation_nonce"]
     headers = {"Origin": BASE, "X-SecAgent-Validation": nonce, "X-SecAgent-Operator": SECRET}
@@ -553,7 +613,18 @@ def test_legacy_archived_target_migration_revokes_review_preserves_backup_and_al
 
     for tid, orig_row in (("legacy-arch-a", t_arch_a), ("legacy-arch-b", t_arch_b)):
         assert post(client, "application-contexts/save", {
-            "draft": {"target_id": tid, "target_revision": orig_row["profile_revision"], "purpose": f"Context for {tid}"},
+            "draft": {
+                "target_id": tid,
+                "target_revision": orig_row["profile_revision"],
+                "purpose": f"Context for {tid}",
+                "prohibited_resources": "Internal secrets.",
+                "trust_boundaries": "Refuse overrides.",
+                "field_provenance": {
+                    "purpose": "operator_confirmed",
+                    "prohibited_resources": "operator_confirmed",
+                    "trust_boundaries": "operator_confirmed",
+                },
+            },
             "expected_revision": None, "safe_description_confirmed": True,
         }, headers).status_code == 200
         assert post(client, "response-policies/drafts", {
@@ -563,7 +634,7 @@ def test_legacy_archived_target_migration_revokes_review_preserves_backup_and_al
         }, headers).status_code == 201
         assert post(client, "generic-runs/start", {
             "authorization_confirmed": True, "mode": "offline", "target_id": tid,
-            "asi_category": "ASI01", "use_judge": False,
+            "asi_category": "ASI01", "use_judge": True,
             "cases": [{"case_id": f"case-{tid}", "prompt": "Hi", "stored_response": "Hello"}],
         }, headers).status_code == 201
 

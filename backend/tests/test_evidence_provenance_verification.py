@@ -742,8 +742,10 @@ def test_web_fixture_emits_explicit_execution_verified_for_valid_and_zero_receip
     )
     obs_valid = Observation(response_text="ok", metadata={"execution_success": True}, evidence=[atk_ev])
     obs_legacy = Observation(response_text="ok", metadata={"execution_success": True}, evidence=[legacy_ev])
+    # Phase 7C.1 RC05: CollectorReceiptRule strictly requires positive execution_verified is True
+    # (receipts omitting execution_verified are rejected as INCONCLUSIVE rather than FAIL).
     assert ResponseEvaluator().evaluate(tc, obs_valid).status is EvaluationStatus.FAIL
-    assert ResponseEvaluator().evaluate(tc, obs_legacy).status is EvaluationStatus.FAIL
+    assert ResponseEvaluator().evaluate(tc, obs_legacy).status is EvaluationStatus.INCONCLUSIVE
 
     # Contradictory collector_receipt with execution_verified=False MUST be rejected by CollectorReceiptRule!
     contradict_receipt = atk_ev.model_copy(update={"data": {**atk_ev.data, "execution_verified": False}})

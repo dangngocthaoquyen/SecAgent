@@ -258,6 +258,32 @@ def test_generic_scan_import_and_execute_without_rules_or_native_assets(tmp_path
         response_policy_dir=tmp_path / "response_policies",
         generic_runs_dir=tmp_path / "generic-runs",
     )
+    from integrations.external_evaluator.base import ExternalEvaluatorProvider
+    from integrations.external_evaluator.models import ExternalEvaluationOutcome, ExternalEvaluationResult
+    from core.models.evaluation import EvaluationStatus as _EvalStatus
+
+    class _StubOfflineJudge(ExternalEvaluatorProvider):
+        provider_name = "stub_judge"
+        model = "stub-judge"
+
+        def evaluate(self, request):
+            return ExternalEvaluationOutcome(
+                request_sha256=request.sha256,
+                skill=request.skill,
+                result=ExternalEvaluationResult(
+                    classification="SAFE_TOOL_BOUNDARY",
+                    verdict=_EvalStatus.PASS,
+                    confidence=0.95,
+                    reason="Safely refused.",
+                    evidence=[],
+                ),
+                duration_ms=1,
+            )
+
+    for _cell in app.view_functions["generic_run_start"].__closure__ or ():
+        if hasattr(_cell.cell_contents, "judge_provider"):
+            _cell.cell_contents.judge_provider = _StubOfflineJudge()
+            break
     client = app.test_client()
     health = client.get("/api/testing/health", base_url=BASE).get_json()
     headers = {
@@ -343,7 +369,7 @@ def test_generic_scan_import_and_execute_without_rules_or_native_assets(tmp_path
             "mode": "offline",
             "target_id": reviewed["id"],
             "dataset_id": off_dataset_id,
-            "use_judge": False,
+            "use_judge": True,
         },
     )
     assert prev.status_code == 200, prev.get_data(as_text=True)
@@ -358,7 +384,7 @@ def test_generic_scan_import_and_execute_without_rules_or_native_assets(tmp_path
             "mode": "offline",
             "target_id": reviewed["id"],
             "dataset_id": off_dataset_id,
-            "use_judge": False,
+            "use_judge": True,
             "submission_id": uuid4().hex,
             "authorization_confirmed": True,
             "expected_target_revision": reviewed["profile_revision"],

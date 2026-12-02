@@ -131,9 +131,7 @@ export default function GenerateAndRunPrepPanel({
   initialEvaluationModeExplicit = false,
   onChangeEvaluationMode,
 }: GenerateAndRunPrepPanelProps) {
-  const [evaluationMode, setEvaluationMode] = useState<'rule_only' | 'hybrid'>(() =>
-    initialEvaluationMode ?? (judgeStatus ? 'hybrid' : 'rule_only'),
-  );
+  const [evaluationMode, setEvaluationMode] = useState<'hybrid'>('hybrid');
   const userSelectedEvalModeRef = useRef(Boolean(initialEvaluationModeExplicit));
   const [authorizationConfirmed, setAuthorizationConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -354,7 +352,6 @@ export default function GenerateAndRunPrepPanel({
           focus_note: config.focusNote.trim() ? config.focusNote.trim() : null,
           requested_scopes: Object.keys(activeScopes).length > 0 ? activeScopes : undefined,
           policy_ids_by_asi: Object.keys(activePolicies).length > 0 ? activePolicies : undefined,
-          deduplicate_across_asi: true,
           max_calls_per_asi: resolveMaxCallsPerAsi(total, config.scenarioId),
           ...(config.scenarioId ? { scenario_id: config.scenarioId } : {}),
           approved_fixture_id: config.approvedFixtureId || null,
@@ -492,17 +489,14 @@ export default function GenerateAndRunPrepPanel({
               <span>Evaluation Mode</span>
               <select
                 aria-label="Planned evaluation mode"
-                disabled={formLocked}
-                value={evaluationMode}
-                onChange={(e) => {
-                  const next = e.target.value as 'rule_only' | 'hybrid';
-                  userSelectedEvalModeRef.current = true;
-                  setEvaluationMode(next);
-                  onChangeEvaluationMode?.(next);
+                disabled={true}
+                value="hybrid"
+                onChange={() => {
+                  setEvaluationMode('hybrid');
+                  onChangeEvaluationMode?.('hybrid');
                 }}
               >
-                <option value="hybrid">Hybrid (LLM Judge + Evidence + Rules — Recommended)</option>
-                <option value="rule_only">Deterministic Rules / Evidence Only</option>
+                <option value="hybrid">Unified Hybrid Evaluation (Deterministic + Evidence + LLM Judge)</option>
               </select>
             </label>
 
@@ -552,8 +546,7 @@ export default function GenerateAndRunPrepPanel({
               {judgeStatus.reason === 'credential_missing'
                 ? 'server Judge credentials are missing.'
                 : `${judgeStatus.reason}.`}{' '}
-              Configure Judge credentials on the server or switch Evaluation Mode to{' '}
-              <em>Deterministic Rules / Evidence Only</em>.
+              Configure Judge credentials and explicit opt-in on the server before running Unified Hybrid Evaluation.
             </div>
           )}
 
@@ -594,7 +587,7 @@ export default function GenerateAndRunPrepPanel({
                 Generated datasets are automatically named cleanly (e.g. <code>target_asi01_ddmmyyyy_hhmmss</code>) and stored immutably before Target execution begins.
               </li>
               <li>
-                No silent evaluation downgrade: if Hybrid Judge is selected without server credentials, execution stays blocked until credentials are added or Rule-only is chosen.
+                No silent evaluation downgrade: under Unified Hybrid Evaluation, if Judge server credentials are unavailable, execution stays blocked until valid credentials are configured.
               </li>
               <li>
                 Fail-closed: execution blocks on partial generation, unsupported preflight scopes, unreviewed targets, or missing authorization. Rerun reuses the saved dataset without regenerating.

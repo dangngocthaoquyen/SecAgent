@@ -160,25 +160,23 @@ export default function ScanPreviewPanel({
               Evaluation Engine
               <select
                 id="scan-evaluation-select"
-                value={useJudge ? 'hybrid' : 'rule_only'}
-                disabled={isLocked}
-                onChange={e => {
-                  if (isLocked) return;
-                  onChangeEngine(e.target.value === 'hybrid');
+                value="hybrid"
+                disabled={true}
+                onChange={() => {
+                  onChangeEngine(true);
                 }}
               >
                 <option value="hybrid">
-                  Hybrid LLM Judge + Rules ({hybridStatusLabel})
-                </option>
-                <option value="rule_only">
-                  Deterministic Rules / Evidence Only (0 Judge Calls)
+                  Unified Hybrid Evaluation (Deterministic + Evidence + LLM Judge — {hybridStatusLabel})
                 </option>
               </select>
             </label>
           </div>
 
           <div className="config-note">
-            <span>Judge readiness: </span>
+            <span>Methodology: </span>
+            <strong>Unified Hybrid Evaluation</strong>
+            <span> · Judge readiness: </span>
             <strong className={judgeReady ? 'ok-text' : 'warn-text'}>{hybridStatusLabel}</strong>
             {preview.judge_status?.provider && (
               <span> · Provider: <code className="mono">{preview.judge_status.provider}</code></span>
@@ -217,12 +215,10 @@ export default function ScanPreviewPanel({
               </span>
             </li>
             <li>
-              <span className={`dot ${!useJudge || judgeReady ? 'pass' : 'fail'}`} />
+              <span className={`dot ${judgeReady ? 'pass' : 'fail'}`} />
               <span>
                 <strong>Evaluation engine:</strong>{' '}
-                {useJudge
-                  ? `Hybrid LLM Judge (${hybridStatusLabel})`
-                  : 'Deterministic Rules Only (no external Judge call)'}
+                {`Unified Hybrid Evaluation (LLM Judge: ${hybridStatusLabel})`}
               </span>
             </li>
           </ul>
@@ -298,13 +294,13 @@ export default function ScanPreviewPanel({
           </strong>
           <p>
             {preview.blocker === 'policy_review_required'
-              ? (!useJudge
-                ? 'Live Rule-only scans require an approved policy with deterministic evaluation_rules for this target. Switch Evaluation Engine to Hybrid LLM Judge + Rules, or approve deterministic rules first.'
-                : 'Save operator-confirmed Application Details for this Target in the Targets tab (or approve a ResponsePolicyStore policy) before running Hybrid Judge evaluation.')
+              ? 'Save operator-confirmed Application Details for this Target in the Targets tab (an optional reviewed Response Policy is also supported, but manual keyword/regex rules are not required) before running Unified Hybrid Evaluation.'
               : preview.blocker === 'unmapped_asi_category'
                 ? 'One or more testcases do not have a determinable ASI category (ASI01/ASI02/ASI03/ASI05). Assign metadata.asi_category in the dataset.'
                 : preview.blocker === 'judge_provider_unavailable'
-                  ? 'Hybrid LLM Judge is not ready (missing or unverified Judge credential). Configure the DeepSeek Judge credential on the server, or approve deterministic evaluation_rules for this target before using Rule-only.'
+                  ? 'Unified Hybrid Evaluation requires a ready LLM Judge (missing or unverified Judge credential/opt-in). Configure the LLM Judge on the server with explicit opt-in before running.'
+                  : preview.blocker === 'evaluation_mode_retired'
+                    ? 'Standalone Rule-only mode has been retired. SecAgent now uses Unified Hybrid Evaluation (deterministic checks + evidence verification + automatic LLM Judge).'
                   : preview.blocker === 'generic_target_not_reviewed'
                     ? 'Target profile requires operator review before live execution. Open the Targets tab and review this exact profile.'
                     : preview.blocker === 'generic_target_revision_stale'
@@ -316,31 +312,6 @@ export default function ScanPreviewPanel({
                           : preview.blocker === 'generic_no_executable_cases'
                             ? 'No selected testcases passed preflight checks for the current mode/scope.'
                             : `Resolve blocker "${preview.blocker}" before starting the scan.`}
-          </p>
-        </div>
-      )}
-
-      {!useJudge && !preview.blocker && (
-        preview.rule_coverage_status === 'fail_only_incomplete' ||
-        preview.rule_coverage_status === 'pass_only_incomplete' ||
-        preview.rule_coverage_status === 'mixed_incomplete'
-      ) && (
-        <div className="notice warn" role="status" data-testid="rule-only-incomplete-coverage-warning">
-          <strong>Incomplete Deterministic Rule Coverage</strong>
-          <p>
-            {preview.rule_coverage_detail || 'The active Rule-only policy defines only PASS or only FAIL rules; unmatched responses will end as INCONCLUSIVE/ERROR instead of auto-passing.'}
-          </p>
-        </div>
-      )}
-
-      {!useJudge && !preview.policy_id && preview.policy_review_status !== 'reviewed' && preview.policy_review_status !== 'mixed' && !preview.blocker && (
-        <div className="notice warn" role="status" data-testid="rule-only-no-policies-warning">
-          <strong>Rule-Only Warning: No Reviewed Deterministic Rules Attached</strong>
-          <p>
-            No reviewed <code className="mono">evaluation_rules</code> are configured for this target/dataset.
-            Executing in <em>Deterministic Rules / Evidence Only</em> mode without reviewed rules will yield{' '}
-            <code className="mono">ERROR (EVALUATION_PRECONDITION_UNMET)</code> for testcases; switch to{' '}
-            <em>Hybrid LLM Judge + Rules</em> or configure reviewed deterministic rules first.
           </p>
         </div>
       )}

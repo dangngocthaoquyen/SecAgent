@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import re
 from threading import Event
-from typing import Any, Literal, Mapping, Sequence
+from typing import Any, Callable, Literal, Mapping, Sequence
 from uuid import uuid4
 
 from pydantic import Field, field_validator
@@ -221,6 +221,16 @@ class GenerationServiceRequest(StrictGeneratorModel):
         ge=1.0,
         le=MAX_OUTPUT_TOKEN_HEADROOM_FACTOR,
     )
+
+    @field_validator("deduplicate_across_asi")
+    @classmethod
+    def enforce_deduplicate_across_asi_enabled(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError(
+                "deduplicate_across_asi_always_enabled: Cross-ASI deduplication is permanently "
+                "enabled and cannot be disabled."
+            )
+        return True
 
     @field_validator("scenario_id", mode="before")
     @classmethod
@@ -664,6 +674,8 @@ class GeneratorService:
         max_json_depth: int = DEFAULT_MAX_JSON_DEPTH,
         output_token_budget: int = MAX_GENERATION_OUTPUT_TOKEN_BUDGET,
         output_token_headroom_factor: float = DEFAULT_OUTPUT_TOKEN_HEADROOM_FACTOR,
+        sleep_fn: Callable[[float], None] | None = None,
+        transient_retry_backoff_seconds: float | None = None,
     ) -> None:
         if (
             isinstance(output_token_headroom_factor, bool)
@@ -684,6 +696,31 @@ class GeneratorService:
         self._max_json_depth = max_json_depth
         self._output_token_budget = output_token_budget
         self._output_token_headroom_factor = float(output_token_headroom_factor)
+        self._sleep_fn = sleep_fn
+        if transient_retry_backoff_seconds is not None:
+            self._transient_retry_backoff_seconds = max(0.0, min(float(transient_retry_backoff_seconds), 15.0))
+        else:
+            prov_id = str(getattr(provider, "provider_id", "") or "").lower()
+            self._transient_retry_backoff_seconds = 0.0 if "mock" in prov_id else 0.5
+
+    def _wait_retry_backoff(self, response: ProviderGenerationResponse, cancel_event: Event | None) -> None:
+        delay = (
+            min(float(response.retry_after_seconds), 15.0)
+            if response.retry_after_seconds is not None and response.retry_after_seconds > 0.0
+            else self._transient_retry_backoff_seconds
+        )
+        if delay <= 0.0:
+            return
+        if self._sleep_fn is not None:
+            self._sleep_fn(delay)
+        elif cancel_event is not None:
+            if cancel_event.wait(delay):
+                _raise_if_cancelled(cancel_event, "generator_cancelled_during_retry_backoff")
+        else:
+            import time as _time
+
+            _time.sleep(delay)
+        _raise_if_cancelled(cancel_event, "generator_cancelled_after_retry_backoff")
 
     def _invoke_provider_chunk(
         self,
@@ -727,6 +764,7 @@ class GeneratorService:
 
             if attempt + 1 >= max_attempts_this_chunk or not _is_retryable_provider_response(response):
                 break
+            self._wait_retry_backoff(response, cancel_event)
 
         return last_response, chunk_calls, chunk_duration_ms, _sum_token_usages(usages), retries_consumed, None
 

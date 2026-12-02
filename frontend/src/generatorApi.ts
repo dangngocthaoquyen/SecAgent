@@ -663,12 +663,12 @@ export type GenerateAndRunRequestPayload = {
   focus_note?: string | null;
   requested_scopes?: Partial<Record<AsiCode, string>>;
   policy_ids_by_asi?: Partial<Record<AsiCode, string>>;
-  deduplicate_across_asi: boolean;
+  deduplicate_across_asi?: true;
   max_calls_per_asi?: 1 | 2;
   scenario_id?: AttackScenarioId | null;
   approved_fixture_id?: string | null;
   allow_schema_repair?: boolean;
-  evaluation_mode: 'rule_only' | 'hybrid';
+  evaluation_mode: 'hybrid';
   execution_mode?: 'live';
   authorization_confirmed: true;
   allow_partial_execution?: boolean;
@@ -1242,7 +1242,7 @@ export const generatorApi = {
         method: 'POST',
         nonce,
         secret,
-        body: { ...payload, deduplicate_across_asi: true },
+        body: payload,
         signal,
       },
     ).then((r) => r.workflow),

@@ -404,6 +404,16 @@ class DeepSeekHttpProvider:
                                     break
                             err_text = err_buf.decode("utf-8", errors="ignore")
                         category, msg = _classify_http_error(status_code, err_text)
+                        retry_after_secs: float | None = None
+                        if status_code in {429, 503}:
+                            raw_ra = response.headers.get("retry-after")
+                            if isinstance(raw_ra, str) and raw_ra.strip():
+                                try:
+                                    parsed_ra = float(raw_ra.strip())
+                                    if parsed_ra >= 0.0:
+                                        retry_after_secs = min(parsed_ra, 15.0)
+                                except ValueError:
+                                    retry_after_secs = None
                         return ProviderGenerationResponse(
                             provider_id=self.provider_id,
                             model=self._config.model,
@@ -413,6 +423,7 @@ class DeepSeekHttpProvider:
                             error_category=category,
                             error_message=msg,
                             http_status=status_code,
+                            retry_after_seconds=retry_after_secs,
                         )
                     for chunk in response.iter_bytes(chunk_size=8192):
                         if not chunk:

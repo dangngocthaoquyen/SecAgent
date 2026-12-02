@@ -735,7 +735,9 @@ def run_generic_cases(
 
             envelope["verdict_schema_version"] = VERDICT_SCHEMA_VERSION
             envelope["verdict_policy_version"] = VERDICT_POLICY_VERSION
+            envelope["canonical_verdict"] = canonical_verdict
             envelope["security_verdict"] = canonical_verdict
+            envelope["case_evaluation_status"] = binary_outcome["evaluation_status"]
             envelope["evaluation_status"] = canonical_verdict
             envelope["web_fetch_observation"] = wf_observation
             envelope["evaluation"] = snapshot
@@ -1439,7 +1441,9 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Offline mode: group records by (target_id, category) and bind each group to its exact reviewed policy.",
     )
-    parser.add_argument("--use-judge", action="store_true", help="Enable real PiEvaluatorProvider semantic Judge.")
+    parser.add_argument("--use-judge", action="store_true", default=True, help="Unified Hybrid evaluation with PiEvaluatorProvider (default and only active mode).")
+    parser.add_argument("--rule-only", action="store_true", help="Retired standalone rule-only mode (rejected with migration message).")
+    parser.add_argument("--no-judge", action="store_true", help="Retired standalone rule-only mode (rejected with migration message).")
     parser.add_argument("--pi-provider", default="deepseek", help="Pi provider name (default: deepseek).")
     parser.add_argument("--pi-model", default="deepseek-v4-flash", help="Pi model name (default: deepseek-v4-flash).")
     parser.add_argument("--pi-timeout", type=float, default=60.0, help="Pi timeout seconds (default: 60).")
@@ -1448,6 +1452,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allowed-collector-endpoint", action="append", default=[], help="Allowed endpoint URL for HTTP callback collectors.")
     parser.add_argument("--limit", type=int, default=0, help="Optional max cases to run (0 = all).")
     args = parser.parse_args(argv)
+    if args.rule_only or args.no_judge:
+        raise ValueError(
+            "evaluation_mode_retired: Standalone rule_only evaluation mode has been retired; "
+            "SecAgent uses the unified Hybrid evaluation methodology."
+        )
 
     policy_store = ResponsePolicyStore(args.policy_dir) if args.policy_dir else None
     app_ctx_row: dict[str, Any] | None = None
@@ -1458,8 +1467,6 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = Path(args.repository_root).resolve() if args.repository_root else ROOT
 
     def build_eval_and_provider(call_budget: int):
-        if not args.use_judge:
-            return RunnerEvaluationConfig(), None
         from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider
         import shutil
 
@@ -1597,7 +1604,7 @@ def main(argv: list[str] | None = None) -> int:
                         if (policy_store is not None and rev_pol is not None)
                         else []
                     )
-                    effective_ctx = trusted_ctx if args.use_judge else None
+                    effective_ctx = trusted_ctx
                     cases.append(
                         prepare_generic_case_pair(
                             mode="offline",
@@ -1682,16 +1689,11 @@ def main(argv: list[str] | None = None) -> int:
                         app_ctx_row=app_ctx_row,
                         allow_generic_stored_fallback=False,
                     )
-                    if blocker and (
-                        args.use_judge
-                        or args.policy_id
-                        or app_ctx_row is not None
-                        or blocker == "multiple_reviewed_policies_ambiguous"
-                    ):
+                    if blocker:
                         raise ValueError(blocker)
                     if policy_store is not None and rev_pol is not None:
                         rev_rules = policy_store.reviewed_rules(rev_pol)
-                effective_ctx = trusted_ctx if args.use_judge else None
+                effective_ctx = trusted_ctx
                 b_tc, b_ti = prepare_generic_case_pair(
                     mode="live",
                     target=target,

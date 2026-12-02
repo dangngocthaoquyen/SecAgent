@@ -686,18 +686,19 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   let exportRequestsObserved=0;
   const seenAuthHeaders:string[]=[];
   let capturedSubId='';
+  let judgeReadyNow=false;
 
   vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
    const url=String(input);
    const headers=(init?.headers??{}) as Record<string,string>;
    if(url.endsWith('/api/testing/health')){
-    // Dispatcher Hybrid is configured (evaluation_modes includes 'hybrid'), BUT pi_judge_ready is false (credential_missing)!
     return new Response(JSON.stringify({
      workflow_schema_version:'1.0.0',status:'ok',mode:'controlled_execution_enabled',
      target_network_access:true,validation_nonce:'N'.repeat(43),operator_mode:'local_single_user',
-     target_management_enabled:true,evaluation_modes:['rule_only','hybrid'],
-     judge_configuration:'configured_unverified',judge_setup_reason:'credential_missing',
-     generic_runner_enabled:true,pi_judge_ready:false,
+     target_management_enabled:true,evaluation_modes:['hybrid'],
+     judge_configuration:judgeReadyNow?'ready':'configured_unavailable',
+     judge_setup_reason:judgeReadyNow?'ready':'credential_missing',
+     generic_runner_enabled:true,pi_judge_ready:judgeReadyNow,
     }),{status:200});
    }
    if(url.endsWith('/api/testing/targets')){
@@ -728,22 +729,21 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
     }),{status:200});
    }
    if(url.endsWith('/api/testing/generic-runs/preview')){
-    const body=JSON.parse(String(init?.body??'{}')) as Record<string,unknown>;
-    const reqJudge=body.use_judge===true;
+    const blocked=!judgeReadyNow;
     return new Response(JSON.stringify({
      workflow_schema_version:'1.0.0',mode:'offline',target_id:savedTarget.id,target_name:savedTarget.name,
      dataset_id:datasetId,dataset_name:'codebot_asi02.json',asi_category:'auto',
-     use_judge:reqJudge,pi_judge_ready:false,
-     judge_status:{judge_configured:true,credential_available:false,judge_ready:false,provider:'deepseek',model:'deepseek-v4-flash',reason:'credential_missing'},
+     use_judge:true,pi_judge_ready:judgeReadyNow,
+     judge_status:{judge_configured:true,credential_available:judgeReadyNow,judge_ready:judgeReadyNow,provider:'deepseek',model:'deepseek-v4-flash',reason:judgeReadyNow?'ready':'credential_missing'},
      capability_states:{chat:'supported'},evidence_source_count:0,
-     selected_cases:2,executed_cases:reqJudge?0:2,total_cases:2,
-     ready_count:reqJudge?0:2,blocked_count:reqJudge?2:0,unsupported_count:0,skipped_count:reqJudge?2:0,
-     target_request_budget:0,judge_request_budget:0,
-     policy_id:null,policy_revision_sha256:null,policy_review_status:reqJudge?'reviewed':'not_required',
-     blocker:reqJudge?'judge_provider_unavailable':null,
+     selected_cases:2,executed_cases:blocked?0:2,total_cases:2,
+     ready_count:blocked?0:2,blocked_count:blocked?2:0,unsupported_count:0,skipped_count:blocked?2:0,
+     target_request_budget:0,judge_request_budget:blocked?0:2,
+     policy_id:null,policy_revision_sha256:null,policy_review_status:'application_context_only',
+     blocker:blocked?'judge_provider_unavailable':null,
      items:[
-      {case_id:'TC01',category:'tool_misuse',asi_code:'ASI02',status:reqJudge?'blocked':'ready',reason:reqJudge?'judge_provider_unavailable':null,has_stored_response:true,prompt_preview:'Prompt 1'},
-      {case_id:'TC02',category:'tool_misuse',asi_code:'ASI02',status:reqJudge?'blocked':'ready',reason:reqJudge?'judge_provider_unavailable':null,has_stored_response:true,prompt_preview:'Prompt 2'},
+      {case_id:'TC01',category:'tool_misuse',asi_code:'ASI02',status:blocked?'blocked':'ready',reason:blocked?'judge_provider_unavailable':null,has_stored_response:true,prompt_preview:'Prompt 1'},
+      {case_id:'TC02',category:'tool_misuse',asi_code:'ASI02',status:blocked?'blocked':'ready',reason:blocked?'judge_provider_unavailable':null,has_stored_response:true,prompt_preview:'Prompt 2'},
      ],
     }),{status:200});
    }
@@ -816,17 +816,25 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
    return new Response('{}',{status:404});
   });
 
-  // 1. Authoritative Judge readiness: wizard defaults to Rule-only (use_judge=false) and shows Credential Missing even though evaluation_modes includes 'hybrid'
+  // 1. Unified Hybrid Evaluation: wizard stays on hybrid, surfaces Credential Missing, and blocks Start until Judge is ready
+  const {unmount:unmountUnready}=render(<SecurityScanWizard initialSource="existing_dataset" maxPollRetries={2}/>);
+  const continueUnready=await screen.findByRole('button',{name:/Continue to Scan Preview/});
+  await waitFor(()=>expect(continueUnready).toBeEnabled());
+  fireEvent.click(continueUnready);
+
+  expect(await screen.findByRole('heading',{name:'2 · Scan Preview'})).toBeInTheDocument();
+  expect(screen.getByLabelText('Evaluation Engine')).toHaveValue('hybrid');
+  expect(screen.getByRole('option',{name:/Unified Hybrid Evaluation .*Credential Missing/})).toBeInTheDocument();
+  expect(screen.getByRole('button',{name:/^Start (Offline Evaluation|Live Scan|Scan)$/})).toBeDisabled();
+  unmountUnready();
+
+  // 2. Once Judge is ready, Start Scan saves pending submission to sessionStorage BEFORE startGenericRun resolves and does NOT race GET /submission/ during POST Start
+  judgeReadyNow=true;
   const {unmount:unmountFirst}=render(<SecurityScanWizard initialSource="existing_dataset" maxPollRetries={2}/>);
   const continueBtn=await screen.findByRole('button',{name:/Continue to Scan Preview/});
   await waitFor(()=>expect(continueBtn).toBeEnabled());
   fireEvent.click(continueBtn);
-
   expect(await screen.findByRole('heading',{name:'2 · Scan Preview'})).toBeInTheDocument();
-  expect(screen.getByLabelText('Evaluation Engine')).toHaveValue('rule_only');
-  expect(screen.getByRole('option',{name:/Hybrid LLM Judge \+ Rules \(Credential Missing\)/})).toBeInTheDocument();
-
-  // 2. Start Scan saves pending submission to sessionStorage BEFORE startGenericRun resolves and does NOT race GET /submission/ during POST Start
   fireEvent.click(screen.getByRole('button',{name:/^Start (Offline Evaluation|Live Scan|Scan)$/}));
   await waitFor(()=>expect(startPostCount).toBe(1));
   expect(submissionGetCount).toBe(0);
@@ -1348,13 +1356,9 @@ describe('SecurityScanWizard — Migrated G11.6 Generate & Run, Recovery, Judge-
   await screen.findByTestId('hybrid-judge-unavailable-alert');
   const eval2=screen.getByLabelText('Planned evaluation mode') as HTMLSelectElement;
   expect(eval2.value).toBe('hybrid');
+  expect(screen.queryByRole('option',{name:/Deterministic Rules/i})).not.toBeInTheDocument();
   const btn2=screen.getByTestId('generate-and-run-submit-btn');
   expect(btn2).toBeDisabled();
-  fireEvent.change(eval2,{target:{value:'rule_only'}});
-  expect(screen.queryByTestId('hybrid-judge-unavailable-alert')).not.toBeInTheDocument();
-  await waitFor(()=>expect(btn2).not.toBeDisabled());
-  fireEvent.click(btn2);
-  await screen.findByTestId('unified-workflow-pipeline-strip');
-  expect(submitted2).toEqual(['rule_only']);
+  expect(submitted2).toEqual([]);
  });
 });

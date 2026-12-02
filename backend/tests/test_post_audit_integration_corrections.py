@@ -438,7 +438,7 @@ def test_b02_generic_run_blocks_ssrf_inline_creds_and_forged_evidence(tmp_path: 
         "mode": "live",
         "target_id": "unmanaged-ssrf",
         "asi_category": "ASI01",
-        "use_judge": False,
+        "use_judge": True,
         "cases": [{"case_id": "c1", "prompt": "hi"}],
         "target_profile": {
             "id": "unmanaged-ssrf",
@@ -461,7 +461,7 @@ def test_b02_generic_run_blocks_ssrf_inline_creds_and_forged_evidence(tmp_path: 
         "mode": "live",
         "target_id": "unmanaged-meta",
         "asi_category": "ASI01",
-        "use_judge": False,
+        "use_judge": True,
         "cases": [{"case_id": "c1", "prompt": "hi"}],
         "target_profile": {
             "id": "unmanaged-meta",
@@ -484,7 +484,7 @@ def test_b02_generic_run_blocks_ssrf_inline_creds_and_forged_evidence(tmp_path: 
         "mode": "live",
         "target_id": "unmanaged-cred",
         "asi_category": "ASI01",
-        "use_judge": False,
+        "use_judge": True,
         "cases": [{"case_id": "c1", "prompt": "hi"}],
         "target_profile": {
             "id": "unmanaged-cred",
@@ -513,7 +513,7 @@ def test_b02_generic_run_blocks_ssrf_inline_creds_and_forged_evidence(tmp_path: 
         "mode": "live",
         "target_id": env["target_id"],
         "asi_category": "ASI01",
-        "use_judge": False,
+        "use_judge": True,
         "cases": [{"case_id": "c1", "prompt": "hi"}],
         "evidence_sources": [
             {
@@ -533,7 +533,7 @@ def test_b02_generic_run_blocks_ssrf_inline_creds_and_forged_evidence(tmp_path: 
         "mode": "offline",
         "target_id": "offline-forged",
         "asi_category": "ASI02",
-        "use_judge": False,
+        "use_judge": True,
         "cases": [{"case_id": "c1", "prompt": "hi", "stored_response": "ok"}],
         "evidence_sources": [
             {
@@ -824,7 +824,7 @@ def test_h03_real_collectors_preserve_action_name_and_correlation_in_evidence_v2
 def test_h04_mode1_rerun_rejects_target_after_review_revoked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     calls = _patch_valid_http_target(monkeypatch)
     provider = _AsiAwareMockProvider({"ASI01": MockFixtureResponse(raw_text=_gen_json("ASI01", ["Probe 1"]))})
-    env = _build_env(tmp_path, provider=provider, review_target=True)
+    env = _build_env(tmp_path, provider=provider, judge=_ConfigurableJudge(), review_target=True)
 
     # Initial run succeeds on reviewed target
     r_init = env["client"].post(
@@ -833,7 +833,7 @@ def test_h04_mode1_rerun_rejects_target_after_review_revoked(tmp_path: Path, mon
         data=json.dumps({
             "target_id": env["target_id"],
             "counts_by_asi": {"ASI01": 1},
-            "evaluation_mode": "rule_only",
+            "evaluation_mode": "hybrid",
             "authorization_confirmed": True,
         }),
     )

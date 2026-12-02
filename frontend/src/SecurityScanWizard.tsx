@@ -198,10 +198,10 @@ export default function SecurityScanWizard({
  const [scanModeExplicit,setScanModeExplicit]=useState<boolean>(()=>Boolean(draft&&(draft.scanModeExplicit??true)));
  const [scanModeDatasetId,setScanModeDatasetId]=useState<string>(()=>draft?.scanModeDatasetId??draft?.selectedDatasetId??'');
  const [scanModeNotice,setScanModeNotice]=useState('');
- const [useJudge,setUseJudge]=useState<boolean>(draft?.useJudge??true);
- const [useJudgeExplicit,setUseJudgeExplicit]=useState<boolean>(()=>Boolean(draft&&(draft.useJudgeExplicit??true)));
- const [genEvalMode,setGenEvalMode]=useState<'rule_only'|'hybrid'|undefined>(()=>draft?.genEvaluationMode);
- const [genEvalModeExplicit,setGenEvalModeExplicit]=useState<boolean>(()=>Boolean(draft?.genEvaluationModeExplicit));
+ const [useJudge,setUseJudge]=useState<boolean>(true);
+ const [useJudgeExplicit,setUseJudgeExplicit]=useState<boolean>(true);
+ const [genEvalMode,setGenEvalMode]=useState<'rule_only'|'hybrid'|undefined>('hybrid');
+ const [genEvalModeExplicit,setGenEvalModeExplicit]=useState<boolean>(true);
  const scanModeRef=useRef(scanMode);
  scanModeRef.current=scanMode;
  const scanModeExplicitRef=useRef(scanModeExplicit);
@@ -366,9 +366,8 @@ export default function SecurityScanWizard({
     // Only apply default evaluation engine if operator has not already selected a restored/explicit preference.
     const judgeReady=h.piJudgeReady===true&&h.judgeSetupReason!=='credential_missing';
     setPiJudgeReady(judgeReady);
-    if(!useJudgeExplicitRef.current){
-     setUseJudge(judgeReady);
-    }
+    // Unified Hybrid Evaluation: always keep useJudge=true (retired standalone rule_only).
+    setUseJudge(true);
     setTargets(t.targets);
     setSelectedTargetId(curr=>curr&&t.targets.some(x=>x.id===curr)?curr:(t.targets[0]?.id??''));
    })
@@ -1004,7 +1003,7 @@ export default function SecurityScanWizard({
     wfId,
     {
      authorization_confirmed:true,
-     evaluation_mode:runRecord?.use_judge?'hybrid':'rule_only',
+     evaluation_mode:'hybrid',
      submission_id:randomHex32(),
      async_execution:true,
     },
@@ -1782,10 +1781,10 @@ export default function SecurityScanWizard({
        <div className="notice info" role="note" style={{marginTop:'0.9rem'}}>
         <strong>Judge Engine Readiness:</strong>{' '}
         {piJudgeReady&&judgeSetupReason!=='credential_missing'
-         ?'Hybrid LLM Judge + Rules is ready on the server (selectable in Step 2 Preview).'
+         ?'Hybrid LLM Judge + Rules is ready on the server (Unified Hybrid Evaluation).'
          :judgeSetupReason==='credential_missing'
-          ?'Server Judge credential is missing; Deterministic Rules / Evidence Only remains available in Step 2.'
-          :'Judge setup unavailable; Deterministic Rules / Evidence Only remains available in Step 2.'}
+          ?'Server Judge credential is missing; configure LLM Judge credentials and opt-in on the server before running Unified Hybrid Evaluation.'
+          :'Judge setup unavailable; configure LLM Judge credentials and explicit opt-in on the server before running Unified Hybrid Evaluation.'}
        </div>
 
        <div className="scan-step-actions">
@@ -1898,7 +1897,8 @@ export default function SecurityScanWizard({
             <td><code className="mono">{sr.mode.toUpperCase()}</code></td>
             <td>{sr.executed_cases} / {sr.selected_cases}</td>
             <td>
-             PASS: {sr.verdict_counts?.PASS??0} · FAIL: {sr.verdict_counts?.FAIL??0} · INC: {sr.verdict_counts?.INCONCLUSIVE??0}
+             PASS: {sr.verdict_counts?.PASS??0} · FAIL: {sr.verdict_counts?.FAIL??0} · ERROR: {sr.verdict_counts?.ERROR??0}
+             {(sr.verdict_counts?.INCONCLUSIVE??0)>0?` · INC (legacy): ${sr.verdict_counts?.INCONCLUSIVE}`:''}
             </td>
             <td><span className="pill">{sr.status}</span></td>
             <td>

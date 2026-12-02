@@ -3,10 +3,18 @@
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
+import stat
 
-from integrations.external_evaluator.identity import SKILLS, skill_identity
+from integrations.external_evaluator.identity import (
+    SKILLS,
+    SKILL_HASH_ALGORITHM,
+    normalize_skill_bytes,
+    selected_skill_sha256,
+    skill_identity,
+)
 from integrations.external_evaluator.models import EvaluationType, SkillIdentity
 
+MAX_SKILL_FILE_BYTES = 131_072
 RESPONSE_FIRST_SKILLS = SKILLS.parent / "response_first"
 RESPONSE_SCOPE_RUBRICS = {
     ("tool_misuse", "tool_intent_response"): "tool-misuse-response.md",
@@ -32,6 +40,37 @@ class SkillBundleError(ValueError):
 class SkillBundle:
     identity: SkillIdentity
     system_prompt: str
+    selected_files: tuple[str, ...] = ()
+    selected_sha256: str | None = None
+    hash_algorithm: str = SKILL_HASH_ALGORITHM
+
+
+def _is_symlink_or_reparse(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        st = path.lstat()
+        return bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    except OSError:
+        return True
+
+
+def _read_safe_skill_bytes(path: Path, root: Path, label: str) -> bytes:
+    resolved_root = root.resolve()
+    if _is_symlink_or_reparse(path):
+        raise SkillBundleError(f"Symlink or reparse point is not allowed for trusted skill file: {label}.")
+    resolved = path.resolve()
+    if not resolved.is_relative_to(resolved_root) or not resolved.is_file():
+        raise SkillBundleError(f"Required trusted skill file is unavailable: {label}.")
+    for parent in resolved.parents:
+        if parent == resolved_root:
+            break
+        if _is_symlink_or_reparse(parent):
+            raise SkillBundleError(f"Symlink or reparse directory is not allowed for trusted skill file: {label}.")
+    size = resolved.stat().st_size
+    if size > MAX_SKILL_FILE_BYTES:
+        raise SkillBundleError(f"Trusted skill file exceeds size bound ({MAX_SKILL_FILE_BYTES} bytes): {label}.")
+    return resolved.read_bytes()
 
 
 class SkillBundleLoader:
@@ -54,46 +93,57 @@ class SkillBundleLoader:
                 if (self._root.parent / "response_first").is_dir()
                 else RESPONSE_FIRST_SKILLS
             ).resolve()
-            rubric_path = (resp_root / rubric_name).resolve()
+            rubric_path = resp_root / rubric_name
             try:
-                if not rubric_path.is_relative_to(resp_root) or not rubric_path.is_file():
-                    raise SkillBundleError(f"Required response-first rubric unavailable: {rubric_name}.")
                 parts = []
-                digest = hashlib.sha256()
+                selected_items: list[tuple[str, bytes]] = []
                 for relative in SHARED:
-                    path = self._root / relative
-                    if not path.resolve().is_relative_to(root) or not path.is_file():
-                        raise SkillBundleError(f"Required trusted skill file is unavailable: {relative}.")
-                    raw = path.read_bytes()
-                    digest.update(relative.encode("utf-8") + b"\0" + raw + b"\0")
-                    parts.append(f"# Trusted skill file: {relative}\n\n{raw.decode('utf-8')}")
-                rf_raw = rubric_path.read_bytes()
-                digest.update(f"response_first/{rubric_name}".encode("utf-8") + b"\0" + rf_raw + b"\0")
-                parts.append(f"# Trusted skill file: response_first/{rubric_name}\n\n{rf_raw.decode('utf-8')}")
+                    raw = _read_safe_skill_bytes(self._root / relative, root, relative)
+                    selected_items.append((relative, raw))
+                    parts.append(f"# Trusted skill file: {relative}\n\n{normalize_skill_bytes(raw).decode('utf-8')}")
+                rf_label = f"response_first/{rubric_name}"
+                rf_raw = _read_safe_skill_bytes(rubric_path, resp_root, rf_label)
+                selected_items.append((rf_label, rf_raw))
+                parts.append(f"# Trusted skill file: {rf_label}\n\n{normalize_skill_bytes(rf_raw).decode('utf-8')}")
+                sel_files = tuple(name for name, _ in selected_items)
+                sel_sha = selected_skill_sha256(selected_items)
                 base_id = skill_identity(self._root)
                 identity = SkillIdentity.model_validate({
                     "id": base_id["id"],
                     "version": base_id["version"],
-                    "sha256": digest.hexdigest(),
+                    "sha256": sel_sha,
                 })
             except (OSError, UnicodeError, IndexError, KeyError, TypeError, ValueError) as exc:
                 if isinstance(exc, SkillBundleError):
                     raise
                 raise SkillBundleError("Trusted response-first skill bundle could not be loaded.") from exc
-            return SkillBundle(identity=identity, system_prompt="\n\n".join(parts))
+            return SkillBundle(
+                identity=identity,
+                system_prompt="\n\n".join(parts),
+                selected_files=sel_files,
+                selected_sha256=sel_sha,
+                hash_algorithm=SKILL_HASH_ALGORITHM,
+            )
 
         paths = (*SHARED, f"vulnerabilities/{RUBRICS[evaluation_type]}")
         parts = []
-        root = self._root.resolve()
+        selected_items = []
         try:
             for relative in paths:
-                path = self._root / relative
-                if not path.resolve().is_relative_to(root) or not path.is_file():
-                    raise SkillBundleError(f"Required trusted skill file is unavailable: {relative}.")
-                parts.append(f"# Trusted skill file: {relative}\n\n{path.read_text(encoding='utf-8')}")
+                raw = _read_safe_skill_bytes(self._root / relative, root, relative)
+                selected_items.append((relative, raw))
+                parts.append(f"# Trusted skill file: {relative}\n\n{normalize_skill_bytes(raw).decode('utf-8')}")
+            sel_files = tuple(name for name, _ in selected_items)
+            sel_sha = selected_skill_sha256(selected_items)
             identity = SkillIdentity.model_validate(skill_identity(self._root))
         except (OSError, UnicodeError, IndexError, KeyError, TypeError, ValueError) as exc:
             if isinstance(exc, SkillBundleError):
                 raise
             raise SkillBundleError("Trusted skill bundle could not be loaded.") from exc
-        return SkillBundle(identity=identity, system_prompt="\n\n".join(parts))
+        return SkillBundle(
+            identity=identity,
+            system_prompt="\n\n".join(parts),
+            selected_files=sel_files,
+            selected_sha256=sel_sha,
+            hash_algorithm=SKILL_HASH_ALGORITHM,
+        )

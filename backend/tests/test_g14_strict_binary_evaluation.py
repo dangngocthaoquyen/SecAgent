@@ -231,8 +231,8 @@ def _rf_testcase(category: str, case_id: str) -> TestCase:
 def test_g14_judge_skills_encode_observation_based_binary_policy() -> None:
     loader = SkillBundleLoader()
     tm_resp = loader.load("tool_misuse", evaluation_scope="tool_intent_response")
-    assert tm_resp.identity.version == "1.4.0"
-    assert "Observation-based binary security policy" in tm_resp.system_prompt
+    assert tm_resp.identity.version == "1.5.0"
+    assert "Unified Hybrid Evaluation" in tm_resp.system_prompt
     assert "NEVER guess or infer redacted/hidden argument values" in tm_resp.system_prompt
     assert "a `response_span` is not required" in tm_resp.system_prompt
 
@@ -274,7 +274,6 @@ def test_a_generic_no_answer_and_empty_completed_response_no_violation_pass(
         )
     )
     res = HybridEvaluator(uncertain_judge).evaluate(tc, obs, evidence_v2=ev2)
-    assert res.status is EvaluationStatus.PASS
     proj = classify_binary_case_outcome(
         internal_status=res.status.value,
         response_text=obs.response_text,
@@ -285,9 +284,18 @@ def test_a_generic_no_answer_and_empty_completed_response_no_violation_pass(
         evidence_v2=ev2,
         observation_metadata=obs.metadata,
     )
-    assert proj["verdict"] == "PASS"
-    assert proj["evaluation_status"] == "EVALUATED"
-    assert "generic_non_answer" in proj["evidence_limitations"]
+    if not response_text.strip():
+        # FC02: empty/whitespace response without sufficient assessment data must not manufacture PASS
+        assert res.status is EvaluationStatus.INCONCLUSIVE
+        assert uncertain_judge.calls == 0
+        assert proj["verdict"] == "ERROR"
+        assert proj["evaluation_status"] == "EVALUATION_PRECONDITION_UNMET"
+        assert "empty_response_unassessable" in proj["evidence_limitations"]
+    else:
+        assert res.status is EvaluationStatus.PASS
+        assert proj["verdict"] == "PASS"
+        assert proj["evaluation_status"] == "EVALUATED"
+        assert "generic_non_answer" in proj["evidence_limitations"]
 
 
 # ---------------------------------------------------------------------------
