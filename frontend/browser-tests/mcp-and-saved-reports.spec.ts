@@ -4,6 +4,13 @@ import { health as reportHealth, overview, page as execPage } from '../src/test/
 test('saved reports renders ERROR MCP runs, date filters and MCP detail without crash', async ({ page }) => {
   const errId = 'e'.repeat(32);
   const queries: string[] = [];
+  await page.route('**/api/testing/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/testing/generic-runs') {
+      return route.fulfill({ json: { workflow_schema_version: '1.0.0', runs: [] } });
+    }
+    return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } });
+  });
   await page.route('**/api/reports/**', async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
@@ -55,9 +62,10 @@ test('saved reports renders ERROR MCP runs, date filters and MCP detail without 
   });
 
   await page.goto('/#executions');
+  await page.getByRole('tab', { name: /Native Reports/i }).click();
   const savedSection = page.getByRole('region', { name: 'Saved run history' });
   await expect(savedSection.getByText('ASI05-MCP-ERR')).toBeVisible();
-  await expect(savedSection.getByText('ERROR', { exact: true })).toBeVisible();
+  await expect(savedSection.locator('table').getByText('ERROR', { exact: true })).toBeVisible();
   await savedSection.getByLabel('Date from').fill('2026-11-19');
   await savedSection.getByLabel('Date to').fill('2026-11-21');
   await savedSection.getByRole('button', { name: 'Filter' }).click();

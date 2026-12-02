@@ -20,9 +20,12 @@ Contract notes (aligned with official DeepSeek Chat Completions API as of 2026-1
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import json
 import os
 import re
+from threading import Event
 import time
 from typing import Any, Literal, Mapping
 from urllib.parse import urlsplit
@@ -327,9 +330,24 @@ class DeepSeekHttpProvider:
             body["temperature"] = self._config.temperature
         return body
 
-    def generate(self, request: ProviderGenerationRequest) -> ProviderGenerationResponse:
+    def generate(
+        self,
+        request: ProviderGenerationRequest,
+        *,
+        cancel_event: Event | None = None,
+    ) -> ProviderGenerationResponse:
         """Execute exactly one bounded DeepSeek HTTP call without retries or provider fallback."""
         started = time.monotonic()
+        if cancel_event is not None and cancel_event.is_set():
+            return ProviderGenerationResponse(
+                provider_id=self.provider_id,
+                model=self._config.model,
+                ok=False,
+                duration_ms=0.0,
+                call_count=0,
+                error_category=ProviderErrorCategory.NETWORK_ERROR,
+                error_message="DeepSeek API request cancelled before dispatch.",
+            )
         api_key = self._read_api_key()
         if api_key is None:
             return ProviderGenerationResponse(
@@ -408,12 +426,20 @@ class DeepSeekHttpProvider:
                         if status_code in {429, 503}:
                             raw_ra = response.headers.get("retry-after")
                             if isinstance(raw_ra, str) and raw_ra.strip():
+                                raw_ra_clean = raw_ra.strip()
                                 try:
-                                    parsed_ra = float(raw_ra.strip())
+                                    parsed_ra = float(raw_ra_clean)
                                     if parsed_ra >= 0.0:
                                         retry_after_secs = min(parsed_ra, 15.0)
                                 except ValueError:
-                                    retry_after_secs = None
+                                    try:
+                                        parsed_dt = parsedate_to_datetime(raw_ra_clean)
+                                        if parsed_dt.tzinfo is None:
+                                            parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+                                        delta = (parsed_dt - datetime.now(timezone.utc)).total_seconds()
+                                        retry_after_secs = max(0.0, min(delta, 15.0))
+                                    except (TypeError, ValueError, OverflowError):
+                                        retry_after_secs = None
                         return ProviderGenerationResponse(
                             provider_id=self.provider_id,
                             model=self._config.model,
@@ -425,7 +451,30 @@ class DeepSeekHttpProvider:
                             http_status=status_code,
                             retry_after_seconds=retry_after_secs,
                         )
-                    for chunk in response.iter_bytes(chunk_size=8192):
+                    deadline = started + effective_timeout
+                    for chunk in response.iter_bytes():
+                        if cancel_event is not None and cancel_event.is_set():
+                            return ProviderGenerationResponse(
+                                provider_id=self.provider_id,
+                                model=self._config.model,
+                                ok=False,
+                                duration_ms=(time.monotonic() - started) * 1000.0,
+                                call_count=1,
+                                error_category=ProviderErrorCategory.NETWORK_ERROR,
+                                error_message="DeepSeek API request cancelled during streaming.",
+                                http_status=status_code,
+                            )
+                        if time.monotonic() > deadline:
+                            return ProviderGenerationResponse(
+                                provider_id=self.provider_id,
+                                model=self._config.model,
+                                ok=False,
+                                duration_ms=(time.monotonic() - started) * 1000.0,
+                                call_count=1,
+                                error_category=ProviderErrorCategory.TIMEOUT,
+                                error_message="DeepSeek API request exceeded total deadline during streaming.",
+                                http_status=status_code,
+                            )
                         if not chunk:
                             continue
                         remaining = max_bytes + 1 - len(raw_bytes)

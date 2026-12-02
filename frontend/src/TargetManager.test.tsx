@@ -347,7 +347,7 @@ it('renders Promptfoo-style Application Context sections and confirms provenance
   draft,
  }));
  render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={preset} existingProfiles={[preset]} onChanged={vi.fn()}/>);
- await waitFor(()=>expect(getCtx).toHaveBeenCalledWith(preset.id,'','n'.repeat(43)));
+ await waitFor(()=>expect(getCtx).toHaveBeenCalledWith(preset.id,'','n'.repeat(43),expect.any(AbortSignal)));
  expect(screen.getByText('A. Core Application Details')).toBeInTheDocument();
  expect(screen.getByText('B. Access & Permissions')).toBeInTheDocument();
  expect(screen.getByText('C. Data & Content')).toBeInTheDocument();

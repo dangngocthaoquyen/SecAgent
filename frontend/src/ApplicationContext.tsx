@@ -1,4 +1,4 @@
-import {useEffect,useState,type FormEvent} from 'react';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {recordTargetBindingRevision,testingApi,type ApplicationContextDraft,type ApplicationContextRecord,type DiscoveryResult,type FieldProvenance,type TargetPreset} from './testingApi';
 
 type TextFieldKey = Exclude<keyof ApplicationContextDraft,'target_id'|'target_revision'|'field_provenance'>;
@@ -88,18 +88,27 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
   return typeof v==='string'&&OBVIOUS_CREDENTIAL_RE.test(v);
  });
 
+ const saveBusyRef=useRef(false);
+ const saveAbortRef=useRef<AbortController|null>(null);
+ const activeTargetIdRef=useRef(target.id);
+ activeTargetIdRef.current=target.id;
+
  useEffect(()=>{
-  let cancelled=false;
+  const ctrl=new AbortController();
+  saveAbortRef.current?.abort();
+  saveAbortRef.current=null;
+  saveBusyRef.current=false;
+  setBusy(false);
   setDraft(blank(target));setRecord(null);setStatus('current');setMessage('');setError('');
-  testingApi.getApplicationContext(target.id,secret,nonce).then(row=>{
-   if(cancelled)return;
+  testingApi.getApplicationContext(target.id,secret,nonce,ctrl.signal).then(row=>{
+   if(ctrl.signal.aborted)return;
    recordTargetBindingRevision(target.id,{applicationContextRevision:row.context?.revision_sha256??null});
    setRecord(row.context);setStatus(row.binding_status);
    if(row.context)setDraft({...blank(target),...row.context.draft,target_revision:target.profile_revision});
   }).catch(e=>{
-   if(!cancelled)setError(e instanceof Error?e.message:'Application Context unavailable.');
+   if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:'Application Context unavailable.');
   });
-  return ()=>{cancelled=true;};
+  return ()=>{ctrl.abort();saveAbortRef.current?.abort();saveAbortRef.current=null;};
  },[target.id,target.profile_revision,secret,nonce]);
 
  function applyDiscoverySuggestions(){
@@ -122,7 +131,11 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
  }
 
  async function save(e:FormEvent){
-  e.preventDefault();if(busy)return;setBusy(true);setMessage('');setError('');
+  e.preventDefault();if(busy||saveBusyRef.current)return;
+  saveBusyRef.current=true;setBusy(true);setMessage('');setError('');
+  const requestedTargetId=target.id;
+  const ctrl=new AbortController();
+  saveAbortRef.current=ctrl;
   const confirmedProv:Record<string,FieldProvenance>={};
   for(const k of ALL_KEYS){
    const val=draft[k];
@@ -131,14 +144,23 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
   try{
    const saved=await testingApi.saveApplicationContext(
     {...draft,target_revision:target.profile_revision,field_provenance:confirmedProv},
-    record?.revision_sha256??null,secret,nonce,
+    record?.revision_sha256??null,secret,nonce,ctrl.signal,
    );
-   recordTargetBindingRevision(target.id,{applicationContextRevision:saved.revision_sha256,bumpEpoch:true});
+   if(ctrl.signal.aborted||activeTargetIdRef.current!==requestedTargetId)return;
+   recordTargetBindingRevision(requestedTargetId,{applicationContextRevision:saved.revision_sha256,bumpEpoch:true});
    setRecord(saved);setDraft({...blank(target),...saved.draft,target_revision:target.profile_revision});
    setStatus('current');
    setMessage('Application Context saved (operator_confirmed). Ready for security scan evaluation context.');
-  }catch(e){setError(e instanceof Error?e.message:'Application Context could not be saved.');}
-  finally{setBusy(false);}
+  }catch(e){
+   if(!ctrl.signal.aborted&&activeTargetIdRef.current===requestedTargetId){
+    setError(e instanceof Error?e.message:'Application Context could not be saved.');
+   }
+  }
+  finally{
+   if(saveAbortRef.current===ctrl)saveAbortRef.current=null;
+   saveBusyRef.current=false;
+   if(!ctrl.signal.aborted&&activeTargetIdRef.current===requestedTargetId)setBusy(false);
+  }
  }
 
  const hasDiscoverySuggestions=!!(

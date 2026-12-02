@@ -1,14 +1,14 @@
-"""Shared in-process Target Execution Lock Registry for canonical and legacy workflows.
+"""Shared in-process Target Execution Lock Registry for canonical workflows.
 
 Prevents concurrent live executions against the same logical target ID OR the same
-canonical physical HTTP/MCP endpoint across GenericRunService, GenerateAndRunOrchestrator,
-GenericImportedBatchWorkflow, and McpActionWorkflow, while allowing independent targets
-on distinct logical IDs and physical endpoints to run concurrently.
+canonical physical HTTP endpoint across GenericRunService and GenerateAndRunOrchestrator,
+while allowing independent targets on distinct logical IDs and physical endpoints to
+run concurrently.
 
 Scope & Limitation:
 - Enforces thread-safe mutual exclusion within a single Workflow API process.
 - Does NOT provide cross-process locking across separate server processes sharing a
-  filesystem; multi-process coordination is outside G15-P0A scope.
+  filesystem; multi-process coordination is outside single-process scope.
 """
 
 from __future__ import annotations

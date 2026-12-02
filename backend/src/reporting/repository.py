@@ -314,7 +314,11 @@ def refresh_saved_runs_index(
                     **({"verdict_schema_version": record.verdict_schema_version} if record.verdict_schema_version else {}),
                     **({"case_evaluation_status": record.case_evaluation_status} if record.case_evaluation_status else {}),
                 }
-        except (ControlledRunMissing, ControlledRunInvalid):
+        except (ControlledRunMissing, ControlledRunInvalid, FileNotFoundError):
+            if not path.exists():
+                # Run directory was concurrently deleted (e.g. target cleanup) after iterdir().
+                changed = True
+                continue
             invalid += 1
             continue
         rows.append(row)

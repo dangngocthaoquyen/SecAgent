@@ -186,6 +186,19 @@ def _build_env(
     })
     managed_dir = data_dir or (tmp_path / "operator-data")
     catalog = ManagedTargetCatalog(seed, managed_dir, local_single_user=True)
+    from workflow.management import ReviewProfile
+    for t_row in catalog.public_targets():
+        if t_row.get("authorization_status") == "review_required" and t_row.get("protocol") != "mcp-jsonrpc":
+            catalog.review_profile(ReviewProfile(
+                target_id=t_row["id"],
+                profile_revision=t_row["profile_revision"],
+                policy_ref=t_row["policy_ref"],
+                endpoint=t_row["endpoint"],
+                protocol=t_row["protocol"],
+                model=t_row.get("default_model") or None,
+                capabilities=(["http_json"] if t_row["protocol"] == "http-json" else ["chat"]),
+                authorization_confirmed=True,
+            ))
     dataset_repo = DatasetRepository(managed_dir)
     app_ctx = ApplicationContextStore(catalog)
     policy_store = ResponsePolicyStore(managed_dir / "response_policies")
@@ -511,7 +524,24 @@ def test_g10_2_interrupted_35_case_resume_preview_default_exclusion_and_immutabi
         json={"profile": _http_json_target_payload(session_ref), "expected_profile_revision": None},
     )
     assert create_res.status_code in {200, 201}, create_res.get_json()
-    target_rev = create_res.json["profile"]["profile_revision"]
+    created_prof = create_res.json["profile"]
+    rev_res = client.post(
+        "/api/testing/managed-targets/review",
+        base_url=BASE,
+        headers=headers,
+        json={
+            "target_id": created_prof["id"],
+            "profile_revision": created_prof["profile_revision"],
+            "policy_ref": created_prof["policy_ref"],
+            "endpoint": created_prof["endpoint"],
+            "protocol": created_prof["protocol"],
+            "model": created_prof.get("default_model") or None,
+            "capabilities": ["http_json"],
+            "authorization_confirmed": True,
+        },
+    )
+    assert rev_res.status_code == 200, rev_res.get_json()
+    target_rev = rev_res.json["profile"]["profile_revision"]
     ctx_rev = _save_app_context(client, headers, "local-http-agent-runs", target_rev)
     assert ctx_rev
 

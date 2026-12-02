@@ -2,6 +2,13 @@ import { expect, test } from "@playwright/test";
 import { health, overview, page as rows } from "../src/test/fixtures";
 import { detail, comparisons } from "../src/test/detailFixtures";
 test.beforeEach(async ({ page }) => {
+  await page.route("**/api/testing/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/generic-runs")) {
+      return route.fulfill({ json: { workflow_schema_version: "1.0.0", runs: [] } });
+    }
+    return route.fulfill({ status: 404, json: { error: { code: "not_found" } } });
+  });
   await page.route("**/api/reports/**", async (route) => {
     const path = new URL(route.request().url());
     const body = path.pathname.includes("/executions/execution")
@@ -42,11 +49,12 @@ test("mobile detail preserves readable evidence without page overflow", async ({
   });
 });
 test("desktop navigation and server-side filtering", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/#overview");
   await expect(
     page.getByRole("heading", { name: "Evaluation overview" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "View execution results" }).click();
+  await page.getByRole("tab", { name: /Selected Dataset/i }).click();
   await expect(
     page.getByRole("rowheader", { name: /GH-WEB-C01/ }),
   ).toBeVisible();
@@ -70,7 +78,7 @@ test("mobile layout remains within viewport and table scrolls locally", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
+  await page.goto("/#overview");
   await expect(
     page.getByRole("heading", { name: "Evaluation overview" }),
   ).toBeVisible();
@@ -80,6 +88,7 @@ test("mobile layout remains within viewport and table scrolls locally", async ({
     ),
   ).toBe(true);
   await page.getByRole("link", { name: "Execution Results" }).click();
+  await page.getByRole("tab", { name: /Selected Dataset/i }).click();
   await expect(page.getByText("2 matching reports")).toBeVisible();
   expect(
     await page.evaluate(

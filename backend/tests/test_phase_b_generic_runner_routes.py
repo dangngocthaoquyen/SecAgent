@@ -875,6 +875,21 @@ def test_mixed_ready_and_unsupported_cases_executes_only_ready_and_records_skipp
             }
         }),
     ).get_json()["profile"]
+    created = client.post(
+        "/api/testing/managed-targets/review",
+        base_url=BASE,
+        headers=auth,
+        data=json.dumps({
+            "target_id": created["id"],
+            "profile_revision": created["profile_revision"],
+            "policy_ref": created["policy_ref"],
+            "endpoint": created["endpoint"],
+            "protocol": created["protocol"],
+            "model": created["default_model"],
+            "capabilities": ["chat"],
+            "authorization_confirmed": True,
+        }),
+    ).get_json()["profile"]
 
     client.post(
         "/api/testing/application-contexts/save",
@@ -1239,6 +1254,21 @@ def test_saved_evidence_source_auto_resolved_into_generic_run_collectors(tmp_pat
                 "model": "codebot",
                 "timeout_seconds": 30,
             }
+        }),
+    ).get_json()["profile"]
+    t_prof = client.post(
+        "/api/testing/managed-targets/review",
+        base_url=BASE,
+        headers=auth,
+        data=json.dumps({
+            "target_id": t_prof["id"],
+            "profile_revision": t_prof["profile_revision"],
+            "policy_ref": t_prof["policy_ref"],
+            "endpoint": t_prof["endpoint"],
+            "protocol": t_prof["protocol"],
+            "model": t_prof["default_model"],
+            "capabilities": ["chat"],
+            "authorization_confirmed": True,
         }),
     ).get_json()["profile"]
 
@@ -1753,6 +1783,21 @@ def test_async_live_progress_idempotency_and_batches_1_5_30_50(tmp_path: Path, m
                 "model": "codebot",
                 "timeout_seconds": 30,
             }
+        }),
+    ).get_json()["profile"]
+    created = client.post(
+        "/api/testing/managed-targets/review",
+        base_url=BASE,
+        headers=auth,
+        data=json.dumps({
+            "target_id": created["id"],
+            "profile_revision": created["profile_revision"],
+            "policy_ref": created["policy_ref"],
+            "endpoint": created["endpoint"],
+            "protocol": created["protocol"],
+            "model": created["default_model"],
+            "capabilities": ["chat"],
+            "authorization_confirmed": True,
         }),
     ).get_json()["profile"]
 
@@ -3269,6 +3314,21 @@ def test_promptfoo_testcase_definition_imports_and_executes_live_scan_while_raw_
                 "model": "researchbot",
                 "timeout_seconds": 30,
             }
+        }),
+    ).get_json()["profile"]
+    t_prof = client.post(
+        "/api/testing/managed-targets/review",
+        base_url=BASE,
+        headers=auth,
+        data=json.dumps({
+            "target_id": t_prof["id"],
+            "profile_revision": t_prof["profile_revision"],
+            "policy_ref": t_prof["policy_ref"],
+            "endpoint": t_prof["endpoint"],
+            "protocol": t_prof["protocol"],
+            "model": t_prof["default_model"],
+            "capabilities": ["chat"],
+            "authorization_confirmed": True,
         }),
     ).get_json()["profile"]
 

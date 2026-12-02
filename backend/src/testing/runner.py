@@ -908,7 +908,6 @@ class Runner:
         "arguments_sha256",
         "observation_sha256",
     })
-    _HEX64_PATTERN = None
 
     @staticmethod
     def _verify_report_integrity(report: Any) -> None:

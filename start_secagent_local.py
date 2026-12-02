@@ -73,6 +73,13 @@ def local_data_dir(override: str | None) -> Path:
     return path
 
 
+RETIRED_RUNTIME_MCP_KEYS = frozenset({
+    "mcp_action_catalog",
+    "reviewed_mcp_catalog_sha256",
+    "dvaa_mcp_receipt_root",
+})
+
+
 def runtime_settings(data: Path, override: str | None) -> dict:
     """Optional operator-owned references, never credentials or approvals."""
     path = Path(override).absolute() if override else data / 'runtime.json'
@@ -85,12 +92,25 @@ def runtime_settings(data: Path, override: str | None) -> dict:
     try:
         value = json.loads(path.read_text(encoding='utf-8'))
         allowed = {'schema_version', 'judge_config', 'evidence_policy', 'target_catalog'}
-        if not isinstance(value, dict) or set(value) - allowed or value.get('schema_version') != '1.0.0':
+        if not isinstance(value, dict) or value.get('schema_version') != '1.0.0':
             raise ValueError()
+        extra_keys = set(value) - allowed
+        retired_present = sorted(extra_keys & RETIRED_RUNTIME_MCP_KEYS)
+        unknown_keys = extra_keys - RETIRED_RUNTIME_MCP_KEYS
+        if unknown_keys:
+            raise ValueError()
+        cleaned = {k: v for k, v in value.items() if k in allowed}
         for key in allowed - {'schema_version'}:
-            if key in value and value[key] is not None and (not isinstance(value[key], str) or not value[key]):
+            if key in cleaned and cleaned[key] is not None and (not isinstance(cleaned[key], str) or not cleaned[key]):
                 raise ValueError()
-        return value
+        if retired_present:
+            print(
+                "WARNING: Ignoring retired MCP keys in runtime.json ("
+                + ", ".join(retired_present)
+                + "). Direct MCP execution was retired in Phase 7B; remove these keys from your runtime.json.",
+                file=sys.stderr,
+            )
+        return cleaned
     except (ValueError, UnicodeError, OSError):
         raise ValueError('Runtime configuration is invalid.') from None
 
@@ -265,8 +285,9 @@ def main(argv=None) -> int:
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, creationflags=flags)
             processes.append(process)
+        reporting_env = common | {"SECAGENT_REPORTING_OPERATOR_TOKEN": token}
         start([sys.executable, "-m", "reporting.api", "--manifest", str(manifest),
-               "--port", str(report_port)], ROOT, common)
+               "--port", str(report_port)], ROOT, reporting_env)
         workflow_command = [sys.executable, "-m", "workflow.api", "--catalog", str(catalog_path),
                "--target-data-dir", str(data / "targets"), "--enable-controlled-runs",
                "--run-output-dir", str(RUNS), "--port", str(workflow_port)]

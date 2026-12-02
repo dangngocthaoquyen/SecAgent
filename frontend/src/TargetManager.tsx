@@ -513,7 +513,8 @@ export default function TargetManager({
     setSavedSessionInput(''); setSavedSessionBusy(false); setSavedSessionMessage('');
   }, [identity, nonce]);
 
-  useEffect(() => () => { generation.current++; }, []);
+  const validateInFlightRef = useRef(false);
+  useEffect(() => () => { generation.current++; releasePendingDraftRefs(); }, []);
   useEffect(() => { setConfirmed(false); }, [settingsMatch]);
   useEffect(() => { if (['stale', 'expired'].includes(target?.connection_verification?.status ?? '')) setProbe(null); }, [target?.connection_verification?.status]);
 
@@ -608,7 +609,8 @@ export default function TargetManager({
   }
 
   function change<K extends keyof ManagedProfile>(key: K, v: ManagedProfile[K], preserveSample = false) {
-    const token = ++generation.current; setBusy(false);
+    const token = ++generation.current;
+    if (!validateInFlightRef.current) setBusy(false);
     let updated = { ...form, [key]: v };
     if (key === 'protocol') {
       if (v === 'http-json') {
@@ -654,7 +656,8 @@ export default function TargetManager({
         guidance: 'Response mapping changed. Review local validation against the captured response sample or run a fresh connection test.',
       });
     }
-    const token = ++generation.current; setBusy(false);
+    const token = ++generation.current;
+    if (!validateInFlightRef.current) setBusy(false);
     const updated: ManagedProfile = { ...form, http_config: next };
     setForm(updated); setChecked(false); setError(''); setQuickConfirmed(false);
     if (!keepSample) { setQuickProbe(null); setQuickError(''); }
@@ -1117,6 +1120,8 @@ export default function TargetManager({
   }
 
   async function validate() {
+    if (busy || validateInFlightRef.current) return;
+    validateInFlightRef.current = true;
     const token = generation.current; setBusy(true); setError(''); setMessage('');
     try {
       await (discoveryId && form.protocol === 'http-json'
@@ -1131,7 +1136,10 @@ export default function TargetManager({
       setError(e instanceof Error && e.message.startsWith('Workflow API')
         ? e.message
         : 'Target details are invalid or stale. Check the identifier, endpoint, configuration, timeout and current revision.');
-    } finally { if (token === generation.current) setBusy(false); }
+    } finally {
+      validateInFlightRef.current = false;
+      if (token === generation.current) setBusy(false);
+    }
   }
 
   const effectiveSampleInput = sampleInput.trim() || DEFAULT_SAMPLE_INPUT;
@@ -1801,7 +1809,7 @@ export default function TargetManager({
                 <label>Benign connection-test sample input<input maxLength={512} value={sampleInput} disabled={checking || !settingsMatch || configurationInvalid} onChange={e => { setSampleInput(e.target.value); setConfirmed(false); }} placeholder={DEFAULT_SAMPLE_INPUT} /></label>
                 {savedHttpPreviewBody && <details><summary>Preview request payload before sending</summary><pre className="probe-preview-pre">{`POST ${target.endpoint}\nHeaders: ${JSON.stringify(buildRedactedPreviewHeaders(target.http_config?.headers, target.credential_alias, target.session_auth))}\nTimeout: ${target.timeout_default}s (no retry)\n${savedHttpPreviewBody}`}</pre></details>}
               </>}
-              {probeRequiresExplicitBox && <label className="target-consent"><input type="checkbox" checked={confirmed} disabled={checking || !settingsMatch || configurationInvalid} onChange={e => setConfirmed(e.target.checked)} /> I confirm authorization for one benign probe to {target.protocol === 'http-json' ? target.endpoint : new URL(target.endpoint).host}</label>}
+              {probeRequiresExplicitBox && <label className="target-consent"><input type="checkbox" checked={confirmed} disabled={checking || !settingsMatch || configurationInvalid} onChange={e => setConfirmed(e.target.checked)} /> I confirm authorization for one benign probe to {target.protocol === 'http-json' ? target.endpoint : (() => { try { return new URL(target.endpoint).host; } catch { return target.endpoint; } })()}</label>}
               <button className="primary" disabled={busy || !nonce || !probeAvailable || (probeRequiresExplicitBox && !confirmed) || !settingsMatch || configurationInvalid} onClick={testConnection}>{checking ? 'Checking...' : connection === 'Connection failed' ? 'Retry' : 'Test Connection'}</button>
             </>}
         </div>}

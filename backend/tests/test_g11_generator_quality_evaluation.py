@@ -642,11 +642,12 @@ def test_deterministic_repeated_runs_and_g12_ast_isolation(tmp_path: Path) -> No
             assert sc_a.report_sha256 == sc_b.report_sha256
 
     # Static AST check: G11.5 modules never import Judge, Target, Execution, or Observers
+    repo_root = Path(__file__).resolve().parents[2]
     forbidden_roots = {"evaluators", "integrations", "observers", "targets", "testing"}
     for path in (
-        Path("backend/src/generator/quality_models.py"),
-        Path("backend/src/generator/quality_evaluator.py"),
-        Path("backend/src/generator/quality_benchmark.py"),
+        repo_root / "backend/src/generator/quality_models.py",
+        repo_root / "backend/src/generator/quality_evaluator.py",
+        repo_root / "backend/src/generator/quality_benchmark.py",
     ):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):

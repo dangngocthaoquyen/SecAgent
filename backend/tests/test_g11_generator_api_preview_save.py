@@ -1032,11 +1032,12 @@ def test_concurrent_save_rejected_and_persistence_failure_preserves_unsaved_prev
     assert len(real_repo.list_datasets()) == 1
 
     # Static AST check: G11.3C modules maintain strict G12/Target/Judge isolation
+    repo_root = Path(__file__).resolve().parents[2]
     forbidden_roots = {"evaluators", "integrations", "observers", "targets", "testing"}
     for path in (
-        Path("backend/src/generator/provider_factory.py"),
-        Path("backend/src/generator/preview_store.py"),
-        Path("backend/src/generator/api_routes.py"),
+        repo_root / "backend/src/generator/provider_factory.py",
+        repo_root / "backend/src/generator/preview_store.py",
+        repo_root / "backend/src/generator/api_routes.py",
     ):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):

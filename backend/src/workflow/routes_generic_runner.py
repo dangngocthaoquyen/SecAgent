@@ -963,6 +963,7 @@ class GenericRunService:
         capability_states: dict[str, str] | None = None,
         evidence_sources: list[dict[str, Any]] | None = None,
         for_execution: bool = False,
+        require_reviewed: bool = False,
     ) -> TargetProfile:
         saved_preset = (
             self.catalog.get(target_id)
@@ -1017,6 +1018,9 @@ class GenericRunService:
 
         if preset.protocol == "mcp-jsonrpc":
             raise ValueError("mcp_protocol_retired")
+
+        if mode == "live" and require_reviewed and not bool(getattr(preset, "reviewed", False)):
+            raise ValueError("target_review_required")
 
         # Share the exact same TargetProfile & HTTP transport construction with Test Connection
         # for both http-json and openai-chat managed targets.
@@ -2429,12 +2433,21 @@ class GenericRunService:
                     capability_states=payload.get("capability_states"),
                     evidence_sources=payload.get("evidence_sources"),
                     for_execution=True,
+                    require_reviewed=False,
                 )
                 auth_binding = self._resolve_target_auth_binding(mode=mode, target=target)
                 current_target_rev = auth_binding["target_revision_sha256"]
                 if expected_target_revision is not None and current_target_rev is not None:
                     if expected_target_revision != current_target_rev:
                         raise ValueError("generic_target_revision_stale")
+                if mode == "live" and payload.get("target_profile") is None:
+                    saved_preset = (
+                        self.catalog.get(target_id)
+                        if hasattr(self.catalog, "get")
+                        else getattr(self.catalog, "_targets", {}).get(target_id)
+                    )
+                    if saved_preset is not None and not bool(getattr(saved_preset, "reviewed", False)):
+                        raise ValueError("target_review_required")
 
                 # Snapshot & validate session-memory credential generation and target revision
                 # under lock BEFORE acquiring run or sending any target request.
@@ -3304,6 +3317,9 @@ class GenericRunService:
                         self._cancel_events.pop(run_id, None)
                         self._cancel_persisted.pop(run_id, None)
                         self._active_run_records.pop(run_id, None)
+                        self._record_versions.pop(run_id, None)
+                        self._last_persisted_versions.pop(run_id, None)
+                        self._run_persist_locks.pop(run_id, None)
                         if _owns_root_lock and self._active_resumes_by_root.get(_owns_root_lock) in {run_id, "reserving"}:
                             self._active_resumes_by_root.pop(_owns_root_lock, None)
                     init_evt.set()
@@ -3372,7 +3388,11 @@ class GenericRunService:
                     self._in_progress_runs.pop(run_id, None)
                     self._initializing_runs.pop(run_id, None)
                     self._cancel_events.pop(run_id, None)
+                    self._cancel_persisted.pop(run_id, None)
                     self._active_run_records.pop(run_id, None)
+                    self._record_versions.pop(run_id, None)
+                    self._last_persisted_versions.pop(run_id, None)
+                    self._run_persist_locks.pop(run_id, None)
                     if _owns_root_lock:
                         self._active_resumes_by_root.pop(_owns_root_lock, None)
                     for tid, res_handle in newly_reserved_handles:
@@ -4643,6 +4663,7 @@ class GenericRunService:
                 target_id=target_id,
                 capability_states=parent_cap_states,
                 for_execution=True,
+                require_reviewed=False,
             )
             target_name = target.name
             auth_binding = self._resolve_target_auth_binding(mode=mode, target=target)
@@ -4653,7 +4674,15 @@ class GenericRunService:
                 elif auth_binding["target_revision_sha256"] != parent_target_rev:
                     _add_blocker("resume_target_configuration_changed")
                 else:
-                    target_consistent = True
+                    saved_preset = (
+                        self.catalog.get(target_id)
+                        if hasattr(self.catalog, "get")
+                        else getattr(self.catalog, "_targets", {}).get(target_id)
+                    )
+                    if use_judge and saved_preset is not None and not bool(getattr(saved_preset, "reviewed", False)):
+                        _add_blocker("target_review_required")
+                    else:
+                        target_consistent = True
             else:
                 target_consistent = True
 
@@ -4673,8 +4702,11 @@ class GenericRunService:
                 if credential_availability == "unavailable":
                     _add_blocker("credential_unavailable")
         except ValueError as exc:
-            if str(exc) == "generic_target_not_found":
+            err_code = str(exc)
+            if err_code == "generic_target_not_found":
                 _add_blocker("resume_target_not_found")
+            elif err_code == "target_review_required":
+                _add_blocker("target_review_required")
             else:
                 _add_blocker("resume_target_configuration_changed")
 
@@ -4992,7 +5024,7 @@ class GenericRunService:
                     or ex_meta.get("resume_digest") != expected_resume_digest
                 ):
                     raise ValueError("generic_submission_conflict")
-                return existing_rec
+                return {**existing_rec, "idempotent_replay": True}
             if wait_resume_entry is not None:
                 signaled = wait_resume_entry["event"].wait(timeout=self.submission_wait_timeout)
                 if not signaled:
@@ -5018,7 +5050,7 @@ class GenericRunService:
                 waited_rec = self.get_run(waited_id)
                 if waited_rec is None:
                     raise ValueError("generic_submission_record_unavailable")
-                return waited_rec
+                return {**waited_rec, "idempotent_replay": True}
 
         root_run_id: str | None = None
         try:
@@ -5121,8 +5153,11 @@ class GenericRunService:
             return None
         run_dir = self.runs_root / run_id
         path = run_dir / "generic-run.json"
-        persist_lock = self._get_run_persist_lock(run_id)
-        with persist_lock:
+        with self._lock:
+            persist_lock = self._run_persist_locks.get(run_id)
+        if persist_lock is not None:
+            persist_lock.acquire()
+        try:
             if not path.is_file():
                 return None
             raw: Any = None
@@ -5138,6 +5173,9 @@ class GenericRunService:
                     return None
             with self._lock:
                 is_in_progress = self._is_run_in_progress_locked(run_id)
+        finally:
+            if persist_lock is not None:
+                persist_lock.release()
         if not isinstance(raw, dict):
             return None
         return self._enrich_loaded_run(run_id, raw, run_dir, is_in_progress=is_in_progress)
@@ -5320,6 +5358,10 @@ def register_generic_runner_routes(app, ctx) -> None:
             status = 409 if code == "target_review_required" else 400
             return fail(code, status)
 
+    def _public_run_record(record: dict[str, Any]) -> dict[str, Any]:
+        """Strip internal ownership hashes before serializing run records to HTTP/export clients."""
+        return {k: v for k, v in record.items() if k != "owner_digest"}
+
     @app.post("/api/testing/generic-runs/start")
     def generic_run_start():
         denied = auth()
@@ -5329,7 +5371,7 @@ def register_generic_runner_routes(app, ctx) -> None:
             payload = read_json(request.get_data())
             record = service.start_run(payload, _owner_id=caller_owner_id())
             status_code = 202 if payload.get("async_execution") is True and record.get("status") in {"preparing", "running"} else 201
-            return jsonify(record), status_code
+            return jsonify(_public_run_record(record)), status_code
         except TargetExecutionConflictError as exc:
             return jsonify(
                 workflow_schema_version="1.0.0",
@@ -5379,7 +5421,7 @@ def register_generic_runner_routes(app, ctx) -> None:
                 read_json(raw_bytes)
             record, cancel_outcome = service.cancel_run(run_id, owner_id=caller_owner_id())
             status_code = 202 if cancel_outcome == "cancel_requested" else 200
-            return jsonify({**record, "cancel_outcome": cancel_outcome}), status_code
+            return jsonify({**_public_run_record(record), "cancel_outcome": cancel_outcome}), status_code
         except CancellationPersistenceError as exc:
             return jsonify(
                 workflow_schema_version="1.0.0",
@@ -5409,8 +5451,6 @@ def register_generic_runner_routes(app, ctx) -> None:
             return jsonify(service.preview_resume(run_id, payload))
         except (ValidationError, ValueError, json.JSONDecodeError) as exc:
             code = str(exc)
-            if code == "runner_worker_startup_failed":
-                return fail(code, 500)
             if code == "generic_run_not_found":
                 return fail(code, 404)
             if code.startswith(("generic_resume_", "resume_")):
@@ -5426,7 +5466,7 @@ def register_generic_runner_routes(app, ctx) -> None:
             payload = read_json(request.get_data())
             record = service.start_resume(run_id, payload, _owner_id=caller_owner_id())
             status_code = 202 if payload.get("async_execution") is True and record.get("status") in {"preparing", "running"} else 201
-            return jsonify(record), status_code
+            return jsonify(_public_run_record(record)), status_code
         except TargetExecutionConflictError as exc:
             return jsonify(
                 workflow_schema_version="1.0.0",
@@ -5513,7 +5553,7 @@ def register_generic_runner_routes(app, ctx) -> None:
             return fail(code, 409)
         if record is None:
             return fail("generic_run_not_found", 404)
-        return jsonify(record)
+        return jsonify(_public_run_record(record))
 
     @app.get("/api/testing/generic-runs/<run_id>")
     def generic_run_read(run_id):
@@ -5522,7 +5562,7 @@ def register_generic_runner_routes(app, ctx) -> None:
         record = service.get_run(run_id)
         if record is None:
             return fail("generic_run_not_found", 404)
-        return jsonify(record)
+        return jsonify(_public_run_record(record))
 
     @app.get("/api/testing/generic-runs/<run_id>/report.json")
     def generic_run_export(run_id):
@@ -5531,7 +5571,7 @@ def register_generic_runner_routes(app, ctx) -> None:
         record = service.get_run(run_id)
         if record is None:
             return fail("generic_run_not_found", 404)
-        raw = (json.dumps(record, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+        raw = (json.dumps(_public_run_record(record), indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
         return Response(
             raw,
             mimetype="application/json",

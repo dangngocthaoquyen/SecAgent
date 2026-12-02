@@ -297,6 +297,11 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             5 * 1024 * 1024
             if (request.path.startswith("/api/testing/datasets") or request.path.startswith("/api/testing/generic-runs"))
             else 256 * 1024 if request.path.startswith("/api/testing/generator")
+            else 32768 if (
+                request.path.startswith("/api/testing/application-contexts/")
+                or request.path.startswith("/api/testing/managed-targets/")
+                or request.path.startswith("/api/testing/response-policies/")
+            )
             else 8192
         )
         if request.content_length and request.content_length > max_body:
@@ -331,16 +336,6 @@ def create_app(catalog, *, port=8092, admission_policy=None,
                     or svc._initializing_runs
                     or any(t.is_alive() for t in svc._in_progress_runs.values())
                 )
-        if isinstance(svc, GenericImportedBatchWorkflow):
-            worker = getattr(svc, "_worker", None)
-            svc_lock = getattr(svc, "_lock", None)
-            return bool(
-                (worker is not None and worker.is_alive())
-                or (svc_lock is not None and svc_lock.locked())
-            )
-        if isinstance(svc, McpActionWorkflow):
-            svc_lock = getattr(svc, "_lock", None)
-            return bool(svc_lock is not None and svc_lock.locked())
         return False
 
     def _reconcile_shared_target_locks(exec_services: list[object]) -> TargetExecutionLockRegistry:
@@ -398,16 +393,6 @@ def create_app(catalog, *, port=8092, admission_policy=None,
                     ):
                         raise ValueError("Execution services have incompatible active target lock registries.")
                     svc.target_locks = canonical_reg
-            elif isinstance(svc, McpActionWorkflow):
-                if not svc._lock.acquire(blocking=False):
-                    raise ValueError("Execution services have incompatible active target lock registries.")
-                try:
-                    old_reg = svc.target_locks
-                    if old_reg is not None and old_reg.has_active_reservations():
-                        raise ValueError("Execution services have incompatible active target lock registries.")
-                    svc.target_locks = canonical_reg
-                finally:
-                    svc._lock.release()
             else:
                 svc_lock = getattr(svc, "_lock", None)
                 if svc_lock is not None:
@@ -692,7 +677,11 @@ def main(argv=None):
                          dispatcher=dispatcher, operator_secret=secret,
                          local_single_user=local_single_user,
                          evidence_policy=evidence_policy,
-                         response_policy_dir=ROOT / "configs" / "response_policies")
+                         response_policy_dir=(
+                             None
+                             if isinstance(catalog, ManagedTargetCatalog)
+                             else (ROOT / "configs" / "response_policies")
+                         ))
     except LiveJudgeConfigurationError as error:
         print(f'Judge preflight failed: {error}', file=sys.stderr)
         return 2

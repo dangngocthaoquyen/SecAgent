@@ -710,7 +710,7 @@ def test_scenario_11_to_14_hybrid_evaluation_compatibility_and_legacy_none_prese
 def test_count_consistency_20_cases_across_focus_note_modes_and_chunk2_recovery(tmp_path: Path) -> None:
     """Count consistency 15 vs 20: adaptive single-chunk 20 across all 6 Focus Note/ASI mixes,
     plus tight-budget 15+5, recovery from 15->20, and fail-closed partial 15/20."""
-    skill_text = Path("generator_skills/SKILL.md").read_text(encoding="utf-8")
+    skill_text = (Path(__file__).resolve().parents[2] / "generator_skills/SKILL.md").read_text(encoding="utf-8")
     assert "chunk_index > 1" in skill_text
     assert "Never override or reduce `generation_parameters.requested_count`" in skill_text
 

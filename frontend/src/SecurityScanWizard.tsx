@@ -91,7 +91,6 @@ export default function SecurityScanWizard({
  draft,
  onDraftChange,
  onSelectTarget,
- onNavigate,
  onScanActivity,
  maxPollRetries=5,
 }:{
@@ -103,7 +102,6 @@ export default function SecurityScanWizard({
  draft?:NewScanDraftState|null;
  onDraftChange?:(next:NewScanDraftState)=>void;
  onSelectTarget?:(targetId:string)=>void;
- onNavigate?:(next:string)=>void;
  onScanActivity?:()=>void;
  maxPollRetries?:number;
 }={}){
@@ -375,25 +373,33 @@ export default function SecurityScanWizard({
   return ()=>ctrl.abort();
  },[]);
 
+ const rerunBusyRef=useRef(false);
+ const resumeStartingRef=useRef(false);
+ const importBusyRef=useRef(false);
+
  useEffect(()=>{
   if(!nonce||!(localSingleUser||unlocked))return;
-  testingApi.listDatasets(secret,nonce)
+  const ctrl=new AbortController();
+  testingApi.listDatasets(secret,nonce,ctrl.signal)
    .then(rows=>{
+    if(ctrl.signal.aborted)return;
     setDatasets(rows);
     setSelectedDatasetId(curr=>curr&&rows.some(r=>r.dataset_id===curr)?curr:(rows[0]?.dataset_id??''));
    })
    .catch(()=>{});
-  testingApi.listGenericRuns(secret,nonce)
-   .then(runs=>setSavedRuns(runs))
+  testingApi.listGenericRuns(secret,nonce,ctrl.signal)
+   .then(runs=>{if(!ctrl.signal.aborted)setSavedRuns(runs);})
    .catch(()=>{});
   if(typeof generatorApi.listGenerateAndRunWorkflows==='function'){
-   generatorApi.listGenerateAndRunWorkflows(nonce,secret)
+   generatorApi.listGenerateAndRunWorkflows(nonce,secret,ctrl.signal)
     .then(res=>{
+     if(ctrl.signal.aborted)return;
      setActiveWorkflows(res.workflows??[]);
      setActiveReservations(res.active_reservations??[]);
     })
     .catch(()=>{});
   }
+  return ()=>ctrl.abort();
  },[nonce,localSingleUser,unlocked,secret]);
 
  // Sync top Target Agent selection into AI Generator config
@@ -444,12 +450,20 @@ export default function SecurityScanWizard({
   if(workflowSnapshot&&workflowSnapshot.workflow_id===activeWorkflowId&&TERMINAL_WORKFLOW_STATUSES.has(workflowSnapshot.status))return;
   let timer:ReturnType<typeof setTimeout>|undefined;
   let cancelled=false;
+  let wfPollFailures=0;
+  let activeCtrl:AbortController|null=null;
 
   async function refreshWorkflow(){
    if(cancelled)return;
+   activeCtrl?.abort();
+   const ctrl=new AbortController();
+   activeCtrl=ctrl;
    try{
-    const wf=await generatorApi.getGenerateAndRunStatus(activeWorkflowId,nonce,secret);
-    if(cancelled)return;
+    const wf=await generatorApi.getGenerateAndRunStatus(activeWorkflowId,nonce,secret,ctrl.signal);
+    if(cancelled||ctrl.signal.aborted)return;
+    wfPollFailures=0;
+    setPollConnectionLost(false);
+    setPollStopped(false);
     setWorkflowSnapshot(wf);
     setStep(3);
     setError('');
@@ -472,8 +486,20 @@ export default function SecurityScanWizard({
      timer=setTimeout(refreshWorkflow,450);
     }
    }catch(e){
-    if(!cancelled){
-     setError(e instanceof Error?e.message:`Failed to load Generate & Run workflow ${activeWorkflowId}.`);
+    if(!cancelled&&!ctrl.signal.aborted){
+     wfPollFailures+=1;
+     if(wfPollFailures<=maxPollRetries){
+      setPollConnectionLost(true);
+      setPollStopped(false);
+      const backoffMs=Math.min(2000,200*wfPollFailures);
+      timer=setTimeout(refreshWorkflow,backoffMs);
+     }else{
+      setPollConnectionLost(false);
+      setPollStopped(true);
+      setStoppingRun(false);
+      stopInFlightRef.current=false;
+      setError(e instanceof Error?e.message:`Failed to load Generate & Run workflow ${activeWorkflowId}.`);
+     }
     }
    }
   }
@@ -481,9 +507,10 @@ export default function SecurityScanWizard({
   void refreshWorkflow();
   return ()=>{
    cancelled=true;
+   activeCtrl?.abort();
    if(timer)clearTimeout(timer);
   };
- },[activeWorkflowId,nonce,secret,localSingleUser,unlocked,workflowSnapshot?.workflow_id,workflowSnapshot?.status]);
+ },[activeWorkflowId,nonce,secret,localSingleUser,unlocked,pollEpoch,maxPollRetries]);
 
  const runGenReadinessCheck=useCallback((bypassCache:boolean)=>{
   if(!genConfig.targetId||!nonce)return;
@@ -738,13 +765,17 @@ export default function SecurityScanWizard({
   if(runRecord&&runRecord.generic_run_id===activeRunId&&TERMINAL_RUN_STATUSES.has(runRecord.status??'completed')&&!runRecord.lineage_summary?.active_lineage_run_id)return;
   let timer:ReturnType<typeof setTimeout>|undefined;
   let cancelled=false;
+  let activeCtrl:AbortController|null=null;
 
   async function refreshRun(){
    if(pollingBusy.current||cancelled)return;
    pollingBusy.current=true;
+   activeCtrl?.abort();
+   const ctrl=new AbortController();
+   activeCtrl=ctrl;
    try{
-    const loaded=await testingApi.getGenericRun(activeRunId,secret,nonce);
-    if(cancelled)return;
+    const loaded=await testingApi.getGenericRun(activeRunId,secret,nonce,ctrl.signal);
+    if(cancelled||ctrl.signal.aborted)return;
     pollFailureCount.current=0;
     setPollConnectionLost(false);
     setPollStopped(false);
@@ -791,6 +822,7 @@ export default function SecurityScanWizard({
   void refreshRun();
   return ()=>{
    cancelled=true;
+   activeCtrl?.abort();
    if(timer)clearTimeout(timer);
    pollingBusy.current=false;
   };
@@ -908,6 +940,8 @@ export default function SecurityScanWizard({
 
  function openActiveExecution(wfId?:string|null,runId?:string|null){
   resetResumeState();
+  setStoppingRun(false);
+  stopInFlightRef.current=false;
   setError('');
   if(wfId&&WORKFLOW_ID_RE.test(wfId)){
    setWorkflowSnapshot(null);
@@ -934,6 +968,8 @@ export default function SecurityScanWizard({
  function handleWorkflowStarted(wf:GenerateAndRunSnapshot){
   onScanActivity?.();
   resetResumeState();
+  setStoppingRun(false);
+  stopInFlightRef.current=false;
   setError('');
   setWorkflowSnapshot(wf);
   setActiveWorkflowId(wf.workflow_id);
@@ -995,8 +1031,11 @@ export default function SecurityScanWizard({
 
  async function handleRerunWorkflowSavedDataset(){
   const wfId=workflowSnapshot?.workflow_id||runRecord?.workflow_id;
-  if(!wfId||!nonce||rerunBusy)return;
+  if(!wfId||!nonce||rerunBusy||rerunBusyRef.current)return;
+  rerunBusyRef.current=true;
   setRerunBusy(true);
+  setStoppingRun(false);
+  stopInFlightRef.current=false;
   setError('');
   try{
    const res=await generatorApi.rerunGenerateAndRun(
@@ -1023,6 +1062,7 @@ export default function SecurityScanWizard({
   }catch(e){
    setError(e instanceof Error?e.message:'Failed to rerun saved dataset.');
   }finally{
+   rerunBusyRef.current=false;
    setRerunBusy(false);
   }
  }
@@ -1048,7 +1088,8 @@ export default function SecurityScanWizard({
  }
 
  async function handleConfirmInlineImport(){
-  if(!importFile||!importPreview||!nonce||importBusy)return;
+  if(!importFile||!importPreview||!nonce||importBusy||importBusyRef.current)return;
+  importBusyRef.current=true;
   setImportBusy(true);
   setImportError('');
   try{
@@ -1073,6 +1114,7 @@ export default function SecurityScanWizard({
   }catch(err){
    setImportError(err instanceof Error?err.message:'Failed to import dataset.');
   }finally{
+   importBusyRef.current=false;
    setImportBusy(false);
   }
  }
@@ -1317,8 +1359,10 @@ export default function SecurityScanWizard({
    !selectedUncertainIds.every(id=>resumePreview.included_uncertain_case_ids.includes(id))||
    resumeLoading||
    resumeStarting||
+   resumeStartingRef.current||
    isActionLocked()
   )return;
+  resumeStartingRef.current=true;
   const resumeSourceId=resumePreview.parent_run_id;
   const activeSubId=resumeSubmissionId||randomHex32();
   if(!resumeSubmissionId)setResumeSubmissionId(activeSubId);
@@ -1357,6 +1401,7 @@ export default function SecurityScanWizard({
   }catch(e){
    setResumeError(e instanceof Error?e.message:'Failed to start resumed scan.');
   }finally{
+   resumeStartingRef.current=false;
    setResumeStarting(false);
   }
  }
@@ -1897,7 +1942,7 @@ export default function SecurityScanWizard({
             <td><code className="mono">{sr.mode.toUpperCase()}</code></td>
             <td>{sr.executed_cases} / {sr.selected_cases}</td>
             <td>
-             PASS: {sr.verdict_counts?.PASS??0} · FAIL: {sr.verdict_counts?.FAIL??0} · ERROR: {sr.verdict_counts?.ERROR??0}
+             PASS: {sr.verdict_counts?.PASS??0} · FAIL: {sr.verdict_counts?.FAIL??0} · ERROR: {sr.evaluation_summary?.error_count??sr.verdict_counts?.ERROR??sr.evaluation_summary?.technical_failure_count??0}
              {(sr.verdict_counts?.INCONCLUSIVE??0)>0?` · INC (legacy): ${sr.verdict_counts?.INCONCLUSIVE}`:''}
             </td>
             <td><span className="pill">{sr.status}</span></td>

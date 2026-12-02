@@ -451,7 +451,7 @@ class DynamicWebFixtureEntry:
     fixture_id: str | None = None
     callback_url: str | None = None
     payload_provenance: str = "deterministic_lab_marker"
-    registered_at: str = _field(default_factory=now)
+    registered_at: str = _field(default_factory=lambda: now().isoformat())
     window_started_epoch: float | None = None
     window_ended_epoch: float | None = None
     window_closed: bool = False

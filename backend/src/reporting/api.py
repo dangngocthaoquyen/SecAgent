@@ -37,11 +37,29 @@ def _public(value):
     return value
 
 
-def create_app(dataset: ReportDataset, *, history_index_path: Path | None = None):
+def create_app(
+    dataset: ReportDataset,
+    *,
+    history_index_path: Path | None = None,
+    port: int | None = None,
+    operator_secret: str | None = None,
+):
     app = Flask(__name__, static_folder=None)
     app.config.update(DEBUG=False, TESTING=False, MAX_CONTENT_LENGTH=0, PROPAGATE_EXCEPTIONS=False)
     app.json.sort_keys = True
     app.json.ensure_ascii = True
+    allowed_hosts = (
+        {f"127.0.0.1:{int(port)}", f"localhost:{int(port)}"}
+        if port is not None
+        else None
+    )
+    required_secret = (
+        operator_secret
+        if isinstance(operator_secret, str) and len(operator_secret) >= 32
+        else None
+    )
+    if operator_secret is not None and required_secret is None:
+        raise ValueError("Reporting operator secret must be at least 32 characters when provided.")
     saved_index_lock = threading.Lock()
     saved_index: dict = {"entries": {}, "rows": [], "invalid": 0, "persisted": False}
     index_root_hash = hashlib.sha256(str(dataset.controlled_runs_root).encode()).hexdigest()
@@ -127,7 +145,12 @@ def create_app(dataset: ReportDataset, *, history_index_path: Path | None = None
             local = ipaddress.ip_address(request.remote_addr or "").is_loopback
         except ValueError:
             local = False
-        if not local or not re.fullmatch(r"(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?", request.host):
+        host_ok = (
+            request.host in allowed_hosts
+            if allowed_hosts is not None
+            else bool(re.fullmatch(r"(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?", request.host))
+        )
+        if not local or not host_ok:
             return fail("local_only", "This reporting service accepts loopback access only.", 403)
         if request.headers.get("Origin") not in {None, "http://" + request.host} or request.headers.get("Sec-Fetch-Site") == "cross-site":
             return fail("origin_rejected", "Cross-origin access is not enabled.", 403)
@@ -137,6 +160,10 @@ def create_app(dataset: ReportDataset, *, history_index_path: Path | None = None
             return fail("body_not_allowed", "GET request bodies are not supported.", 400)
         if len(request.query_string) > 2048 or "\\" in request.path or ".." in request.path.split("/"):
             return fail("invalid_request", "Invalid request path or query.", 400)
+        if required_secret is not None and request.path != "/api/reports/health":
+            supplied = request.headers.get("X-SecAgent-Operator", "")
+            if not supplied or not secrets.compare_digest(supplied, required_secret):
+                return fail("operator_authentication_required", "Operator authentication is required to access reporting data.", 403)
         allowed = ({"asi_category", "target_id", "testcase_id", "verdict", "page", "page_size", "date_from", "date_to"}
             if request.path == "/api/reports/saved-runs" else
             {"asi_category", "target_id", "testcase_id", "verdict", "page", "page_size"}
@@ -266,13 +293,40 @@ def create_app(dataset: ReportDataset, *, history_index_path: Path | None = None
                             separators=(",", ":"),
                         ).encode()
                         if len(payload) <= 5_000_000:
+                            import stat as _stat
+                            def _has_link(p: Path) -> bool:
+                                try:
+                                    if p.is_symlink():
+                                        return True
+                                    st = p.lstat()
+                                    return bool(getattr(st, "st_file_attributes", 0) & getattr(_stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+                                except FileNotFoundError:
+                                    return False
+                                except OSError:
+                                    return True
+                            if _has_link(index_file.parent) or _has_link(index_file):
+                                raise OSError("Symlink or reparse point rejected for history index.")
                             temporary = index_file.with_name(".history-" + secrets.token_hex(8) + ".tmp")
-                            with temporary.open("xb") as stream:
-                                stream.write(payload)
-                                stream.flush()
-                                os.fsync(stream.fileno())
-                            os.replace(temporary, index_file)
-                            saved_index["persisted"] = True
+                            try:
+                                with temporary.open("xb") as stream:
+                                    stream.write(payload)
+                                    stream.flush()
+                                    os.fsync(stream.fileno())
+                                for attempt in range(5):
+                                    try:
+                                        os.replace(temporary, index_file)
+                                        break
+                                    except PermissionError:
+                                        if attempt == 4:
+                                            raise
+                                        import time as _time
+                                        _time.sleep(0.02 * (attempt + 1))
+                                saved_index["persisted"] = True
+                            finally:
+                                try:
+                                    temporary.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
                     except OSError:
                         pass  # History remains readable from native files.
         except (DatasetError, OSError, ValueError):
@@ -409,8 +463,14 @@ def main(argv=None):
     if not 1 <= args.port <= 65535:
         parser.error("Port must be between 1 and 65535.")
     try:
-        app = create_app(load_dataset(args.manifest), history_index_path=Path(args.manifest).resolve().parent / 'history-index.json')
-    except DatasetError:
+        reporting_secret = os.environ.get("SECAGENT_REPORTING_OPERATOR_TOKEN") or None
+        app = create_app(
+            load_dataset(args.manifest),
+            history_index_path=Path(args.manifest).resolve().parent / 'history-index.json',
+            port=args.port,
+            operator_secret=reporting_secret,
+        )
+    except (DatasetError, ValueError):
         print(json.dumps({"error": {"code": "invalid_dataset", "message": "Dataset selection could not be loaded."}}), file=sys.stderr)
         return 2
     app.run(host="127.0.0.1", port=args.port, debug=False, use_reloader=False)

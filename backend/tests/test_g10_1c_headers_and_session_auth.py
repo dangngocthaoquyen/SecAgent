@@ -1004,7 +1004,24 @@ def test_session_credentials_isolated_from_judge_inputs(tmp_path, monkeypatch):
             },
         },
     }
-    assert client.post("/api/testing/managed-targets/create", base_url=BASE, json={"profile": prof}, headers=headers).status_code == 200
+    created_ji = client.post("/api/testing/managed-targets/create", base_url=BASE, json={"profile": prof}, headers=headers)
+    assert created_ji.status_code == 200
+    _p_ji = created_ji.json["profile"]
+    assert client.post(
+        "/api/testing/managed-targets/review",
+        base_url=BASE,
+        json={
+            "target_id": _p_ji["id"],
+            "profile_revision": _p_ji["profile_revision"],
+            "policy_ref": _p_ji["policy_ref"],
+            "endpoint": _p_ji["endpoint"],
+            "protocol": _p_ji["protocol"],
+            "model": _p_ji["default_model"] or None,
+            "capabilities": _p_ji["capabilities"],
+            "authorization_confirmed": True,
+        },
+        headers=headers,
+    ).status_code == 200
     pol_draft = policy_store.save_draft(
         ResponsePolicyDraft(
             target_id="judge-iso-target",
@@ -1133,7 +1150,24 @@ def test_r04_short_colliding_credentials_preserve_schema_and_provenance_while_re
                 },
             },
         }
-        assert client.post("/api/testing/managed-targets/create", base_url=BASE, json={"profile": prof}, headers=headers).status_code == 200
+        created_r04 = client.post("/api/testing/managed-targets/create", base_url=BASE, json={"profile": prof}, headers=headers)
+        assert created_r04.status_code == 200
+        _p_r04 = created_r04.json["profile"]
+        assert client.post(
+            "/api/testing/managed-targets/review",
+            base_url=BASE,
+            json={
+                "target_id": _p_r04["id"],
+                "profile_revision": _p_r04["profile_revision"],
+                "policy_ref": _p_r04["policy_ref"],
+                "endpoint": _p_r04["endpoint"],
+                "protocol": _p_r04["protocol"],
+                "model": _p_r04["default_model"] or None,
+                "capabilities": _p_r04["capabilities"],
+                "authorization_confirmed": True,
+            },
+            headers=headers,
+        ).status_code == 200
         pol_draft = policy_store.save_draft(
             ResponsePolicyDraft(
                 target_id=tid,
@@ -1489,6 +1523,22 @@ def test_r07_scan_authorization_bound_to_session_credential_generation_and_targe
     }
     created = client.post("/api/testing/managed-targets/create", base_url=BASE, json={"profile": prof}, headers=headers)
     assert created.status_code == 200
+    _p_r07 = created.json["profile"]
+    assert client.post(
+        "/api/testing/managed-targets/review",
+        base_url=BASE,
+        json={
+            "target_id": _p_r07["id"],
+            "profile_revision": _p_r07["profile_revision"],
+            "policy_ref": _p_r07["policy_ref"],
+            "endpoint": _p_r07["endpoint"],
+            "protocol": _p_r07["protocol"],
+            "model": _p_r07["default_model"] or None,
+            "capabilities": _p_r07["capabilities"],
+            "authorization_confirmed": True,
+        },
+        headers=headers,
+    ).status_code == 200
     pol_draft = policy_store.save_draft(
         ResponsePolicyDraft(
             target_id="r07-target",

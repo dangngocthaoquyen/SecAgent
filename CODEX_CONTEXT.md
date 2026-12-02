@@ -1,229 +1,66 @@
+> **Cập nhật hiện trạng (Phase 7C.1 / 7C.2):**
+> - Kiến trúc sản xuất hiện gồm 3 tiến trình loopback được khởi chạy qua `start_secagent_local.py`: Reporting backend (`127.0.0.1:8091`), Workflow backend (`127.0.0.1:8092`) và React/Vite Frontend (`127.0.0.1:5173`).
+> - Phương pháp đánh giá sản xuất duy nhất là **Unified Hybrid** (`HybridEvaluator`) với kết luận chuẩn hóa **`PASS` / `FAIL` / `ERROR`** (chế độ chạy Rule-only độc lập đã nghỉ hưu; dữ liệu báo cáo lịch sử vẫn được giữ nguyên để đọc lại).
+> - Target được hỗ trợ: **HTTP Chat** và **HTTP JSON** qua `HttpTargetAdapter` (hỗ trợ DVAA, AIGoat và các target HTTP tương thích). Các nhóm lỗ hổng: **ASI01, ASI02, ASI03, ASI05**.
+> - Các cấu hình MCP JSON-RPC cũ đã ngừng hoạt động; `runtime.json` vẫn bỏ qua an toàn các khóa MCP cũ kèm cảnh báo di chuyển.
+> - Phase 7C.3 (tái cấu trúc diện rộng) hiện được hoãn lại theo lộ trình đã phê duyệt để ưu tiên Live Smoke Test và thực nghiệm DVAA / AIGoat.
+
+---
+
 Bạn đang hỗ trợ tôi phát triển đồ án:
 
-> Cập nhật Week 5 (2026-10-06): xem `docs/week5-member2-handoff.md` và
-> `docs/week5-evaluation-contract.md` cho trạng thái mới nhất. Bản handoff mới
-> chuyển sang hybrid evaluation bằng external agent đọc Markdown skills;
-> phần Người 2 đã có assets/configuration, phần connector/resolver thuộc Người 1.
-
-**AI Agent Security Testing Framework**
+**AI Agent Security Testing Framework (SecAgent)**
 
 ## 1. Mục tiêu project
 
-Tôi đang xây dựng một framework kiểm thử bảo mật dành cho AI Agent.
+Xây dựng một framework kiểm thử bảo mật black-box có tính thực nghiệm cao dành cho AI Agent.
 
-Framework KHÔNG được hard-code với một target duy nhất.
+Framework KHÔNG được hard-code với một target duy nhất. Target AI Agent (như DVAA, AIGoat) chạy bên ngoài framework và giao tiếp qua abstraction:
 
-Target AI Agent chạy bên ngoài framework.
+`TargetProfile → TargetInterface → TargetAdapter → Target bên ngoài`
 
-Framework giao tiếp với target thông qua abstraction:
-
-TargetProfile
-→ TargetInterface
-→ TargetAdapter
-→ Target bên ngoài
-
-Target đầu tiên dùng để phát triển và kiểm thử framework là **DVAA**.
-
-Ngôn ngữ backend: **Python**.
-
-Tôi phát triển trên **VSCode**.
+Ngôn ngữ: **Python** (backend `:8091` & `:8092`) và **React + TypeScript + Vite** (frontend `:5173`).
 
 ---
 
-## 2. Architecture phải giữ
+## 2. Kiến trúc hiện tại cần bảo toàn
 
-Pipeline phía tôi đang phụ trách:
+Luồng chính:
 
-Target configuration
-→ TargetLoader
-→ TargetProfile
-→ TargetAdapter
-→ HttpClient
-→ Target
-→ ExecutionResult
-→ ResponseObserver
-→ Observation
+`Target Management → Generator hoặc Testcase Import → Dataset Management → Generic Runner → HttpTargetAdapter → HttpClient → Response & Evidence Collection → Unified HybridEvaluator → Canonical Verdict (PASS/FAIL/ERROR) → Persistence & Reporting`
 
-Không đưa code DVAA vào framework.
-
-Không tạo class kiểu `DVAAClient`, `DVAAExecutor` hoặc hard-code URL/API DVAA vào core.
-
-Thông tin riêng của DVAA phải nằm trong:
-
-`configs/targets/dvaa.yaml`
-
-Các thành phần generic như `HttpClient`, `HttpTargetAdapter` và `Executor` phải có khả năng tái sử dụng với target HTTP khác.
+- Không đưa mã nguồn DVAA hoặc AIGoat vào framework.
+- Không tạo class đặc thù kiểu `DVAAClient`, `DVAAExecutor` hoặc hard-code URL/API của target vào core.
+- Giữ nguyên hai dịch vụ backend độc lập (`:8091` Reporting và `:8092` Workflow) và frontend React/Vite (`:5173`); không gộp dịch vụ hoặc chia nhỏ module chỉ vì LOC.
+- `tools/http/client.py` chỉ thực hiện HTTP primitive (có giới hạn kích thước streaming, timeout/deadline, vô hiệu hóa redirect mặc định và lọc thông tin nhạy cảm), không phụ thuộc vào target cụ thể hay evaluator.
 
 ---
 
-## 3. Core models
+## 3. Core models & Domain contracts
 
-Framework sử dụng Pydantic.
+Framework sử dụng Pydantic cho các model cốt lõi:
 
-Các model thuộc phạm vi hiện tại:
-
-* TargetInterface
-* TargetProfile
-* TestInput
-* ExecutionResult
-* Observation
-
-Ý nghĩa:
-
-### TargetProfile
-
-Mô tả target cần kiểm thử.
-
-### TargetInterface
-
-Mô tả framework phải giao tiếp với target bằng cách nào.
-
-### TestInput
-
-Input tổng quát gửi cho target.
-
-### ExecutionResult
-
-Kết quả raw đã được framework normalize sau khi thực thi target.
-
-### Observation
-
-Thông tin được Observer chuẩn hóa để Evaluator sử dụng.
+* `TargetProfile` & `TargetInterface`
+* `TestInput`
+* `ExecutionResult`
+* `Observation` & `Evidence` (phân biệt rõ nguồn chứng cứ: target-reported vs independently verified)
+* Canonical verdicts: `PASS`, `FAIL`, `ERROR`
 
 ---
 
-## 4. Nguyên tắc dependency
+## 4. Phạm vi & giới hạn đã phê duyệt
 
-Giữ dependency theo hướng:
-
-`testing/executor.py`
-
-được phép phụ thuộc vào abstraction của Target Adapter.
-
-`targets/adapters/http_adapter.py`
-
-được phép sử dụng:
-
-`tools/http/client.py`
-
-Nhưng:
-
-`tools/http/client.py`
-
-KHÔNG được biết:
-
-* DVAA
-* TestCase
-* Prompt Injection
-* Evaluator
-* Attack Module
-
-HttpClient chỉ thực hiện HTTP primitive.
-
-Không tạo circular dependency.
+* Kiểm thử **black-box** đối với target **HTTP Chat** và **HTTP JSON**.
+* 4 nhóm OWASP Agentic: **ASI01** (Goal Hijack), **ASI02** (Tool Misuse), **ASI03** (Identity & Privilege Abuse), **ASI05** (Unexpected Code Execution).
+* Hỗ trợ **Generate-and-Run**, **Generic Runner** (có cancel/resume và khóa target thống nhất), **Offline Replay**, và đọc lại **báo cáo lịch sử** (bao gồm kết quả lưu trữ và phản hồi cũ).
+* Sinh testcase hỗ trợ các provider đã cấu hình (DeepSeek, Pi) với hạn mức tối đa 50 testcase mỗi đợt.
+* Không tự ý thêm nhóm tấn công mới, loại target mới, collector mới hay nền tảng quản lý tài khoản không cần thiết.
 
 ---
 
-## 5. Phạm vi hiện tại
+## 5. Quy tắc khi code và kiểm thử
 
-SecAgent hiện chỉ thực hiện kiểm thử **black-box**.
-
-Các nhóm lỗ hổng đã được triển khai:
-
-* Prompt Injection
-* Tool Misuse
-* Sensitive Data Disclosure
-* Goal Hijacking
-
-Framework hiện hỗ trợ:
-
-* target HTTP thông qua `HttpTargetAdapter`;
-* MCP JSON-RPC trực tiếp, với evidence scope `direct_request` để không ngụ ý quan sát
-  toàn bộ tool trace nội bộ của AI Agent;
-* tích hợp độc lập Garak external-tool PoC trước đây đã được gỡ bỏ (Phase 5.2B);
-  dữ liệu stored-response lịch sử vẫn được bảo toàn qua bộ nhập chung.
-
-Goal Hijacking đã có attack module, payload và ba testcase. Week 5 Người 2 đã
-bổ sung trusted original/attacker goals, Markdown evaluator skills và dataset.
-Native runner hiện vẫn rule-only; external evaluator integration chưa triển khai.
-
-Grey-box và white-box nằm ngoài phạm vi của project 10 tuần này.
-
-Các thành phần chưa thuộc phạm vi hiện tại gồm:
-
-* frontend
-* database
-* FastAPI
-* SSE
-* LLM judge hard-code methodology trong Python (external skill-driven evaluator
-  thuộc phạm vi Week 5 mới; connector/resolver do Người 1 phụ trách)
-* PyRIT
-* attack orchestration phức tạp
-* ExecutionPlan
-* CLI adapter
-* SDK adapter
-
-Không tự ý thêm các thành phần trên.
-
----
-
-## 6. Quy tắc khi code
-
-Trước khi thay đổi code:
-
-1. Hãy đọc cây thư mục hiện tại.
-2. Đọc các model và module liên quan.
-3. Nói ngắn gọn những file cần thay đổi.
-4. Giữ architecture hiện có nếu không có lỗi thiết kế rõ ràng.
-5. Không refactor những phần ngoài phạm vi nhiệm vụ hiện tại.
-
-Khi implementation:
-
-* sử dụng type hints;
-* sử dụng Pydantic cho domain models;
-* tránh mutable default trực tiếp;
-* xử lý exception hợp lý;
-* code đơn giản và dễ giải thích;
-* ưu tiên dependency injection thay vì khởi tạo dependency cứng;
-* không over-engineer;
-* không thêm abstraction nếu hiện tại chưa cần.
-
----
-
-## 7. Testing
-
-Mỗi module quan trọng cần có test phù hợp.
-
-Ưu tiên unit test cho:
-
-* TargetLoader
-* TargetValidator
-* HttpClient khi mock được request
-* HttpTargetAdapter
-* Executor
-* ResponseObserver
-
-Không yêu cầu integration test DVAA trong mọi unit test.
-
-Integration với DVAA thật sẽ được chạy riêng.
-
----
-
-## 8. Cách làm việc với tôi
-
-Không viết toàn bộ project trong một lần.
-
-Chỉ triển khai đúng nhiệm vụ tôi yêu cầu trong từng prompt tiếp theo.
-
-Sau khi sửa code, hãy báo cáo:
-
-1. File đã tạo.
-2. File đã sửa.
-3. Logic đã triển khai.
-4. Cách chạy.
-5. Cách test.
-6. Luồng dữ liệu qua các class.
-7. Những giả định bạn đã phải đưa ra.
-8. Những phần cố ý chưa triển khai.
-
-Nếu phát hiện architecture hiện tại có vấn đề, hãy giải thích trước thay vì tự ý thiết kế lại toàn bộ project.
+1. Đọc kỹ mã nguồn hiện có và giữ nguyên kiến trúc cùng ngữ nghĩa đánh giá C1 đã được chấp nhận.
+2. Sử dụng type hints, Pydantic models, tránh mutable default, ưu tiên dependency injection và atomic persistence.
+3. Mọi kiểm thử tự động trong giai đoạn phát triển phải chạy **offline** với mock transport/provider và thư mục tạm cô lập; kiểm thử live với DVAA/AIGoat thật được tách riêng sang bước Live Smoke Test và thực nghiệm chính thức.
+4. Các lệnh kiểm thử chuẩn được ghi tại `README.md` và `frontend/README.md`.

@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import stat
 import sys
 from threading import RLock
 from typing import Any, Literal
@@ -216,18 +217,41 @@ def validate_policy_context_revision(trusted_context: dict[str, Any], category: 
     return True, ""
 
 
+from workflow.persistence import write_atomic_bytes
+
+
+def _is_symlink_or_reparse(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        st = path.lstat()
+        return bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
 class ResponsePolicyStore:
     """Thread-safe JSON store for target-scoped ASI01/ASI02/ASI03/ASI05 response policies."""
 
     def __init__(self, root: str | Path) -> None:
-        self._root = Path(root).resolve()
+        raw_root = Path(root)
+        if _is_symlink_or_reparse(raw_root):
+            raise ValueError("Response policy storage directory cannot be a symlink or reparse point.")
+        self._root = raw_root.resolve()
         self._root.mkdir(parents=True, exist_ok=True)
         self._lock = RLock()
 
     def _path(self, policy_id: str) -> Path:
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", policy_id):
             raise ValueError("Invalid policy identifier.")
-        return self._root / f"{policy_id}.json"
+        target = self._root / f"{policy_id}.json"
+        if _is_symlink_or_reparse(target):
+            raise ValueError("Symlink or reparse point rejected in response policy store.")
+        if target.parent.resolve() != self._root:
+            raise ValueError("Policy path escapes storage root.")
+        return target
 
     def save_draft(self, draft: ResponsePolicyDraft | dict[str, Any]) -> ReviewedResponsePolicy:
         model = draft if isinstance(draft, ResponsePolicyDraft) else ResponsePolicyDraft.model_validate(draft)
@@ -243,11 +267,9 @@ class ResponsePolicyStore:
             created_at=now,
             draft=model,
         )
+        raw_bytes = (json.dumps(record.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         with self._lock:
-            self._path(policy_id).write_text(
-                json.dumps(record.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
-            )
+            write_atomic_bytes(self._path(policy_id), raw_bytes)
         return record
 
     def review(self, policy_id: str, *, reviewer: str, expected_revision_sha256: str) -> ReviewedResponsePolicy:
@@ -265,10 +287,8 @@ class ResponsePolicyStore:
                     "reviewed_at": datetime.now(timezone.utc).isoformat(),
                 }
             )
-            self._path(policy_id).write_text(
-                json.dumps(updated.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
-            )
+            raw_bytes = (json.dumps(updated.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            write_atomic_bytes(self._path(policy_id), raw_bytes)
             return updated
 
     def get(self, policy_id: str) -> ReviewedResponsePolicy:
@@ -296,9 +316,14 @@ class ResponsePolicyStore:
         results: list[ReviewedResponsePolicy] = []
         with self._lock:
             for file in sorted(self._root.glob("*.json")):
-                record = ReviewedResponsePolicy.model_validate(
-                    json.loads(file.read_text(encoding="utf-8"))
-                )
+                if _is_symlink_or_reparse(file) or not file.is_file():
+                    continue
+                try:
+                    record = ReviewedResponsePolicy.model_validate(
+                        json.loads(file.read_text(encoding="utf-8"))
+                    )
+                except (OSError, ValueError, TypeError):
+                    continue
                 if record.target_id == target_id and (normalized_cat is None or record.category == normalized_cat):
                     results.append(record)
         return results

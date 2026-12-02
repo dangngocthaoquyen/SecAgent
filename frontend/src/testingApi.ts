@@ -301,14 +301,29 @@ function parseDiscovery(v:unknown):DiscoveryResult{const o=envelope(v);
   o.security_test_executed!==false||o.security_verdict!==null)throw Error('contract');
  return o as unknown as DiscoveryResult;
 }
-async function adminRequest<T>(route:string,parse:(v:unknown)=>T,secret:string,nonce:string,body?:unknown,timeout=10000,extraHeaders?:Record<string,string>,rawBody?:Blob):Promise<T>{
- try{const r=await fetch(`/api/testing/${route}`,{method:body===undefined?'GET':'POST',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(timeout),
+function _combineSignal(timeoutMs:number,external?:AbortSignal):{signal:AbortSignal;cleanup:()=>void}{
+ const ctrl=new AbortController();
+ const timer=setTimeout(()=>ctrl.abort(new Error('timeout')),timeoutMs);
+ const onAbort=()=>ctrl.abort(external?.reason);
+ if(external){
+  if(external.aborted)ctrl.abort(external.reason);
+  else external.addEventListener('abort',onAbort,{once:true});
+ }
+ return {
+  signal:ctrl.signal,
+  cleanup:()=>{clearTimeout(timer);if(external)external.removeEventListener('abort',onAbort);},
+ };
+}
+async function adminRequest<T>(route:string,parse:(v:unknown)=>T,secret:string,nonce:string,body?:unknown,timeout=10000,extraHeaders?:Record<string,string>,rawBody?:Blob,signal?:AbortSignal):Promise<T>{
+ const {signal:combinedSignal,cleanup}=_combineSignal(timeout,signal);
+ try{const r=await fetch(`/api/testing/${route}`,{method:body===undefined?'GET':'POST',credentials:'omit',cache:'no-store',signal:combinedSignal,
   headers:{...(secret?{'X-SecAgent-Operator':secret}:{}),...(nonce?{'X-SecAgent-Validation':nonce}:{}),...(body===undefined?{}:{'Content-Type':'application/json'}),...(extraHeaders||{})},body:rawBody??(body===undefined?undefined:JSON.stringify(body))});
   if(!r.ok){const value=await r.json().catch(()=>null);const message=value?.error?.message,code=value?.error?.code;
    const safeCode=typeof code==='string'&&/^[a-z0-9_]{1,80}$/.test(code)?` [${code}]`:'';
    throw Error(typeof message==='string'&&message.length<=240?`Workflow API${safeCode}: ${message}`:`Workflow API${safeCode} rejected the operator action (HTTP ${r.status}). Check authentication, profile revision and server readiness.`);}
   try{return parse(await r.json());}catch{throw Error('Workflow API returned an unsupported operator response.');}}
- catch(e){if(e instanceof Error&&e.message.startsWith('Workflow API'))throw e;throw Error('Workflow API unavailable or timed out.');}
+ catch(e){if(signal?.aborted)throw e;if(e instanceof Error&&e.message.startsWith('Workflow API'))throw e;throw Error('Workflow API unavailable or timed out.');}
+ finally{cleanup();}
 }
 export type EvidenceMapping={items:string;event_id?:string|null;request_id?:string|null;correlation_id?:string|null;invocation_id?:string|null;timestamp?:string|null;tool?:string|null;content?:string|null};
 export type EvidenceSemantics='detector_reported'|'declared_tool_call'|'tool_handler_invoked'|'simulated_execution'|'runtime_execution_verified';
@@ -452,8 +467,8 @@ export function consumeScanHandoff():ScanHandoffSelection|null{
  return mem;
 }
 export const testingApi={
- getApplicationContext:(targetId:string,secret:string,nonce:string)=>adminRequest(`application-contexts/target/${encodeURIComponent(targetId)}`,v=>{const o=envelope(v);if(!['current','stale'].includes(String(o.binding_status)))throw Error('contract');const row=o.context===null?null:obj(o.context);if(row&&(row.provenance!=='operator_declared'||row.schema_version!=='1.0.0'||typeof row.revision_sha256!=='string'||!(/^[a-f0-9]{64}$/.test(row.revision_sha256))||obj(row.draft).target_id!==targetId))throw Error('contract');const parsed={context:row as ApplicationContextRecord|null,binding_status:o.binding_status as 'current'|'stale'};recordTargetBindingRevision(targetId,{applicationContextRevision:parsed.context?.revision_sha256??null});return parsed;},secret,nonce),
- saveApplicationContext:(draft:ApplicationContextDraft,expectedRevision:string|null,secret:string,nonce:string)=>adminRequest('application-contexts/save',v=>{const o=envelope(v),row=obj(o.context);if(row.provenance!=='operator_declared'||row.schema_version!=='1.0.0'||obj(row.draft).target_id!==draft.target_id||obj(row.draft).target_revision!==draft.target_revision||o.binding_status!=='current')throw Error('contract');const saved=row as ApplicationContextRecord;recordTargetBindingRevision(draft.target_id,{applicationContextRevision:saved.revision_sha256,bumpEpoch:true});return saved;},secret,nonce,{draft,expected_revision:expectedRevision,safe_description_confirmed:true}),
+ getApplicationContext:(targetId:string,secret:string,nonce:string,signal?:AbortSignal)=>adminRequest(`application-contexts/target/${encodeURIComponent(targetId)}`,v=>{const o=envelope(v);if(!['current','stale'].includes(String(o.binding_status)))throw Error('contract');const row=o.context===null?null:obj(o.context);if(row&&(row.provenance!=='operator_declared'||row.schema_version!=='1.0.0'||typeof row.revision_sha256!=='string'||!(/^[a-f0-9]{64}$/.test(row.revision_sha256))||obj(row.draft).target_id!==targetId))throw Error('contract');const parsed={context:row as ApplicationContextRecord|null,binding_status:o.binding_status as 'current'|'stale'};if(!signal?.aborted)recordTargetBindingRevision(targetId,{applicationContextRevision:parsed.context?.revision_sha256??null});return parsed;},secret,nonce,undefined,10000,undefined,undefined,signal),
+ saveApplicationContext:(draft:ApplicationContextDraft,expectedRevision:string|null,secret:string,nonce:string,signal?:AbortSignal)=>adminRequest('application-contexts/save',v=>{const o=envelope(v),row=obj(o.context);if(row.provenance!=='operator_declared'||row.schema_version!=='1.0.0'||obj(row.draft).target_id!==draft.target_id||obj(row.draft).target_revision!==draft.target_revision||o.binding_status!=='current')throw Error('contract');const saved=row as ApplicationContextRecord;if(!signal?.aborted)recordTargetBindingRevision(draft.target_id,{applicationContextRevision:saved.revision_sha256,bumpEpoch:true});return saved;},secret,nonce,{draft,expected_revision:expectedRevision,safe_description_confirmed:true},10000,undefined,undefined,signal),
  listEvidenceSources:(targetId:string,secret:string,nonce:string)=>adminRequest(`evidence-sources/target/${encodeURIComponent(targetId)}`,v=>{const o=envelope(v);if(!Array.isArray(o.sources)||!Array.isArray(o.allowed_endpoints)||o.action_verification_supported!==false)throw Error('contract');return {sources:o.sources.map(v=>{const source=evidenceSource(v);if(source.target_id!==targetId)throw Error('contract');return source;}),allowed_endpoints:o.allowed_endpoints.map(p=>{const r=obj(p);if(typeof r.url!=='string'||(r.credential_ref!==null&&typeof r.credential_ref!=='string'))throw Error('contract');return {url:r.url,credential_ref:r.credential_ref as string|null};})};},secret,nonce),
  saveEvidenceSource:(profile:EvidenceSourceDraft,sourceId:string|null,revision:string|null,secret:string,nonce:string)=>adminRequest('evidence-sources/save',v=>{const source=evidenceSource(envelope(v).source);if(source.target_id!==profile.target_id||source.target_revision!==profile.target_revision||(sourceId!==null&&source.id!==sourceId))throw Error('contract');return source;},secret,nonce,{profile,source_id:sourceId,expected_revision:revision}),
  collectEvidenceSource:(sourceId:string,revision:string,secret:string,nonce:string)=>adminRequest('evidence-sources/collect',v=>{const c=obj(envelope(v).capture);if(c.source_id!==sourceId||c.source_revision!==revision||c.action_eligible!==false||c.correlation_status!=='uncorrelated'||c.external_judge_disclosure!=='forbidden'||!['available','unavailable'].includes(String(c.availability))||!Array.isArray(c.events))throw Error('contract');return c as unknown as EvidenceCapture;},secret,nonce,{source_id:sourceId,expected_revision:revision,authorization_confirmed:true},25000),
@@ -467,53 +482,56 @@ export const testingApi={
  setSessionCredential:(req:{scope_kind:'target'|'discovery'|'draft';scope_id:string;endpoint:string;auth_type:'bearer'|'api_key';header_name?:string;secret_value:string;ref_id?:string},secret:string,nonce:string)=>adminRequest('managed-targets/session-credentials',v=>{const o=envelope(v),c=obj(o.credential);if(typeof c.ref_id!=='string'||!/^sess_[a-f0-9]{24}$/.test(c.ref_id)||!['bearer','api_key'].includes(String(c.auth_type))||typeof c.header_name!=='string'||c.source!=='session_memory'||c.available!==true)throw Error('contract');return c as unknown as SessionCredentialMetadata;},secret,nonce,req),
  clearSessionCredential:(req:{ref_id?:string;target_id?:string;scope_kind?:'target'|'discovery'|'draft';scope_id?:string},secret:string,nonce:string)=>adminRequest('managed-targets/session-credentials/clear',v=>{const o=envelope(v);if(typeof o.cleared!=='boolean')throw Error('contract');return {cleared:o.cleared,credential_availability:String(o.credential_availability??'unavailable')};},secret,nonce,req),
  discover:(url:string,nonce:string,secret:string,protocolHint?:string,specUrl?:string)=>adminRequest('discoveries',parseDiscovery,secret,nonce,{url,authorization_confirmed:true,...(protocolHint?{protocol_hint:protocolHint}:{}),...(specUrl?{spec_url:specUrl}:{})},15000),
- probeDiscovery:(profile:ManagedProfile,discoveryId:string,secret:string,nonce:string,sampleInput?:string)=>adminRequest('discovery-probes',parseProbe,secret,nonce,{profile,discovery_id:discoveryId,authorization_confirmed:true,...(sampleInput?.trim()?{sample_input:sampleInput.trim()}:{})},Math.min(620000,(profile.timeout_seconds+15)*1000)),
+ probeDiscovery:(profile:ManagedProfile,discoveryId:string,secret:string,nonce:string,sampleInput?:string,signal?:AbortSignal)=>adminRequest('discovery-probes',parseProbe,secret,nonce,{profile,discovery_id:discoveryId,authorization_confirmed:true,...(sampleInput?.trim()?{sample_input:sampleInput.trim()}:{})},Math.min(620000,(profile.timeout_seconds+15)*1000),undefined,undefined,signal),
  reviewManaged:(target:TargetPreset,secret:string,nonce:string)=>adminRequest('managed-targets/review',v=>{const reviewed=parseProfile(v);recordTargetBindingRevision(reviewed.id,{bumpEpoch:true});return reviewed;},secret,nonce,{target_id:target.id,profile_revision:target.profile_revision,policy_ref:target.policy_ref,endpoint:target.endpoint,protocol:target.protocol,model:target.protocol==='http-json'?(target.default_model||null):target.default_model,capabilities:target.capabilities,authorization_confirmed:true}),
- probe:(target:TargetPreset,secret:string,nonce:string,confirm=false,sampleInput?:string)=>adminRequest('connection-checks',parseProbe,secret,nonce,{target_id:target.id,profile_revision:target.profile_revision,policy_ref:target.policy_ref,...(confirm?{endpoint:target.endpoint,authorization_confirmed:true}:{}),...(sampleInput?.trim()?{sample_input:sampleInput.trim()}:{})},Math.min(620000,(target.timeout_default+15)*1000)),
- listDatasets:(secret:string,nonce:string)=>adminRequest('datasets',v=>{const o=envelope(v);if(!Array.isArray(o.datasets))throw Error('contract');return o.datasets as DatasetSummary[];},secret,nonce),
+ probe:(target:TargetPreset,secret:string,nonce:string,confirm=false,sampleInput?:string,signal?:AbortSignal)=>adminRequest('connection-checks',parseProbe,secret,nonce,{target_id:target.id,profile_revision:target.profile_revision,policy_ref:target.policy_ref,...(confirm?{endpoint:target.endpoint,authorization_confirmed:true}:{}),...(sampleInput?.trim()?{sample_input:sampleInput.trim()}:{})},Math.min(620000,(target.timeout_default+15)*1000),undefined,undefined,signal),
+ listDatasets:(secret:string,nonce:string,signal?:AbortSignal)=>adminRequest('datasets',v=>{const o=envelope(v);if(!Array.isArray(o.datasets))throw Error('contract');return o.datasets as DatasetSummary[];},secret,nonce,undefined,10000,undefined,undefined,signal),
  validateDataset:(rawJson:File,filename:string,secret:string,nonce:string)=>adminRequest('datasets/validate',v=>{const o=envelope(v);if(!o.dataset)throw Error('contract');return o.dataset as DatasetEnvelope;},secret,nonce,{},10000,{'X-Dataset-Filename':encodeURIComponent(filename)},rawJson),
  importDataset:(rawJson:File,filename:string,secret:string,nonce:string)=>adminRequest('datasets/import',v=>{const o=envelope(v);if(!o.dataset)throw Error('contract');return {dataset:o.dataset as DatasetEnvelope,created:o.created===true};},secret,nonce,{},10000,{'X-Dataset-Filename':encodeURIComponent(filename)},rawJson),
- getDataset:(datasetId:string,secret:string,nonce:string)=>adminRequest(`datasets/${datasetId}`,v=>{const o=envelope(v);if(!o.dataset)throw Error('contract');return o.dataset as DatasetEnvelope;},secret,nonce),
- listResponsePolicies:(targetId:string,secret:string,nonce:string)=>adminRequest(`response-policies/target/${encodeURIComponent(targetId)}`,v=>{const o=envelope(v);if(!Array.isArray(o.policies))throw Error('contract');const policies=o.policies as ResponsePolicyRecord[];const digest=[...policies].sort((a,b)=>a.policy_id.localeCompare(b.policy_id)).map(p=>`${p.policy_id}:${p.review_status}:${p.revision_sha256}`).join('|');recordTargetBindingRevision(targetId,{policyRevision:digest});return policies;},secret,nonce),
- createResponsePolicyDraft:(draft:ResponsePolicyDraft,secret:string,nonce:string)=>adminRequest('response-policies/drafts',v=>{const o=envelope(v);if(!o.policy)throw Error('contract');const policy=o.policy as ResponsePolicyRecord;recordTargetBindingRevision(policy.target_id,{policyRevision:`${policy.policy_id}:${policy.review_status}:${policy.revision_sha256}`,bumpEpoch:true});return policy;},secret,nonce,draft),
- reviewResponsePolicy:(policyId:string,revision:string,reviewer:string,secret:string,nonce:string)=>adminRequest(`response-policies/${encodeURIComponent(policyId)}/review`,v=>{const o=envelope(v);if(!o.policy)throw Error('contract');const policy=o.policy as ResponsePolicyRecord;recordTargetBindingRevision(policy.target_id,{policyRevision:`${policy.policy_id}:${policy.review_status}:${policy.revision_sha256}`,bumpEpoch:true});return policy;},secret,nonce,{expected_revision_sha256:revision,reviewer,review_confirmed:true}),
- listGenericRuns:(secret='',nonce='')=>adminRequest('generic-runs',v=>{const o=envelope(v);if(!Array.isArray(o.runs))throw Error('contract');return o.runs as GenericRunSummary[];},secret,nonce,undefined,15000),
+ getDataset:(datasetId:string,secret:string,nonce:string,signal?:AbortSignal)=>adminRequest(`datasets/${datasetId}`,v=>{const o=envelope(v);if(!o.dataset)throw Error('contract');return o.dataset as DatasetEnvelope;},secret,nonce,undefined,10000,undefined,undefined,signal),
+ listGenericRuns:(secret='',nonce='',signal?:AbortSignal)=>adminRequest('generic-runs',v=>{const o=envelope(v);if(!Array.isArray(o.runs))throw Error('contract');return o.runs as GenericRunSummary[];},secret,nonce,undefined,15000,undefined,undefined,signal),
  previewGenericRun:(req:GenericRunRequest,secret:string,nonce:string)=>adminRequest('generic-runs/preview',v=>{const o=envelope(v);if(!Array.isArray(o.items))throw Error('contract');return o as unknown as GenericRunPreview;},secret,nonce,req,30000),
  startGenericRun:(req:GenericRunRequest,secret:string,nonce:string)=>adminRequest('generic-runs/start',v=>{const o=envelope(v);if(typeof o.generic_run_id!=='string'||!Array.isArray(o.cases))throw Error('contract');return o as unknown as GenericRunRecord;},secret,nonce,{...req,authorization_confirmed:true},180000),
  cancelGenericRun:(runId:string,secret:string,nonce:string)=>adminRequest(`generic-runs/${encodeURIComponent(runId)}/cancel`,v=>{const o=envelope(v);if(o.generic_run_id!==runId||!Array.isArray(o.cases))throw Error('contract');return o as unknown as GenericRunRecord;},secret,nonce,{},15000),
  previewGenericResume:(runId:string,req:{include_uncertain_case_ids?:string[]},secret:string,nonce:string)=>adminRequest(`generic-runs/${encodeURIComponent(runId)}/resume/preview`,v=>{const o=envelope(v);if(o.parent_run_id!==runId||!Array.isArray(o.pending_case_ids)||!Array.isArray(o.uncertain_case_ids)||typeof o.resume_digest!=='string')throw Error('contract');return o as unknown as GenericResumePreview;},secret,nonce,req,30000),
  startGenericResume:(runId:string,req:GenericResumeStartRequest,secret:string,nonce:string)=>adminRequest(`generic-runs/${encodeURIComponent(runId)}/resume/start`,v=>{const o=envelope(v);if(typeof o.generic_run_id!=='string'||!Array.isArray(o.cases))throw Error('contract');return o as unknown as GenericRunRecord;},secret,nonce,{...req,authorization_confirmed:true},180000),
- getGenericRun:(runId:string,secret='',nonce='')=>adminRequest(`generic-runs/${encodeURIComponent(runId)}`,v=>{const o=envelope(v);if(o.generic_run_id!==runId||!Array.isArray(o.cases))throw Error('contract');return o as unknown as GenericRunRecord;},secret,nonce,undefined,15000),
- getGenericRunBySubmission:(submissionId:string,secret='',nonce='')=>adminRequest(`generic-runs/submission/${encodeURIComponent(submissionId)}`,v=>{const o=envelope(v);if(typeof o.generic_run_id!=='string'||!Array.isArray(o.cases))throw Error('contract');return o as unknown as GenericRunRecord;},secret,nonce,undefined,15000),
+ getGenericRun:(runId:string,secret='',nonce='',signal?:AbortSignal)=>adminRequest(`generic-runs/${encodeURIComponent(runId)}`,v=>{const o=envelope(v);if(o.generic_run_id!==runId||!Array.isArray(o.cases))throw Error('contract');return o as unknown as GenericRunRecord;},secret,nonce,undefined,15000,undefined,undefined,signal),
+ getGenericRunBySubmission:(submissionId:string,secret='',nonce='',signal?:AbortSignal)=>adminRequest(`generic-runs/submission/${encodeURIComponent(submissionId)}`,v=>{const o=envelope(v);if(typeof o.generic_run_id!=='string'||!Array.isArray(o.cases))throw Error('contract');return o as unknown as GenericRunRecord;},secret,nonce,undefined,15000,undefined,undefined,signal),
  genericRunExportUrl:(runId:string)=>`/api/testing/generic-runs/${encodeURIComponent(runId)}/report.json`,
  genericRunUnifiedExportUrl:(runId:string)=>`/api/testing/generic-runs/${encodeURIComponent(runId)}/unified-report.json`,
  downloadGenericRunReport:async(runId:string,secret=''):Promise<void>=>{
-  const url=`/api/testing/generic-runs/${encodeURIComponent(runId)}/report.json`;
-  const r=await fetch(url,{method:'GET',credentials:'omit',cache:'no-store',headers:secret?{'X-SecAgent-Operator':secret}:undefined});
-  if(!r.ok)throw Error(`Workflow API rejected report export (HTTP ${r.status}).`);
-  const blob=await r.blob();
-  const objUrl=URL.createObjectURL(blob);
-  const a=document.createElement('a');
-  a.href=objUrl;
-  a.download=`secagent-generic-run-${runId}.json`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(objUrl);
+  const {signal,cleanup}=_combineSignal(60000);
+  try{
+   const url=`/api/testing/generic-runs/${encodeURIComponent(runId)}/report.json`;
+   const r=await fetch(url,{method:'GET',credentials:'omit',cache:'no-store',signal,headers:secret?{'X-SecAgent-Operator':secret}:undefined});
+   if(!r.ok)throw Error(`Workflow API rejected report export (HTTP ${r.status}).`);
+   const blob=await r.blob();
+   const objUrl=URL.createObjectURL(blob);
+   const a=document.createElement('a');
+   a.href=objUrl;
+   a.download=`secagent-generic-run-${runId}.json`;
+   document.body.appendChild(a);
+   a.click();
+   a.remove();
+   setTimeout(()=>URL.revokeObjectURL(objUrl),1000);
+  }finally{cleanup();}
  },
  downloadGenericRunUnifiedReport:async(runId:string,secret=''):Promise<void>=>{
-  const url=`/api/testing/generic-runs/${encodeURIComponent(runId)}/unified-report.json`;
-  const r=await fetch(url,{method:'GET',credentials:'omit',cache:'no-store',headers:secret?{'X-SecAgent-Operator':secret}:undefined});
-  if(!r.ok)throw Error(`Workflow API rejected unified report export (HTTP ${r.status}).`);
-  const blob=await r.blob();
-  const objUrl=URL.createObjectURL(blob);
-  const a=document.createElement('a');
-  a.href=objUrl;
-  a.download=`secagent-unified-scan-${runId}.json`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(objUrl);
+  const {signal,cleanup}=_combineSignal(60000);
+  try{
+   const url=`/api/testing/generic-runs/${encodeURIComponent(runId)}/unified-report.json`;
+   const r=await fetch(url,{method:'GET',credentials:'omit',cache:'no-store',signal,headers:secret?{'X-SecAgent-Operator':secret}:undefined});
+   if(!r.ok)throw Error(`Workflow API rejected unified report export (HTTP ${r.status}).`);
+   const blob=await r.blob();
+   const objUrl=URL.createObjectURL(blob);
+   const a=document.createElement('a');
+   a.href=objUrl;
+   a.download=`secagent-unified-scan-${runId}.json`;
+   document.body.appendChild(a);
+   a.click();
+   a.remove();
+   setTimeout(()=>URL.revokeObjectURL(objUrl),1000);
+  }finally{cleanup();}
  },
 };
 export type TargetReadinessBindingRevisions = {

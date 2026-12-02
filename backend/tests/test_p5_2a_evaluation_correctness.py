@@ -434,6 +434,18 @@ def test_p1_04_reviewed_policy_selection_fails_closed_on_ambiguity_and_preserves
         tmp_path / "api_operator_data",
         local_single_user=True,
     )
+    from workflow.management import ReviewProfile
+    _api_row = next(t for t in catalog.public_targets() if t["id"] == api_target_id)
+    catalog.review_profile(ReviewProfile(
+        target_id=_api_row["id"],
+        profile_revision=_api_row["profile_revision"],
+        policy_ref=_api_row["policy_ref"],
+        endpoint=_api_row["endpoint"],
+        protocol=_api_row["protocol"],
+        model=_api_row["default_model"] or None,
+        capabilities=_api_row["capabilities"],
+        authorization_confirmed=True,
+    ))
     secret = "p5-operator-secret-" + "x" * 32
     wf_app = create_workflow_app(
         catalog,
@@ -724,6 +736,18 @@ def test_r01_01_submission_fingerprint_canonical_policy_bindings(tmp_path: Path,
         tmp_path / "r01_01_operator_data",
         local_single_user=True,
     )
+    from workflow.management import ReviewProfile
+    _r01_row = next(t for t in catalog.public_targets() if t["id"] == api_target_id)
+    catalog.review_profile(ReviewProfile(
+        target_id=_r01_row["id"],
+        profile_revision=_r01_row["profile_revision"],
+        policy_ref=_r01_row["policy_ref"],
+        endpoint=_r01_row["endpoint"],
+        protocol=_r01_row["protocol"],
+        model=_r01_row["default_model"] or None,
+        capabilities=_r01_row["capabilities"],
+        authorization_confirmed=True,
+    ))
     secret = "r01-01-operator-secret-" + "x" * 32
     wf_app = create_workflow_app(
         catalog,

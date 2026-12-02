@@ -178,7 +178,7 @@ export default function App() {
           </div>
         </header>
         <main id="main" tabIndex={-1}>
-          {scanView ? <SecurityScanWizard initialRunId={scanRunId} initialWorkflowId={scanWorkflowId} initialTargetId={selectedTargetId} initialSource={generatorAlias ? 'ai_generate' : undefined} draft={newScanDraft} onDraftChange={setNewScanDraft} onSelectTarget={setSelectedTargetId} onNavigate={navigate} onScanActivity={markHistoryDirty}/> : targetsView ? <TargetConfiguration initialTargetId={selectedTargetId} onSelectDataset={setSelectedTargetId}/> : datasetsView ? <DatasetLibrary initialTargetId={selectedTargetId}/> : <>
+          {scanView ? <SecurityScanWizard initialRunId={scanRunId} initialWorkflowId={scanWorkflowId} initialTargetId={selectedTargetId} initialSource={generatorAlias ? 'ai_generate' : undefined} draft={newScanDraft} onDraftChange={setNewScanDraft} onSelectTarget={setSelectedTargetId} onScanActivity={markHistoryDirty}/> : targetsView ? <TargetConfiguration initialTargetId={selectedTargetId} onSelectDataset={setSelectedTargetId}/> : datasetsView ? <DatasetLibrary initialTargetId={selectedTargetId}/> : <>
           <div className="dataset-line">
             <span>
               Selected reporting dataset{" "}

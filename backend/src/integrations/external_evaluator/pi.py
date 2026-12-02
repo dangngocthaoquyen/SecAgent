@@ -63,17 +63,32 @@ class PiAuthUnavailable(RuntimeError):
 
 
 def _classify_nonzero_stderr(stderr: bytes, provider: str, model: str) -> ProcessDiagnosticCode:
-    """Classify only a known first error line; never return process text."""
-    first = next((line.strip() for line in stderr[:2048].decode("utf-8", errors="replace").splitlines()
-                  if line.strip()), "")
-    first = re.sub(r"\x1b\[[0-9;]*m", "", first).strip()
+    """Classify the first non-warning stderr line into known codes; never return raw process text."""
+    raw_lines = stderr[:4096].decode("utf-8", errors="replace").splitlines()
+    first = ""
+    for raw_line in raw_lines[:12]:
+        cleaned = re.sub(r"\x1b\[[0-9;]*m", "", raw_line).strip()
+        if not cleaned:
+            continue
+        # Skip benign Node/CLI runtime warning preambles (e.g., `(node:1234) ExperimentalWarning: ...`)
+        # without scanning past an opaque first error line (preserving anti-spoofing isolation).
+        if re.match(r"^(?:\(node:\d+\)\s+|(?:DeprecationWarning|ExperimentalWarning):)", cleaned):
+            continue
+        first = cleaned
+        break
+    if not first:
+        return ProcessDiagnosticCode.UNKNOWN
     if first == f"No API key found for {provider}.":
         return ProcessDiagnosticCode.CREDENTIAL_MISSING
     if re.match(r"^(?:API Error: (?:HTTP )?|Error: HTTP |HTTP )(?:401|403)\b", first):
         return ProcessDiagnosticCode.AUTH_REJECTED
     if first == f'Model "{provider}/{model}" not found. Use --list-models to see available models.':
         return ProcessDiagnosticCode.MODEL_REJECTED
-    if re.match(r"^(?:Error: )?(?:fetch failed|connect E(?:CONNREFUSED|CONNRESET|HOSTUNREACH|NETUNREACH)\b|getaddrinfo E(?:NOTFOUND|AI_AGAIN)\b|network error\b)", first, re.IGNORECASE):
+    if re.match(
+        r"^(?:(?:API Error: (?:HTTP )?|Error: HTTP |HTTP )(?:429|50[0234])\b|(?:Error: )?(?:fetch failed|connect E(?:CONNREFUSED|CONNRESET|HOSTUNREACH|NETUNREACH)\b|getaddrinfo E(?:NOTFOUND|AI_AGAIN)\b|network error\b))",
+        first,
+        re.IGNORECASE,
+    ):
         return ProcessDiagnosticCode.NETWORK_ERROR
     if re.match(r"^(?:Error: )?(?:Cannot find module\b|Unknown option:\s|SyntaxError:\s|\[ERR_MODULE_NOT_FOUND\])", first):
         return ProcessDiagnosticCode.STARTUP_ERROR
@@ -270,7 +285,7 @@ class PiEvaluatorProvider(ExternalEvaluatorProvider):
                         if not has_env_cred:
                             raise PiAuthUnavailable("Pi auth.json unreadable or invalid JSON.") from exc
                         auth_obj = None
-                    if isinstance(auth_obj, dict) and self._config.provider in auth_obj:
+                    if isinstance(auth_obj, dict) and bool(auth_obj.get(self._config.provider)):
                         temp_auth = workdir / "auth.json"
                         payload_auth = json.dumps(
                             {self._config.provider: auth_obj[self._config.provider]}

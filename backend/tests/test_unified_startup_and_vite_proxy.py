@@ -65,6 +65,22 @@ def test_runtime_settings_validation_and_bounds(tmp_path):
     loaded = launcher.runtime_settings(tmp_path, str(valid_cfg))
     assert loaded["judge_config"] == str(tmp_path / "judge.json")
 
+    # C2-C04: Legacy retired MCP keys in an existing operator runtime.json are safely ignored
+    # with a warning (without enabling MCP or crashing startup), while unknown keys still fail closed.
+    legacy_mcp_cfg = tmp_path / "legacy-mcp-runtime.json"
+    legacy_mcp_cfg.write_text(json.dumps({
+        "schema_version": "1.0.0",
+        "judge_config": str(tmp_path / "judge.json"),
+        "mcp_action_catalog": str(tmp_path / "old-mcp.json"),
+        "reviewed_mcp_catalog_sha256": "a" * 64,
+        "dvaa_mcp_receipt_root": str(tmp_path / "old-receipts"),
+    }), encoding="utf-8")
+    loaded_legacy = launcher.runtime_settings(tmp_path, str(legacy_mcp_cfg))
+    assert loaded_legacy == {"schema_version": "1.0.0", "judge_config": str(tmp_path / "judge.json")}
+    assert "mcp_action_catalog" not in loaded_legacy
+    assert "reviewed_mcp_catalog_sha256" not in loaded_legacy
+    assert "dvaa_mcp_receipt_root" not in loaded_legacy
+
 
 def test_launcher_unified_defaults_credential_missing_and_retired_flags(tmp_path, monkeypatch):
     import start_secagent_local as launcher

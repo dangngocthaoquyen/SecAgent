@@ -3633,6 +3633,7 @@ class GenerateAndRunOrchestrator:
                     with self._generic_run_service.internal_reservation_context(
                         rerun_handle,
                         workflow_id=workflow_id,
+                        owner_digest=entry.owner_digest,
                     ):
                         run_record = self._generic_run_service.start_run(start_payload)
                 else:

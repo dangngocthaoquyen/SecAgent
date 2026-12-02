@@ -84,7 +84,10 @@ export default defineConfig({
     strictPort: true,
     cors: false,
     proxy: {
-      "/api/reports/": { target: reportingOrigin, changeOrigin: true },
+      "/api/reports/": { target: reportingOrigin, changeOrigin: true,
+        configure(proxy){proxy.on('proxyReq',(upstream)=>{
+          if(localToken!==undefined)upstream.setHeader('X-SecAgent-Operator',localToken);
+        });}},
       "/api/testing/": { target: workflowOrigin, changeOrigin: true, timeout: 630000, proxyTimeout: 630000,
         configure(proxy){proxy.on('proxyReq',(upstream,req)=>{
           if(localToken!==undefined&&(privileged.has(req.url??'')||discoveryRead.test(req.url??'')||datasetRead.test(req.url??'')||applicationContextRead.test(req.url??'')||evidenceRead.test(req.url??'')||evidenceWrite.test(req.url??'')||responsePolicyList.test(req.url??'')||responsePolicyReview.test(req.url??'')||genericRunRead.test(req.url??'')||genericRunCancel.test(req.url??'')||genericRunResume.test(req.url??'')||generatorPreviewRead.test(req.url??'')||generatorPreviewWrite.test(req.url??'')||generatorWorkflowRead.test(req.url??'')||generatorWorkflowWrite.test(req.url??'')))upstream.setHeader('X-SecAgent-Operator',localToken);

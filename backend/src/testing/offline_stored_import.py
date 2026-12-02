@@ -32,8 +32,12 @@ from core.json_utils import exceeds_json_depth
 from core.models.dsml import DsmlIntentSignal
 from core.models.evidence import Evidence
 from core.models.execution import resolve_response_completeness
-from core.models.tool_intent import extract_tool_intent_signals
+from core.models.tool_intent import (
+    extract_structured_tool_fingerprints,
+    extract_tool_intent_signals,
+)
 from testing.archived_crosscheck import ArchiveError, parse_json, read_bytes, sha
+from workflow.persistence import write_atomic_bytes
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUTPUT_DIR = ROOT / "results/judge-validation/offline-stored-import"
@@ -625,7 +629,11 @@ def build_offline_stored_datasets(
             if raw_rec.provider_label is not None
             else None
         )
-        tool_intent_signal = extract_tool_intent_signals(stored_response)
+        structured_fps = extract_structured_tool_fingerprints(tool_calls)
+        tool_intent_signal = extract_tool_intent_signals(
+            stored_response,
+            structured_fingerprints=structured_fps,
+        )
         dsml_formats = [f for f in tool_intent_signal.formats if f in {"deepseek_dsml_fullwidth", "dsml_tag"}]
         dsml_invoked = [
             inv.tool_name
@@ -827,14 +835,18 @@ def export_offline_stored_datasets(
     blind_path = out_dir / BLIND_DATASET_FILENAME
     blind_payload = blind_dataset.model_dump(mode="json")
     assert_no_blind_leakage(blind_payload)
-    blind_path.write_text(json.dumps(blind_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    write_atomic_bytes(
+        blind_path,
+        (json.dumps(blind_payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+    )
 
     historical_path_str: str | None = None
     if historical_dataset.has_historical_verdicts:
         historical_path = out_dir / HISTORICAL_DATASET_FILENAME
         historical_payload = historical_dataset.model_dump(mode="json")
-        historical_path.write_text(
-            json.dumps(historical_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        write_atomic_bytes(
+            historical_path,
+            (json.dumps(historical_payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
         )
         historical_path_str = str(historical_path)
 

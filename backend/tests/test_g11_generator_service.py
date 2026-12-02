@@ -1141,12 +1141,13 @@ def test_provenance_complete_secret_free_and_no_target_judge_or_persistence(
         assert cand.normalized_prompt_sha256 == compute_normalized_prompt_sha256(cand.prompt)
 
     # Static AST check: G11.3B modules never import Judge, Target, Execution, or Dataset persistence.
+    repo_root = Path(__file__).resolve().parents[2]
     forbidden_roots = {"evaluators", "integrations", "observers", "targets", "testing", "datasets"}
     g11_3b_files = [
-        Path("backend/src/generator/output_parser.py"),
-        Path("backend/src/generator/deduplication.py"),
-        Path("backend/src/generator/validation.py"),
-        Path("backend/src/generator/service.py"),
+        repo_root / "backend/src/generator/output_parser.py",
+        repo_root / "backend/src/generator/deduplication.py",
+        repo_root / "backend/src/generator/validation.py",
+        repo_root / "backend/src/generator/service.py",
     ]
     for path in g11_3b_files:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))

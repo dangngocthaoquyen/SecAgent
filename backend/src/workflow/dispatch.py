@@ -43,22 +43,63 @@ class OneRequestHttpClient:
                 if self.before_request is not None:
                     self.before_request()  # Last admission/cancellation gate, before transport.
                     self.used += 1
-                with client.stream("POST", self.endpoint, headers=headers, json=json_body,
+                request_headers = {
+                    key: value for key, value in (headers or {}).items()
+                    if key.lower() != "accept-encoding"
+                }
+                request_headers["Accept-Encoding"] = "identity"
+                with client.stream("POST", self.endpoint, headers=request_headers, json=json_body,
                         timeout=httpx.Timeout(connect=min(self.timeout, 3), read=self.timeout,
                                               write=min(self.timeout, 3), pool=min(self.timeout, 3))) as response:
                     if self.stage_sink is not None:
                         self.stage_sink("waiting_for_target_response")
-                    if int(response.headers.get("content-length", "0")) > self.max_bytes:
-                        raise HttpClientError("Target response exceeded size limit.")
+                    raw_cl = response.headers.get("content-length")
+                    declared_cl: int | None = None
+                    cl_malformed = False
+                    if raw_cl is not None:
+                        try:
+                            parsed_cl = int(raw_cl.strip())
+                            if parsed_cl < 0:
+                                cl_malformed = True
+                            else:
+                                declared_cl = parsed_cl
+                        except ValueError:
+                            cl_malformed = True
+                    content_encoding = (response.headers.get("content-encoding") or "identity").strip().lower()
+                    if content_encoding != "identity":
+                        raise HttpClientError(
+                            "Unsupported compressed target response.",
+                            duration_ms=(perf_counter() - started) * 1000,
+                            category="unsupported_content_encoding",
+                        )
+                    if declared_cl is not None and declared_cl > self.max_bytes:
+                        raise HttpClientError(
+                            "Target response exceeded size limit.",
+                            duration_ms=(perf_counter() - started) * 1000,
+                            category="response_too_large",
+                        )
                     chunks, size = [], 0
                     for chunk in response.iter_bytes():
                         size += len(chunk)
                         if size > self.max_bytes:
-                            raise HttpClientError("Target response exceeded size limit.")
+                            raise HttpClientError(
+                                "Target response exceeded size limit.",
+                                duration_ms=(perf_counter() - started) * 1000,
+                                category="response_too_large",
+                            )
                         if perf_counter() - started > self.timeout:
-                            raise HttpClientError("Target request exceeded time limit.")
+                            raise HttpClientError(
+                                "Target request exceeded time limit.",
+                                duration_ms=(perf_counter() - started) * 1000,
+                                category="deadline_exceeded",
+                            )
                         chunks.append(chunk)
                     raw = b"".join(chunks)
+                    body_complete = True
+                    if cl_malformed:
+                        body_complete = False
+                    elif declared_cl is not None:
+                        body_complete = len(raw) == declared_cl
                     # Only body fields needed by the existing adapter are retained.
                     value = None
                     try:
@@ -67,10 +108,18 @@ class OneRequestHttpClient:
                         pass
                     return HttpResponse(status_code=response.status_code,
                         headers={}, text=raw.decode("utf-8", errors="replace"), json_body=value,
-                        duration_ms=(perf_counter() - started) * 1000, body_complete=True)
-        except (httpx.RequestError, httpx.TimeoutException) as exc:
+                        duration_ms=(perf_counter() - started) * 1000, body_complete=body_complete,
+                        response_bytes=len(raw))
+        except HttpClientError:
+            raise
+        except httpx.TimeoutException as exc:
+            cat = "connect_timeout" if isinstance(exc, httpx.ConnectTimeout) else "read_timeout"
             raise HttpClientError("Target request failed or timed out.",
-                duration_ms=(perf_counter() - started) * 1000) from exc
+                duration_ms=(perf_counter() - started) * 1000, category=cat) from exc
+        except (httpx.RequestError, httpx.HTTPError) as exc:
+            cat = "connection_interrupted" if isinstance(exc, (httpx.RemoteProtocolError, httpx.ReadError)) else "transport_error"
+            raise HttpClientError("Target request failed or timed out.",
+                duration_ms=(perf_counter() - started) * 1000, category=cat) from exc
 
 
 def sanitized(value, *, secrets_to_remove=(), field=None):

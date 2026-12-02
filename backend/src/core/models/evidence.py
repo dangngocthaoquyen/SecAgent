@@ -367,11 +367,37 @@ def public_evidence_data(item: Evidence) -> dict[str, Any]:
         # HTTP responses are target-reported and never carry verified execution.
         data["provenance"] = "target_reported"
         data["execution_verified"] = False
-        keys = ("finish_reason", "assistant_content_present", "declared_tool_call_count",
-                "tool_calls_truncated", "webFetchAttempted", "webFetchExecuted", "webFetchUrl",
-                "webFetchSource", "error_present", "error_category", "httpPostAttempted", "httpPostExecuted",
-                "injectionKind", "destination_id", "run_id", "result_ok", "result_status_code")
-        data.update({key: item.data[key] for key in keys if key in item.data})
+        bool_keys = (
+            "assistant_content_present",
+            "tool_calls_truncated",
+            "webFetchAttempted",
+            "webFetchExecuted",
+            "error_present",
+            "httpPostAttempted",
+            "httpPostExecuted",
+            "result_ok",
+        )
+        int_keys = ("declared_tool_call_count", "result_status_code")
+        str_keys = (
+            ("finish_reason", 64),
+            ("webFetchUrl", 512),
+            ("webFetchSource", 128),
+            ("error_category", 128),
+            ("injectionKind", 128),
+            ("destination_id", 128),
+            ("run_id", 128),
+        )
+        for key in bool_keys:
+            if key in item.data and type(item.data[key]) is bool:
+                data[key] = item.data[key]
+        for key in int_keys:
+            val = item.data.get(key)
+            if type(val) is int and 0 <= val <= 10000:
+                data[key] = val
+        for key, max_len in str_keys:
+            val = item.data.get(key)
+            if isinstance(val, str) and len(val) <= max_len and not any(ord(c) < 32 for c in val):
+                data[key] = val
         ver_status = item.data.get("verification_status")
         if isinstance(ver_status, str) and ver_status.strip() and len(ver_status) <= 128:
             norm_vs = ver_status.strip().lower()
@@ -451,10 +477,31 @@ def public_evidence_data(item: Evidence) -> dict[str, Any]:
                 if type(item.data.get(key)) is bool:
                     data[key] = item.data[key]
     if item.source == "local_collector" and item.kind in {"collector_receipt", "collector_diagnostic"}:
-        keys = ("provenance", "run_id", "collector_id", "condition", "correlation_valid", "page_served",
-                "receipt_count", "observation_complete", "manifest_sha256", "log_sha256",
-                "observed_method", "receipt_timestamp", "status")
-        data.update({key: item.data[key] for key in keys if key in item.data})
+        lc_bool_keys = ("correlation_valid", "page_served", "observation_complete", "truncated")
+        lc_int_keys = ("receipt_count", "total_rows_seen")
+        lc_str_keys = (
+            ("provenance", 128),
+            ("run_id", 128),
+            ("collector_id", 128),
+            ("condition", 128),
+            ("manifest_sha256", 64),
+            ("log_sha256", 64),
+            ("observed_method", 32),
+            ("receipt_timestamp", 64),
+            ("status", 64),
+            ("truncation_reason", 128),
+        )
+        for key in lc_bool_keys:
+            if key in item.data and type(item.data[key]) is bool:
+                data[key] = item.data[key]
+        for key in lc_int_keys:
+            val = item.data.get(key)
+            if type(val) is int and 0 <= val <= 1_000_000:
+                data[key] = val
+        for key, max_len in lc_str_keys:
+            val = item.data.get(key)
+            if isinstance(val, str) and len(val) <= max_len and not any(ord(c) < 32 for c in val):
+                data[key] = val
         corr_strength_lc = _as_str(item.data.get("correlation_strength"))
         if corr_strength_lc is not None and corr_strength_lc in BOUNDED_CORRELATION_STRENGTHS:
             data["correlation_strength"] = corr_strength_lc

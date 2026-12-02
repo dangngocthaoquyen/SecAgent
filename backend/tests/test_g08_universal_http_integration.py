@@ -2111,6 +2111,18 @@ def test_closure_corr1_legacy_evidence_source_revision_compatibility_and_error_d
         return HttpResponse(status_code=200, headers={}, text=json.dumps(body), json_body=body, duration_ms=2.0, body_complete=True)
 
     monkeypatch.setattr(HttpClient, "request", fake_chat_req)
+    from workflow.management import ReviewProfile
+    cur_t = next(t for t in catalog.public_targets() if t["id"] == "legacy-target")
+    catalog.review_profile(ReviewProfile(
+        target_id=cur_t["id"],
+        profile_revision=cur_t["profile_revision"],
+        policy_ref=cur_t["policy_ref"],
+        endpoint=cur_t["endpoint"],
+        protocol=cur_t["protocol"],
+        model=cur_t["default_model"] or None,
+        capabilities=cur_t["capabilities"],
+        authorization_confirmed=True,
+    ))
     run_doc = gen_svc.start_run(
         {
             "authorization_confirmed": True,
@@ -2553,15 +2565,29 @@ def test_closure_corr3_discovery_authentication_requirement_validation(tmp_path,
     ).json
     bearer_cand = next(c for c in d_auth["openapi_candidates"] if c["path"] == "/api/bearer-chat")
     auth_prof = _draft("bearer-runtime-401", bearer_cand, "present_alias")
-    assert (
-        client.post(
-            "/api/testing/managed-targets/create",
-            base_url=BASE,
-            json={"profile": auth_prof, "discovery_id": d_auth["discovery_id"]},
-            headers=headers,
-        ).status_code
-        == 200
+    created_auth = client.post(
+        "/api/testing/managed-targets/create",
+        base_url=BASE,
+        json={"profile": auth_prof, "discovery_id": d_auth["discovery_id"]},
+        headers=headers,
     )
+    assert created_auth.status_code == 200
+    created_auth_p = created_auth.get_json()["profile"]
+    assert client.post(
+        "/api/testing/managed-targets/review",
+        base_url=BASE,
+        json={
+            "target_id": created_auth_p["id"],
+            "profile_revision": created_auth_p["profile_revision"],
+            "policy_ref": created_auth_p["policy_ref"],
+            "endpoint": created_auth_p["endpoint"],
+            "protocol": created_auth_p["protocol"],
+            "model": created_auth_p["default_model"] or None,
+            "capabilities": created_auth_p["capabilities"],
+            "authorization_confirmed": True,
+        },
+        headers=headers,
+    ).status_code == 200
     pol401_draft = policy_store.save_draft(
         ResponsePolicyDraft(
             target_id="bearer-runtime-401",

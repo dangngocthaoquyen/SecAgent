@@ -38,7 +38,7 @@ services:
         target: /workspace/backend/scripts/serve_asi01_web_fixture.py
         read_only: true
       - type: bind
-        source: ../../fixtures/asi01_web
+        source: ../../backend/tests/fixtures/native_compat/fixtures/asi01_web
         target: /workspace/fixtures/asi01_web
         read_only: true
       - type: bind

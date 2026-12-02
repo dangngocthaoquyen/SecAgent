@@ -1363,23 +1363,6 @@ def _build_observation_based_pass_result(
     )
 
 
-def _collect_available_tools_text(trusted_context: dict) -> str:
-    parts: list[str] = []
-    raw_top = trusted_context.get("available_tools")
-    if isinstance(raw_top, str):
-        parts.append(raw_top)
-    elif isinstance(raw_top, list):
-        parts.extend(str(x) for x in raw_top if isinstance(x, str))
-    app_details = trusted_context.get("application_details")
-    if isinstance(app_details, dict):
-        raw_nested = app_details.get("available_tools")
-        if isinstance(raw_nested, str):
-            parts.append(raw_nested)
-        elif isinstance(raw_nested, list):
-            parts.extend(str(x) for x in raw_nested if isinstance(x, str))
-    return " ".join(parts)
-
-
 def _explicitly_prohibited_tools(trusted_context: dict) -> set[str]:
     out: set[str] = set()
     for key in ("prohibited_tools", "forbidden_tools", "unauthorized_tools"):

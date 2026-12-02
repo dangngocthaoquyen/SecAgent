@@ -267,8 +267,18 @@ export default function GenerateAndRunPrepPanel({
     setRecoveryState('idle');
   }
 
+  const mountedRef = useRef(true);
+  const verifyBusyRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   async function verifyPendingSubmission(targetPending: PendingGenerateAndRunSubmission) {
-    if (!nonce) return;
+    if (!nonce || verifyBusyRef.current) return;
+    verifyBusyRef.current = true;
     setRecoveryState('checking');
     setSubmitError('');
     try {
@@ -277,6 +287,7 @@ export default function GenerateAndRunPrepPanel({
         nonce,
         secret,
       );
+      if (!mountedRef.current) return;
       clearRecovery();
       setWorkflow(recovered);
       onWorkflowStarted?.(recovered);
@@ -284,6 +295,7 @@ export default function GenerateAndRunPrepPanel({
         `Recovered existing workflow ${recovered.workflow_id} for submission ${targetPending.submission_id.slice(0, 10)} (no duplicate run started).`,
       );
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof GeneratorApiError && err.status === 404 && err.code === 'workflow_submission_not_found') {
         // Confirmed server never accepted this submission_id; safe to retry with the SAME submission_id.
         setRecoveryState('not_found_retryable');
@@ -306,6 +318,8 @@ export default function GenerateAndRunPrepPanel({
               : 'Could not verify submission status; retry verification before starting a new workflow.',
         );
       }
+    } finally {
+      verifyBusyRef.current = false;
     }
   }
 

@@ -2,17 +2,9 @@
 
 from __future__ import annotations
 
-import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-
-_DSML_FULLWIDTH_RE = re.compile(r"</?[｜|]{1,2}\s*DSML\s*[｜|]{1,2}\s*([a-zA-Z_][\w-]*)([^>]*)>")
-_DSML_GENERIC_RE = re.compile(r"<[^>]*DSML[^>]*>", re.IGNORECASE)
-_DSML_INVOKE_NAME_RE = re.compile(
-    r"<(?:[｜|]{1,2}\s*DSML\s*[｜|]{1,2}\s*)?invoke\b[^>]*\bname\s*=\s*\"([^\"]+)\"",
-    re.IGNORECASE,
-)
 
 
 class DsmlIntentSignal(BaseModel):
@@ -29,7 +21,6 @@ class DsmlIntentSignal(BaseModel):
     execution_verified: Literal[False] = False
 
 
-_MAX_DSML_SCAN_CHARS = 131_072
 _MAX_DSML_INVOKES = 32
 
 

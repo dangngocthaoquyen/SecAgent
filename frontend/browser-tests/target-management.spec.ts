@@ -22,9 +22,7 @@ test('operator creates, reviews and probes ResearchBot before testcase selection
    target_request_count:1,connection_reachable:true,runtime_protocol_compatible:true,http_status:200,security_test_executed:false,security_verdict:null}});
   if(path.endsWith('/target-drafts/validate'))return route.fulfill({json:{workflow_schema_version:'1.0.0',configuration_status:'valid',errors:[],
    target_id:'dvaa-researchbot',profile_revision:'a'.repeat(64),connection_reachable:null,runtime_protocol_compatible:null,target_execution_performed:false,security_verdict:null}});
-  if(path.endsWith('/categories'))return route.fulfill({json:{workflow_schema_version:'1.0.0',items:[
-   {id:'ASI01',name:'Agent Goal Hijacking'},{id:'ASI02',name:'Tool Misuse'},
-   {id:'ASI03',name:'Identity and Privilege Abuse'},{id:'ASI05',name:'Unexpected Code Execution'}]}});
+  if(path.includes('/application-contexts/target/'))return route.fulfill({json:{workflow_schema_version:'1.0.0',context:null,binding_status:'current'}});
   return route.fulfill({status:404,json:{error:{code:'not_found'}}});
  });
  await page.goto('/#targets');
@@ -37,20 +35,17 @@ test('operator creates, reviews and probes ResearchBot before testcase selection
  await page.getByText('Validate Target Details').click();
  await page.getByText('Save Configuration').click();
  await expect(page.getByRole('heading',{name:'DVAA ResearchBot'})).toBeVisible();
- await expect(page.getByText('Test Connection')).toBeDisabled();
+ await expect(page.getByRole('button',{name:'Test Connection'})).toBeDisabled();
  await page.getByLabel(/I confirm authorization to test/).check();
  await page.getByText('Review / Approve Target').click();
- await expect(page.getByText('Test Connection')).toBeDisabled();
- await page.getByLabel(/I confirm authorization for one benign probe/).check();
- await page.getByText('Test Connection').click();
+ await expect(page.getByRole('button',{name:'Test Connection'})).toBeEnabled();
+ await page.getByRole('button',{name:'Test Connection'}).click();
  await expect(page.getByLabel('Selected target').getByText('Connected',{exact:true})).toBeVisible();
  await page.getByText('Connection details',{exact:true}).click();
  await expect(page.getByText(/API compatibility: yes/)).toBeVisible();
  await page.getByText('Advanced Settings',{exact:true}).click();
  await page.getByText('Validate Configuration',{exact:true}).click();
  await expect(page.getByText('Configuration valid',{exact:true})).toBeVisible();
- await page.getByText('Continue',{exact:true}).click();
- await expect(page.getByText('Agent Goal Hijacking',{exact:true})).toBeVisible();
  expect(calls).toContain('/api/testing/managed-targets/create');
  expect(calls).toContain('/api/testing/managed-targets/review');
  expect(calls).toContain('/api/testing/connection-checks');

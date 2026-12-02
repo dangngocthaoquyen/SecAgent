@@ -1028,6 +1028,23 @@ def test_reviewed_policy_target_boundary_blocks_foreign_and_live_fallback(
         }),
     )
     assert created.status_code in {200, 201}
+    created_p = created.get_json()["profile"]
+    reviewed = client.post(
+        "/api/testing/managed-targets/review",
+        base_url=BASE,
+        headers=auth,
+        data=json.dumps({
+            "target_id": created_p["id"],
+            "profile_revision": created_p["profile_revision"],
+            "policy_ref": created_p["policy_ref"],
+            "endpoint": created_p["endpoint"],
+            "protocol": created_p["protocol"],
+            "model": created_p["default_model"] or None,
+            "capabilities": created_p["capabilities"],
+            "authorization_confirmed": True,
+        }),
+    )
+    assert reviewed.status_code == 200
 
     # Standalone rule_only (use_judge=False) is retired -> HTTP 400 evaluation_mode_retired
     retired_rule = client.post(

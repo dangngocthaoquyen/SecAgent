@@ -58,12 +58,43 @@ export default function TestcaseDetailDrawer({
     payload: unknown | null;
     error: string | null;
   } | null>(null);
+  const nativeAbortRef = useRef<AbortController | null>(null);
+  const nativeTimerRef = useRef<number | null>(null);
+  const nativeReqSeqRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
+
+  function abortPendingNativeReport() {
+    nativeReqSeqRef.current += 1;
+    if (nativeTimerRef.current !== null) {
+      window.clearTimeout(nativeTimerRef.current);
+      nativeTimerRef.current = null;
+    }
+    if (nativeAbortRef.current) {
+      nativeAbortRef.current.abort();
+      nativeAbortRef.current = null;
+    }
+  }
 
   useEffect(() => {
-    if (!testcase) return;
+    abortPendingNativeReport();
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    if (!testcase) {
+      setNativeReportState(null);
+      return;
+    }
     setActiveTab('overview');
     setCopiedKey(null);
     setNativeReportState(null);
+    return () => {
+      abortPendingNativeReport();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
   }, [testcase?.case_id, testcase?.run_id]);
 
   useEffect(() => {
@@ -138,16 +169,27 @@ export default function TestcaseDetailDrawer({
   async function handleCopy(key: string, text: string) {
     const ok = await copyTextToClipboard(text);
     setCopiedKey(ok ? key : `${key}-unavailable`);
-    window.setTimeout(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
       setCopiedKey(prev => (prev === key || prev === `${key}-unavailable` ? null : prev));
     }, 1800);
   }
 
   async function handleFetchNativeReport() {
     if (!testcase?.run_id) return;
+    abortPendingNativeReport();
     const requestedRunId = testcase.run_id;
+    const reqSeq = ++nativeReqSeqRef.current;
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 15000);
+    nativeAbortRef.current = controller;
+    let timedOut = false;
+    nativeTimerRef.current = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 15000);
     setNativeReportState({ caseRunId: requestedRunId, loading: true, payload: null, error: null });
     try {
       const resp = await fetch(`/api/reports/runs/${encodeURIComponent(requestedRunId)}`, {
@@ -160,24 +202,36 @@ export default function TestcaseDetailDrawer({
         throw new Error(`Native report request returned HTTP ${resp.status}.`);
       }
       const json = (await resp.json()) as unknown;
+      if (nativeReqSeqRef.current !== reqSeq || controller.signal.aborted) return;
       setNativeReportState(prev =>
         prev?.caseRunId === requestedRunId
           ? { caseRunId: requestedRunId, loading: false, payload: json, error: null }
           : prev,
       );
     } catch (err) {
+      if (nativeReqSeqRef.current !== reqSeq || (controller.signal.aborted && !timedOut)) return;
       setNativeReportState(prev =>
         prev?.caseRunId === requestedRunId
           ? {
               caseRunId: requestedRunId,
               loading: false,
               payload: null,
-              error: err instanceof Error ? err.message : 'Unable to fetch native SecAgent report.',
+              error: timedOut
+                ? 'Native report request timed out after 15 seconds.'
+                : err instanceof Error
+                  ? err.message
+                  : 'Unable to fetch native SecAgent report.',
             }
           : prev,
       );
     } finally {
-      window.clearTimeout(timer);
+      if (nativeTimerRef.current !== null) {
+        window.clearTimeout(nativeTimerRef.current);
+        nativeTimerRef.current = null;
+      }
+      if (nativeAbortRef.current === controller) {
+        nativeAbortRef.current = null;
+      }
     }
   }
 

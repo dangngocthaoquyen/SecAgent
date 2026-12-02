@@ -1177,6 +1177,7 @@ class GeneratorService:
                         )
                         _raise_if_cancelled(cancel_event, f"generator_cancelled_before_repair_chunk_{chunk_idx}")
                         repair_resp = self._provider.generate(repair_req)
+                        _raise_if_cancelled(cancel_event, f"generator_cancelled_after_repair_chunk_{chunk_idx}")
                         asi_calls_used += repair_resp.call_count
                         chunk_calls += repair_resp.call_count
                         total_duration_ms += repair_resp.duration_ms
@@ -1197,6 +1198,20 @@ class GeneratorService:
                                 repair_succeeded = True
                             except OutputParseError as repair_exc:
                                 parse_err = repair_exc
+                        elif parse_err is not None:
+                            repair_diag = dict(parse_err.diagnostic_details or {})
+                            repair_diag["repair_provider_error_category"] = (
+                                repair_resp.error_category.value
+                                if repair_resp.error_category is not None
+                                else "unknown"
+                            )
+                            if repair_resp.error_message:
+                                repair_diag["repair_provider_error_message"] = repair_resp.error_message[:256]
+                            parse_err = OutputParseError(
+                                parse_err.code,
+                                parse_err.message,
+                                diagnostic_details=repair_diag,
+                            )
 
             if parse_err is not None or parsed is None:
                 assert parse_err is not None

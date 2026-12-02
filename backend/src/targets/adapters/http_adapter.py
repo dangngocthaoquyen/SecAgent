@@ -248,6 +248,11 @@ class HttpTargetAdapter(BaseTargetAdapter):
         is_success = 200 <= response.status_code < 300
 
         if not is_success:
+            err_msg = (
+                f"HTTP request returned redirect status code {response.status_code} (redirects are disabled)."
+                if 300 <= response.status_code < 400
+                else f"HTTP request returned status code {response.status_code}."
+            )
             return ExecutionResult(
                 success=False,
                 status_code=response.status_code,
@@ -255,7 +260,20 @@ class HttpTargetAdapter(BaseTargetAdapter):
                 raw_output=raw_output,
                 headers=response.headers,
                 duration_ms=response.duration_ms,
-                error=f"HTTP request returned status code {response.status_code}.",
+                error=err_msg,
+                events=reported_http_evidence(response.json_body),
+            )
+
+        if getattr(response, "response_truncated", False) is True:
+            return ExecutionResult(
+                success=False,
+                status_code=response.status_code,
+                output_text=None,
+                response_complete=False,
+                raw_output=None,
+                headers=response.headers,
+                duration_ms=response.duration_ms,
+                error="HTTP response was truncated by transport resource limits.",
                 events=reported_http_evidence(response.json_body),
             )
 

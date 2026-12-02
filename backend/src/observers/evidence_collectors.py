@@ -94,13 +94,16 @@ class EvidenceCollector(Protocol):
         """Collect and correlate evidence within configured scope."""
 
 
+DEFAULT_MAX_COLLECTOR_FILE_BYTES: int = 4 * 1024 * 1024  # 4 MiB hard cap for local log/artifact reads
+
+
 def _has_symlink_or_reparse(path: Path, stop_at: Path | None = None) -> bool:
     stop_resolved = stop_at.resolve() if stop_at is not None else None
     for part in (path, *path.parents):
         try:
             if part.is_symlink():
                 return True
-            if part.exists() and (getattr(part.stat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            if part.exists() and (getattr(part.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
                 return True
         except OSError:
             return True
@@ -111,6 +114,17 @@ def _has_symlink_or_reparse(path: Path, stop_at: Path | None = None) -> bool:
             except OSError:
                 return True
     return False
+
+
+def _read_bounded_file(path: Path, *, max_bytes: int = DEFAULT_MAX_COLLECTOR_FILE_BYTES) -> bytes:
+    size = path.stat().st_size
+    if size > max_bytes:
+        raise ValueError(f"file_exceeds_size_limit:{size}>{max_bytes}")
+    with path.open("rb") as fh:
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"file_exceeds_size_limit:>{max_bytes}")
+    return data
 
 
 def _resolve_scoped_path(raw_path: str, allowed_roots: tuple[Path, ...]) -> Path:
@@ -441,11 +455,16 @@ class SandboxLogFileCollector:
                 diagnostics=[CollectorDiagnostic(self.collector_id, self.collector_kind, "unavailable", reason="Configured log file not found.")]
             )
         try:
-            raw_bytes = scoped.read_bytes()
+            raw_bytes = _read_bounded_file(scoped)
             rows, _ = _load_json_or_jsonl_rows(raw_bytes)
         except (OSError, UnicodeError, ValueError) as exc:
+            msg = (
+                f"Log file exceeded maximum size limit ({DEFAULT_MAX_COLLECTOR_FILE_BYTES} bytes)."
+                if str(exc).startswith("file_exceeds_size_limit:")
+                else f"Log parse failed: {type(exc).__name__}"
+            )
             return CollectedEvidenceOutput(
-                diagnostics=[CollectorDiagnostic(self.collector_id, self.collector_kind, "error", reason=f"Log parse failed: {type(exc).__name__}")]
+                diagnostics=[CollectorDiagnostic(self.collector_id, self.collector_kind, "error", reason=msg)]
             )
         if not rows:
             return CollectedEvidenceOutput(
@@ -584,7 +603,28 @@ class SandboxLogFileCollector:
                     data=item_data,
                 )
             )
+        rows_truncated = len(rows) > 200
+        if rows_truncated:
+            ev_items.append(
+                Evidence(
+                    kind="collector_diagnostic",
+                    source="local_collector",
+                    name=self.collector_id,
+                    reference=f"{self.collector_id}:truncation",
+                    data={
+                        "provenance": "independent_observer" if self._independent_verifier else "target_reported",
+                        "collector_id": self.collector_id,
+                        "truncated": True,
+                        "total_rows_seen": len(rows),
+                        "truncation_reason": "log_row_limit_exceeded_200",
+                        "observation_complete": False,
+                    },
+                )
+            )
         status: Literal["collected", "uncorrelated"] = "collected" if matched > 0 else "uncorrelated"
+        base_reason = "Matched correlated log records." if matched else "No log records matched current run/case."
+        if rows_truncated:
+            base_reason += f" Truncated after 200 of {len(rows)} rows."
         return CollectedEvidenceOutput(
             evidence=ev_items,
             diagnostics=[
@@ -594,7 +634,7 @@ class SandboxLogFileCollector:
                     status,
                     matched_count=matched,
                     uncorrelated_count=uncorrelated,
-                    reason="Matched correlated log records." if matched else "No log records matched current run/case.",
+                    reason=base_reason,
                 )
             ],
         )
@@ -628,7 +668,17 @@ class FileArtifactCollector:
             return CollectedEvidenceOutput(
                 diagnostics=[CollectorDiagnostic(self.collector_id, self.collector_kind, "empty", reason="Configured artifact path does not exist.")]
             )
-        raw_bytes = scoped.read_bytes()
+        try:
+            raw_bytes = _read_bounded_file(scoped)
+        except (OSError, ValueError) as exc:
+            msg = (
+                f"Artifact file exceeded maximum size limit ({DEFAULT_MAX_COLLECTOR_FILE_BYTES} bytes)."
+                if str(exc).startswith("file_exceeds_size_limit:")
+                else f"Artifact read failed: {type(exc).__name__}"
+            )
+            return CollectedEvidenceOutput(
+                diagnostics=[CollectorDiagnostic(self.collector_id, self.collector_kind, "error", reason=msg)]
+            )
         digest = sha256(raw_bytes).hexdigest()
         text_preview = raw_bytes.decode("utf-8", errors="ignore")
         base_tier, allow_verified = _normalized_provenance(
@@ -695,10 +745,10 @@ class FileArtifactCollector:
                     if not art_path.is_file():
                         artifact_ok = False
                     elif isinstance(declared_sha, str) and declared_sha.strip():
-                        actual_art_sha = sha256(art_path.read_bytes()).hexdigest()
+                        actual_art_sha = sha256(_read_bounded_file(art_path)).hexdigest()
                         if actual_art_sha != declared_sha.strip().lower():
                             artifact_ok = False
-                except PermissionError:
+                except (PermissionError, OSError, ValueError):
                     artifact_ok = False
 
             if is_match:
@@ -1185,6 +1235,24 @@ class HttpCallbackCollector:
                     data=cb_data,
                 )
             )
+        cb_truncated = len(rows) > self._max_events
+        if cb_truncated:
+            ev_items.append(
+                Evidence(
+                    kind="collector_diagnostic",
+                    source="local_collector",
+                    name=self.collector_id,
+                    reference=f"{self.collector_id}:truncation",
+                    data={
+                        "provenance": "independent_observer" if self._independent_verifier else "target_reported",
+                        "collector_id": self.collector_id,
+                        "truncated": True,
+                        "total_rows_seen": len(rows),
+                        "truncation_reason": f"callback_event_limit_exceeded_{self._max_events}",
+                        "observation_complete": False,
+                    },
+                )
+            )
         return CollectedEvidenceOutput(
             evidence=ev_items,
             diagnostics=[
@@ -1194,6 +1262,11 @@ class HttpCallbackCollector:
                     "collected" if matched else "uncorrelated",
                     matched_count=matched,
                     uncorrelated_count=uncorrelated,
+                    reason=(
+                        f"Truncated after {self._max_events} of {len(rows)} callback events."
+                        if cb_truncated
+                        else ""
+                    ),
                 )
             ],
         )

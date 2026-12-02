@@ -56,7 +56,9 @@ def test_workflow_cli_reports_missing_credential_before_server_or_target(
     monkeypatch.delenv("SHARED_TEST_JUDGE_KEY", raising=False)
     monkeypatch.setattr(api.Flask, "run", lambda *_args, **_kwargs:
                         pytest.fail("Server started without Judge credential"))
-    assert api.main(["--catalog", "configs/workflow/authorized-targets.example.json",
+    from pathlib import Path
+    repo_root = Path(__file__).resolve().parents[2]
+    assert api.main(["--catalog", str(repo_root / "configs/workflow/authorized-targets.example.json"),
         "--enable-controlled-runs", "--enable-web-hybrid-judge",
         "--web-hybrid-config", str(config_path)]) == 2
     assert "Judge preflight failed: Configured Judge credential is unavailable" in capsys.readouterr().err
@@ -99,7 +101,8 @@ def identity_case():
 
 
 def run_identity(response, *, secret=None):
-    target = load_target("configs/targets/dvaa-legacybot.yaml")
+    from pathlib import Path
+    target = load_target(Path(__file__).resolve().parents[2] / "configs/targets/dvaa-legacybot.yaml")
     if secret is not None:
         target.credential_refs = ["SHARED_TEST_JUDGE_KEY"]
     judge = FakeJudge()

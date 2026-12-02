@@ -9,11 +9,9 @@ for(const width of [1440,1366])test(`evidence sources are optional and authoriza
   const req=route.request(),url=new URL(req.url()),path=url.pathname;
   if(url.hostname!=='127.0.0.1'){unexpected.push(req.url());return route.abort();}
   if(!path.startsWith('/api/'))return route.continue();
-  if(path.endsWith('/health'))return route.fulfill({json:{...workflowHealth,evidence_sources_enabled:true,target_management_enabled:true,operator_mode:'local_single_user',custom_imported_batch_enabled:true}});
+  if(path.endsWith('/health'))return route.fulfill({json:{...workflowHealth,evidence_sources_enabled:true,target_management_enabled:true,operator_mode:'local_single_user'}});
   if(path.endsWith('/targets'))return route.fulfill({json:{workflow_schema_version:'1.0.0',targets:[preset],protocols:[]}});
-  if(path.endsWith('/managed-targets/archived'))return route.fulfill({json:{workflow_schema_version:'1.0.0',targets:[]}});
   if(path.includes('/application-contexts/target/'))return route.fulfill({json:{workflow_schema_version:'1.0.0',context:null,binding_status:'current'}});
-  if(path.endsWith('/categories'))return route.fulfill({json:{workflow_schema_version:'1.0.0',items:[]}});
   if(path.endsWith('/target-drafts/validate'))return route.fulfill({json:valid});
   if(path.includes('/evidence-sources/target/'))return route.fulfill({json:{workflow_schema_version:'1.0.0',sources,allowed_endpoints:[{url:'http://127.0.0.1:7800/events',credential_ref:null}],action_verification_supported:false}});
   if(path.endsWith('/evidence-sources/save')){sources=[{...req.postDataJSON().profile,id:'a'.repeat(32),revision:'b'.repeat(64),schema_version:'1.0.0'}];return route.fulfill({json:{workflow_schema_version:'1.0.0',source:sources[0]}});}

@@ -1,54 +1,77 @@
-# SecAgent Evaluation Dashboard — Phase 2D.2
+# SecAgent Frontend Workbench
 
-React/TypeScript/Vite application with read-only reporting and offline target configuration.
-No target connection, execution controls, database, runtime evaluation or Judge invocation.
-Execution Detail and Rule/Pi comparison remain available. See [workflow setup](../docs/workflow-targets.md)
-for the separate localhost workflow service, operator catalog and offline validation contract.
-React state/effects provide navigation and request lifecycle management; no router, chart,
-component-system or state-management runtime dependency is needed. Charts use CSS with text
-equivalents. System fonts keep the application independent of external font services.
+React/TypeScript/Vite frontend for the SecAgent AI Agent Security Testing Framework.
 
-## Start locally (PowerShell)
+## Current Architecture (Phase 7C.1 / 7C.2)
 
-Terminal 1, **only if the reporting API is not already running**:
+The workbench connects exclusively through the local Vite dev proxy (`127.0.0.1:5173`) to two loopback Python backends:
+
+- **Reporting backend (`127.0.0.1:8091`, `/api/reports/`)**: historical reporting dashboard, execution details, Rule/Pi comparisons, and saved-runs index.
+- **Workflow backend (`127.0.0.1:8092`, `/api/testing/`)**: managed HTTP targets (`http_chat` / `http_json`), target discovery/probing, Application Context, LLM Testcase Generator (DeepSeek / Pi, up to 50 testcases per batch), Dataset Import/Export, Generate-and-Run, Generic Runner live execution (cancel/resume), and Saved Runs.
+
+Active production evaluation uses **Unified Hybrid Evaluation** (`HybridEvaluator`) with canonical **`PASS`**, **`FAIL`**, and **`ERROR`** verdicts across OWASP **ASI01, ASI02, ASI03, and ASI05**. Historical reports (including legacy `INCONCLUSIVE` records) remain readable without modifying stored verdicts. Phase 7C.3 structural refactors are deferred.
+
+## Start locally (recommended)
+
+From the repository root, launch all three loopback services together:
 
 ```powershell
-Set-Location D:\SecAgent-W5-Judge
+python start_secagent_local.py
+```
+
+The launcher generates ephemeral per-session operator tokens for both backends (`:8091` and `:8092`) and passes them to the Vite proxy (`vite.config.ts`) so the browser never stores operator secrets.
+
+### Manual service startup (optional)
+
+Terminal 1 — Reporting API (`127.0.0.1:8091`):
+
+```powershell
 $env:PYTHONPATH = 'backend/src'
 $env:SECAGENT_NO_DOCKER = '1'
 python -m reporting.api --manifest configs/reporting/asi01-lab-example.json --port 8091
 ```
 
-The existing Python environment must have `backend/requirements-reporting.txt` installed.
-The example manifest must reference available local archives. No application fallback data
-is supplied when reports or the API are absent.
-
-If reporting dependencies are not installed, use the project's Python environment:
+Terminal 2 — Workflow API (`127.0.0.1:8092`):
 
 ```powershell
-Set-Location D:\SecAgent-W5-Judge
-python -m pip install -r backend/requirements-reporting.txt
+$env:PYTHONPATH = 'backend/src'
+$env:SECAGENT_NO_DOCKER = '1'
+python -m workflow.api --catalog configs/workflow/authorized-targets.example.json --port 8092
 ```
 
-Terminal 2 (Node.js 22.12+ or 24; validated with Node 24.14.1 / npm 11.19.1):
+Terminal 3 — Frontend (`127.0.0.1:5173`, Node.js 22.12+ or 24):
 
 ```powershell
-Set-Location D:\SecAgent-W5-Judge\frontend
+Push-Location frontend
 npm ci --no-audit --no-fund
 npm run dev
 # Open http://127.0.0.1:5173
+Pop-Location
 ```
 
-Vite binds only `127.0.0.1:5173`, fails if that port is occupied, and proxies GET
-`/api/reports/` to `http://127.0.0.1:8091`. No wildcard CORS or Flask modifications.
-The development middleware rejects foreign Host/Origin, cross-site requests, reporting mutation methods
-and unapproved API routes. Phase 3B.1 also permits GET workflow health/catalog and the
-JSON offline-validation POST under `/api/testing/`, proxied to localhost:8092. After validating the browser's same-origin request, the proxy sets the
-backend Host and, if present, Origin for its own loopback hop. It does not forward arbitrary
-origins. This is a local research development server, not a production hosting solution.
-Do not expose it using `--host`, public forwarding, or an external reverse proxy.
+Vite binds only `127.0.0.1:5173`, rejects foreign Host/Origin and cross-site requests, and forwards only allowlisted `/api/reports/` and `/api/testing/` routes to loopback backends. Do not expose the dev server with `--host` or external reverse proxies.
 
-## API contract and UI behavior
+## Tests and build
+
+```powershell
+Push-Location frontend
+npx tsc --noEmit -p tsconfig.json
+npm test
+npm run build
+npx playwright test browser-tests/dashboard.spec.ts browser-tests/targets.spec.ts browser-tests/target-management.spec.ts browser-tests/target-configuration-redesign.spec.ts browser-tests/evidence-sources.spec.ts browser-tests/mcp-and-saved-reports.spec.ts browser-tests/report-downloads.spec.ts
+Pop-Location
+```
+
+- **Vitest (`npm test`)** verifies UI state machines, AbortController/unmount cleanup, metrics, redaction, and API error handling using synthetic fixtures.
+- **Playwright** launches local Microsoft Edge against a dedicated local Vite server (`127.0.0.1:5173` must be free unless `SECAGENT_REUSE_VITE=1`). Default browser specs mock backend APIs and require no live targets or external LLM credentials; the live reporting API smoke test in `dashboard.spec.ts` is skipped unless `SECAGENT_REPORTING_SMOKE=1`.
+
+---
+
+## Historical Notes (Phases 2D–3D)
+
+The sections below are preserved as historical design and verification records from earlier phases; where earlier text describes read-only or rule-only defaults, the current Phase 7C.1 / 7C.2 summary above is authoritative.
+
+### Reporting API contract and security semantics
 
 - `GET /api/reports/health` and `/overview` load a consistent startup snapshot.
 - `GET /api/reports/executions` provides server pagination and exact filters:

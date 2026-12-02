@@ -181,7 +181,7 @@ export default function SavedRuns({
     setGenericError('');
     setGenericLoading(true);
     testingApi
-      .listGenericRuns(operatorSecret, '')
+      .listGenericRuns(operatorSecret, '', controller.signal)
       .then(runs => {
         if (controller.signal.aborted || genericRequestSeqRef.current !== reqSeq) return;
         if (Array.isArray(runs)) {
@@ -256,11 +256,6 @@ export default function SavedRuns({
             Number(lg.evaluation_summary?.error_count ?? lg.verdict_counts?.ERROR ?? 0) ||
             Number(lg.evaluation_summary?.technical_failure_count ?? 0);
           if (errCount <= 0) return false;
-        } else if (filters.verdict === 'TECHNICAL_FAILURE') {
-          const tfCount =
-            Number(lg.evaluation_summary?.technical_failure_count ?? 0) ||
-            Number(lg.verdict_counts?.ERROR ?? 0);
-          if (tfCount <= 0) return false;
         } else if (!(Number(lg.verdict_counts?.[filters.verdict] ?? 0) > 0)) {
           return false;
         }
@@ -272,8 +267,13 @@ export default function SavedRuns({
     });
   }, [logicalScans, filters]);
 
+  const detailAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => { detailAbortRef.current?.abort(); }, []);
+
   async function toggleExpandRun(runId: string) {
     const reqSeq = ++detailRequestSeqRef.current;
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
     if (expandedRunId === runId) {
       setExpandedRunId('');
       setExpandedRunDetail(null);
@@ -281,13 +281,15 @@ export default function SavedRuns({
       setLoadingRunDetail(false);
       return;
     }
+    const ctrl = new AbortController();
+    detailAbortRef.current = ctrl;
     setExpandedRunId(runId);
     setExpandedRunDetail(null);
     setExpandedRunError('');
     setLoadingRunDetail(true);
     try {
-      const detail = await testingApi.getGenericRun(runId, operatorSecret, '');
-      if (detailRequestSeqRef.current !== reqSeq) return;
+      const detail = await testingApi.getGenericRun(runId, operatorSecret, '', ctrl.signal);
+      if (detailRequestSeqRef.current !== reqSeq || ctrl.signal.aborted) return;
       if (detail.generic_run_id !== runId) {
         setExpandedRunDetail(null);
         setExpandedRunError('Returned scan run record did not match requested Run ID.');
@@ -295,7 +297,7 @@ export default function SavedRuns({
       }
       setExpandedRunDetail(detail);
     } catch (e) {
-      if (detailRequestSeqRef.current !== reqSeq) return;
+      if (detailRequestSeqRef.current !== reqSeq || ctrl.signal.aborted) return;
       const msg = e instanceof Error ? e.message : '';
       if (isOperatorAuthError(msg)) {
         clearGenericRunsState(true, operatorSecret ? 'Operator authentication rejected.' : '');
@@ -305,7 +307,8 @@ export default function SavedRuns({
         setExpandedRunDetail(null);
       }
     } finally {
-      if (detailRequestSeqRef.current === reqSeq) {
+      if (detailAbortRef.current === ctrl) detailAbortRef.current = null;
+      if (detailRequestSeqRef.current === reqSeq && !ctrl.signal.aborted) {
         setLoadingRunDetail(false);
       }
     }

@@ -4,6 +4,7 @@ from contextlib import nullcontext
 import json
 from pathlib import Path
 import shutil
+import stat
 from typing import Any, Literal
 
 from flask import jsonify, request
@@ -20,7 +21,32 @@ from workflow.management import (
     SaveProfile,
 )
 from workflow.models import ClosedModel, ConnectionCheckRequest, Identifier, SessionCredentialRef, TargetDraft
+from workflow.persistence import write_atomic_bytes
 from workflow.session_credentials import SessionCredentialError, canonical_bound_origin
+
+
+_MAX_DELETE_ROLLBACK_BYTES = 64 * 1024 * 1024
+
+
+def _is_symlink_or_reparse(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        st = path.lstat()
+        return bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _assert_tree_no_symlinks(path: Path) -> None:
+    if _is_symlink_or_reparse(path):
+        raise ValueError("symlink_rejected")
+    if path.is_dir():
+        for entry in path.rglob("*"):
+            if _is_symlink_or_reparse(entry):
+                raise ValueError("symlink_rejected")
 
 
 class LocalProbeRequest(ConnectionCheckRequest):
@@ -72,6 +98,31 @@ def register_target_routes(app, ctx) -> None:
             return fail("operator_authentication_required", 403)
         return None
 
+    def _has_active_run(target_id: str | None = None, *, endpoint: str | None = None) -> bool:
+        gen_svc = getattr(ctx, "generic_run_service", None)
+        if dispatcher and dispatcher._active:
+            return True
+        if gen_svc is not None:
+            if target_id is not None and gen_svc.is_active_for_target(target_id):
+                return True
+            target_locks = getattr(gen_svc, "target_locks", None)
+            if target_locks is not None:
+                if target_id is None and endpoint is None:
+                    if target_locks.has_active_reservations():
+                        return True
+                else:
+                    if endpoint is None and target_id is not None:
+                        preset_obj = getattr(catalog, "_targets", {}).get(target_id)
+                        endpoint = getattr(preset_obj, "endpoint", None) if preset_obj is not None else None
+                    if target_locks.is_reserved(target_id=target_id, endpoint=endpoint):
+                        return True
+            if target_id is None and (
+                bool(getattr(gen_svc, "_active_target_counts", None))
+                or bool(getattr(gen_svc, "_live_target_reservations", None))
+            ):
+                return True
+        return False
+
     @app.get("/api/testing/targets")
     def targets():
         rows = catalog.public_targets()
@@ -118,9 +169,9 @@ def register_target_routes(app, ctx) -> None:
         except (ValueError, TypeError, ValidationError):
             return fail("invalid_connection_selection", 400)
         with admin_lock, dispatcher._lock if dispatcher else nullcontext():
-            if dispatcher and dispatcher._active:
-                return fail("run_active", 409)
             preset = catalog._targets.get(selection.target_id)
+            if _has_active_run(selection.target_id, endpoint=getattr(preset, "endpoint", None) if preset else None):
+                return fail("run_active", 409)
             # Generic HTTP JSON POST probes can trigger target actions, so require
             # explicit per-probe authorization and exact endpoint binding even for
             # already-reviewed profiles (both local_single_user and authenticated modes).
@@ -201,7 +252,13 @@ def register_target_routes(app, ctx) -> None:
         try:
             selection = CollectEvidenceSource.model_validate(read_json(request.get_data()))
             with admin_lock, (dispatcher._lock if dispatcher else nullcontext()):
-                if dispatcher and dispatcher._active:
+                src_target_id: str | None = None
+                try:
+                    src_obj = evidence_sources.get(selection.source_id)
+                    src_target_id = getattr(src_obj, "target_id", None)
+                except EvidenceSourceError:
+                    src_target_id = None
+                if _has_active_run(src_target_id):
                     return fail("active_run_blocks_source_collection", 409)
                 capture = evidence_sources.collect(
                     selection.source_id, selection.expected_revision, selection.authorization_confirmed
@@ -363,12 +420,13 @@ def register_target_routes(app, ctx) -> None:
         purged_grant_ids: set[str] = set()
 
         runs_root = getattr(gen_svc, "runs_root", None)
+        purged_generic_run_ids: set[str] = set()
         if isinstance(runs_root, Path) and runs_root.is_dir():
             for run_dir in sorted(runs_root.iterdir()):
-                if not run_dir.is_dir():
+                if _is_symlink_or_reparse(run_dir) or not run_dir.is_dir() or run_dir.name == "submissions":
                     continue
                 rec_file = run_dir / "generic-run.json"
-                if rec_file.is_file():
+                if not _is_symlink_or_reparse(rec_file) and rec_file.is_file():
                     try:
                         doc = json.loads(rec_file.read_text(encoding="utf-8"))
                     except Exception:
@@ -376,9 +434,34 @@ def register_target_routes(app, ctx) -> None:
                     if isinstance(doc, dict) and doc.get("target_id") == target_id:
                         targets_to_purge.append(("dir", run_dir))
                         counts["scan_runs"] += 1
+                        purged_generic_run_ids.add(run_dir.name)
+                        if isinstance(doc.get("generic_run_id"), str):
+                            purged_generic_run_ids.add(doc["generic_run_id"])
                         for case_row in doc.get("cases") or []:
                             if isinstance(case_row, dict) and isinstance(case_row.get("run_id"), str):
                                 purged_run_ids.add(case_row["run_id"])
+            submissions_dir = runs_root / "submissions"
+            if purged_generic_run_ids and not _is_symlink_or_reparse(submissions_dir) and submissions_dir.is_dir():
+                for sub_file in sorted(submissions_dir.glob("*.json")):
+                    if _is_symlink_or_reparse(sub_file) or not sub_file.is_file():
+                        continue
+                    try:
+                        sub_doc = json.loads(sub_file.read_text(encoding="utf-8"))
+                    except Exception:
+                        continue
+                    if isinstance(sub_doc, dict) and sub_doc.get("generic_run_id") in purged_generic_run_ids:
+                        targets_to_purge.append(("file", sub_file))
+            wf_dir = runs_root.parent / "generator-workflows"
+            if not _is_symlink_or_reparse(wf_dir) and wf_dir.is_dir():
+                for wf_entry in sorted(wf_dir.glob("*.json")):
+                    if _is_symlink_or_reparse(wf_entry) or not wf_entry.is_file():
+                        continue
+                    try:
+                        wf_doc = json.loads(wf_entry.read_text(encoding="utf-8"))
+                    except Exception:
+                        continue
+                    if isinstance(wf_doc, dict) and wf_doc.get("target_id") == target_id:
+                        targets_to_purge.append(("file", wf_entry))
 
         ctrl_roots: list[Path] = []
         for candidate_root in (
@@ -479,6 +562,7 @@ def register_target_routes(app, ctx) -> None:
         return targets_to_purge, counts
 
     def _remove_artifact_entry(kind: str, path: Path) -> None:
+        _assert_tree_no_symlinks(path)
         if kind == "file":
             if path.exists():
                 path.unlink()
@@ -504,9 +588,7 @@ def register_target_routes(app, ctx) -> None:
             catalog._lock,
             gen_lock if gen_lock is not None else nullcontext(),
         ):
-            if dispatcher and dispatcher._active:
-                return fail("run_active", 409)
-            if gen_svc is not None and gen_svc.is_active_for_target(item.target_id):
+            if _has_active_run(item.target_id):
                 return fail("run_active", 409)
 
             existing_target = catalog._targets.get(item.target_id)
@@ -529,15 +611,33 @@ def register_target_routes(app, ctx) -> None:
             prev_dispatcher_policy = getattr(dispatcher, "policy", None) if dispatcher is not None else None
             artifacts, purged_counts = _collect_target_artifacts(item.target_id)
 
-            # Snapshot every file to be deleted in memory for best-effort in-process exception rollback
+            # Preflight the complete snapshot before changing the catalog or removing artifacts.
             file_backups: list[tuple[Path, bytes]] = []
-            for kind, path in artifacts:
-                if kind == "file" and path.is_file():
-                    file_backups.append((path, path.read_bytes()))
-                elif kind == "dir" and path.is_dir():
-                    for sub in sorted(path.rglob("*")):
-                        if sub.is_file():
-                            file_backups.append((sub, sub.read_bytes()))
+            backup_total_bytes = 0
+            try:
+                backup_paths: list[tuple[Path, int]] = []
+                for kind, path in artifacts:
+                    _assert_tree_no_symlinks(path)
+                    if kind == "file" and path.is_file():
+                        files = [path]
+                    elif kind == "dir" and path.is_dir():
+                        files = [sub for sub in sorted(path.rglob("*")) if sub.is_file()]
+                    else:
+                        files = []
+                    for file_path in files:
+                        file_size = file_path.stat().st_size
+                        if file_size > _MAX_DELETE_ROLLBACK_BYTES - backup_total_bytes:
+                            return fail("delete_target_rejected", 409)
+                        backup_paths.append((file_path, file_size))
+                        backup_total_bytes += file_size
+                for file_path, file_size in backup_paths:
+                    with file_path.open("rb") as source:
+                        raw_b = source.read(file_size + 1)
+                    if len(raw_b) != file_size:
+                        return fail("delete_target_rejected", 409)
+                    file_backups.append((file_path, raw_b))
+            except (ValueError, OSError):
+                return fail("delete_target_rejected", 409)
 
             try:
                 active_targets = catalog.delete_target(item)
@@ -554,12 +654,12 @@ def register_target_routes(app, ctx) -> None:
             except Exception as exc:
                 # Best-effort in-process rollback: restore catalog state, legacy backup, in-memory state, and backed-up artifacts
                 if prev_state_bytes is not None:
-                    catalog.state_file.write_bytes(prev_state_bytes)
+                    write_atomic_bytes(catalog.state_file, prev_state_bytes)
                 elif catalog.state_file.exists():
                     catalog.state_file.unlink()
                 if isinstance(legacy_backup_path, Path):
                     if prev_legacy_backup_bytes is not None:
-                        legacy_backup_path.write_bytes(prev_legacy_backup_bytes)
+                        write_atomic_bytes(legacy_backup_path, prev_legacy_backup_bytes)
                     elif legacy_backup_path.exists():
                         legacy_backup_path.unlink()
                 catalog._install(prev_state)
@@ -567,7 +667,7 @@ def register_target_routes(app, ctx) -> None:
                     dispatcher.policy = prev_dispatcher_policy
                 for path, raw_bytes in file_backups:
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(raw_bytes)
+                    write_atomic_bytes(path, raw_bytes)
                 err_code = "legacy_backup_corrupted" if isinstance(exc, CatalogError) and str(exc) == "legacy_backup_corrupted" else "delete_target_rejected"
                 return fail(err_code, 409)
 
@@ -616,7 +716,7 @@ def register_target_routes(app, ctx) -> None:
         try:
             item = DiscoveryRequest.model_validate(read_json(request.get_data()))
             with admin_lock, dispatcher._lock if dispatcher else nullcontext():
-                if dispatcher and dispatcher._active:
+                if _has_active_run(endpoint=item.url):
                     return fail("run_active", 409)
                 result = discovery.discover(
                     item,
@@ -649,20 +749,6 @@ def register_target_routes(app, ctx) -> None:
             return jsonify(discovery.load(discovery_id))
         except DiscoveryError as exc:
             return fail(exc.code, 404)
-
-    def _has_active_run(target_id: str | None = None) -> bool:
-        gen_svc = getattr(ctx, "generic_run_service", None)
-        if dispatcher and dispatcher._active:
-            return True
-        if gen_svc is not None:
-            if target_id is not None and gen_svc.is_active_for_target(target_id):
-                return True
-            if target_id is None and (
-                bool(getattr(gen_svc, "_active_target_counts", None))
-                or bool(getattr(gen_svc, "_live_target_reservations", None))
-            ):
-                return True
-        return False
 
     @app.post("/api/testing/managed-targets/session-credentials")
     def managed_set_session_credential():
@@ -790,7 +876,7 @@ def register_target_routes(app, ctx) -> None:
         try:
             item = DiscoveryProbeRequest.model_validate(read_json(request.get_data()))
             with admin_lock, dispatcher._lock if dispatcher else nullcontext():
-                if dispatcher and dispatcher._active:
+                if _has_active_run(item.profile.id, endpoint=item.profile.endpoint):
                     return fail("run_active", 409)
                 discovery.validate_association(
                     item.discovery_id,
@@ -981,7 +1067,7 @@ def register_target_routes(app, ctx) -> None:
                         catalog.session_credentials.restore_record(prev_session_ref, prev_ref_snapshot)
                     if prev_state is not None:
                         if prev_state_bytes is not None:
-                            catalog.state_file.write_bytes(prev_state_bytes)
+                            write_atomic_bytes(catalog.state_file, prev_state_bytes)
                         elif catalog.state_file.exists():
                             catalog.state_file.unlink()
                         catalog._install(prev_state)

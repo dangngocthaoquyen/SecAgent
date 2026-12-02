@@ -626,7 +626,7 @@ def test_rc09_readiness_clean_ready_and_retry_after_backoff(tmp_path: Path) -> N
 def test_rc12_skill_lf_selected_hash_and_secagent_revision(tmp_path: Path) -> None:
     root_lf = tmp_path / "lf"
     root_crlf = tmp_path / "crlf"
-    src_sec = Path("evaluator_skills/security")
+    src_sec = Path(__file__).resolve().parents[2] / "evaluator_skills/security"
     for dst, eol in ((root_lf, "\n"), (root_crlf, "\r\n")):
         for md in src_sec.rglob("*.md"):
             rel = md.relative_to(src_sec)
