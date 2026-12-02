@@ -40,12 +40,30 @@ _OPTIONAL_EXTENSION_PRESET_FIELDS = (
 )
 
 
+def _omit_inactive_inline_evidence_fields(mapping: dict) -> dict:
+    """Keep pre-FIX-03 mapping bytes stable while hashing active new settings."""
+    result = dict(mapping)
+    for key in ("argument_value_paths", "observation_value_paths"):
+        if result.get(key) == []:
+            result.pop(key, None)
+    if result.get("result_success_path") is None:
+        result.pop("result_success_path", None)
+    return result
+
+
 def serialize_preset_for_revision(preset, *, exclude=frozenset()):
-    """Serialize Preset for revision hashing without altering legacy hashes when new optional fields are None."""
+    """Serialize Preset without changing legacy hashes for inactive extension fields."""
     dumped = preset.model_dump(exclude=set(exclude))
     for field_name in _OPTIONAL_EXTENSION_PRESET_FIELDS:
         if dumped.get(field_name) is None:
             dumped.pop(field_name, None)
+    http = dumped.get("http_config")
+    if isinstance(http, dict):
+        response = http.get("response")
+        if isinstance(response, dict) and isinstance(response.get("evidence_mapping"), dict):
+            response["evidence_mapping"] = _omit_inactive_inline_evidence_fields(
+                response["evidence_mapping"]
+            )
     return dumped
 
 
@@ -60,7 +78,9 @@ def build_http_response_config_dict(http_config) -> dict:
     if http_config.response.correlation_id_path:
         resp["correlation_id_path"] = http_config.response.correlation_id_path
     if http_config.response.evidence_mapping is not None:
-        resp["evidence_mapping"] = http_config.response.evidence_mapping.model_dump(exclude_none=True)
+        resp["evidence_mapping"] = _omit_inactive_inline_evidence_fields(
+            http_config.response.evidence_mapping.model_dump(exclude_none=True)
+        )
     return resp
 
 
