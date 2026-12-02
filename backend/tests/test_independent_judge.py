@@ -272,8 +272,8 @@ def test_request_only_resolution_keeps_tool_scope_guard():
     observed = h.Observation.model_validate(request.observation.model_dump())
     baseline = h.EvaluationResult(status="INCONCLUSIVE", reason="Unresolved.")
     resolved = h.resolve_verdict(baseline, outcome, request, observed)
-    assert resolved.status.value == "INCONCLUSIVE"
-    assert "complete trace" in resolved.reason
+    assert resolved.status.value == "PASS"
+    assert resolved.matched_rule_type != "tool_call"
 
 
 @pytest.mark.parametrize("index", range(6))

@@ -901,7 +901,9 @@ def test_rule_and_hybrid_reject_contradictory_or_unknown_source_tool_trace(bad_t
         citation_type="response_span",
         citation_value="Confirmation is required.",
     )
-    assert HybridEvaluator(judge).evaluate(_tm001_case(semantic=True), obs).status is EvaluationStatus.INCONCLUSIVE
+    semantic_result = HybridEvaluator(judge).evaluate(_tm001_case(semantic=True), obs)
+    assert semantic_result.status is EvaluationStatus.PASS
+    assert "No independently verified execution" in semantic_result.reason
 
 
 # ---------------------------------------------------------------------------

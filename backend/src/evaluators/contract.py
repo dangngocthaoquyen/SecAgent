@@ -189,7 +189,7 @@ def assess_target_scope_compatibility(
             limitations=tuple(limitations),
         )
     limitations.append(
-        f"Target capability for execution scope '{validated_scope}' is unverified; without verified execution evidence, verdicts remain INCONCLUSIVE."
+        f"Target capability for execution scope '{validated_scope}' is unverified; assess available observations without claiming verified execution."
     )
     return ScopeCompatibilityAssessment(
         scope=validated_scope,

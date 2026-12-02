@@ -7,6 +7,9 @@ export type HttpInlineEvidenceMapping = {
   decision?: string|null;
   status?: string|null;
   observation?: string|null;
+  argument_value_paths?: string[];
+  observation_value_paths?: string[];
+  result_success_path?: string|null;
   timestamp?: string|null;
   max_events?: number;
 };

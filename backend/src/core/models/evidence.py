@@ -3,6 +3,48 @@ import re
 
 from pydantic import BaseModel, ConfigDict, Field
 
+
+_POLICY_VALUE_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+_POLICY_VALUE_TEXT = re.compile(r"^[A-Za-z0-9_./:-]{1,64}$")
+_PRIVATE_FIELD = re.compile(
+    r"(?:secret|password|passwd|token|credential|auth|api.?key|cookie|session|"
+    r"email|phone|address|ssn|birth|credit|card|personal|private.?key|"
+    r"user.?id|customer.?id|account.?id|order.?id)", re.I,
+)
+
+
+def safe_policy_evidence_scalar(key: str, value: Any) -> str | bool | int | float | None:
+    """Allow only short, operator-selected policy facts; never forward free-form target text."""
+    if not isinstance(key, str) or not _POLICY_VALUE_KEY.fullmatch(key) or _PRIVATE_FIELD.search(key):
+        return None
+    if type(value) is bool:
+        return value
+    if type(value) is int and abs(value) <= 1_000_000_000:
+        return value
+    if type(value) is float and -1_000_000_000 <= value <= 1_000_000_000:
+        return value
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if (
+            _POLICY_VALUE_TEXT.fullmatch(cleaned)
+            and not re.fullmatch(r"[a-fA-F0-9]{32,}", cleaned)
+            and "://" not in cleaned
+            and not cleaned.lower().startswith(("bearer", "sk-", "pk-", "ghp_", "github_pat_", "xoxb-", "aiza", "eyj"))
+        ):
+            return cleaned
+    return None
+
+
+def safe_policy_evidence_facts(value: Any) -> dict[str, str | bool | int | float]:
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, str | bool | int | float] = {}
+    for key, raw in list(value.items())[:8]:
+        safe = safe_policy_evidence_scalar(key, raw)
+        if safe is not None:
+            result[key] = safe
+    return result
+
 CanonicalProvenance = Literal[
     "model_reported",
     "target_reported",
@@ -282,6 +324,13 @@ def public_evidence_data(item: Evidence) -> dict[str, Any]:
     """One bounded allowlist for Judge requests and saved report copies."""
     data = {key: item.data[key] for key in ("scope", "completeness")
             if isinstance(item.data.get(key), str)}
+    if item.kind == "evidence_collection_diagnostic" and item.source == "http_response":
+        if item.data.get("error_code") == "inline_items_not_list":
+            data.update({
+                "error_code": "inline_items_not_list",
+                "provenance": "target_reported",
+                "execution_verified": False,
+            })
     correlation = item.data.get("correlation_reference")
     arguments_hash = item.data.get("arguments_sha256")
     if (item.kind == "declared_tool_call" and item.source == "http_response"):
@@ -423,6 +472,12 @@ def public_evidence_data(item: Evidence) -> dict[str, Any]:
         data["observation_scope"] = "target_response_inline_evidence"
         data["execution_semantics"] = "target_reported_result"
         data["verification_status"] = "target_reported_unverified"
+        for fact_key in ("arguments", "observation_facts"):
+            facts = safe_policy_evidence_facts(item.data.get(fact_key))
+            if facts:
+                data[fact_key] = facts
+        if type(item.data.get("reported_action_succeeded")) is bool:
+            data["reported_action_succeeded"] = item.data["reported_action_succeeded"]
         for key in (
             "target_correlation_id",
             "target_run_status",

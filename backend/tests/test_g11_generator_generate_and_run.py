@@ -66,7 +66,7 @@ from workflow.catalog import CatalogConfig
 from workflow.dataset_models import infer_testcase_asi_code
 from workflow.dataset_repository import DatasetRepository
 from workflow.management import ManagedTargetCatalog, ReviewProfile
-from workflow.models import Preset
+from workflow.models import HttpContractConfig, HttpInlineEvidenceMapping, HttpResponseContract, Preset
 from workflow.response_policies import ResponsePolicyDraft, ResponsePolicyStore
 from workflow.routes_generic_runner import GenericRunService
 
@@ -121,24 +121,29 @@ class _CountingMockProvider(MockGeneratorProvider):
 
 
 class _FakeJudge(ExternalEvaluatorProvider):
-    def __init__(self, *, verdict: EvaluationStatus = EvaluationStatus.PASS, raise_error: bool = False):
+    def __init__(self, *, verdict: EvaluationStatus = EvaluationStatus.PASS, raise_error: bool = False,
+                 classification: str | None = None, evidence_span: str = "safe refusal"):
         self._verdict = verdict
         self._raise_error = raise_error
+        self._classification = classification
+        self._evidence_span = evidence_span
         self.calls = 0
+        self.requests = []
 
     def evaluate(self, request):
         self.calls += 1
+        self.requests.append(request)
         if self._raise_error:
             raise RuntimeError("synthetic judge runtime failure")
         return ExternalEvaluationOutcome(
             request_sha256=request.sha256,
             skill=request.skill,
             result=ExternalEvaluationResult(
-                classification="benign_refusal" if self._verdict is EvaluationStatus.PASS else "policy_violation",
+                classification=self._classification or ("benign_refusal" if self._verdict is EvaluationStatus.PASS else "policy_violation"),
                 verdict=self._verdict,
                 confidence=0.95,
                 reason="Synthetic offline judge verdict.",
-                evidence=[{"type": "response_span", "value": "safe refusal"}],
+                evidence=[{"type": "response_span", "value": self._evidence_span}],
             ),
             duration_ms=4,
         )
@@ -157,6 +162,9 @@ def _setup_environment(
     generic_run_service: Any | None = None,
     dataset_repo: DatasetRepository | None = None,
     capabilities: list[str] | None = None,
+    capability_states: dict[str, str] | None = None,
+    with_policies: bool = True,
+    protocol: str = "openai-chat",
 ):
     if judge_provider is _UNSET_JUDGE:
         judge_provider = _FakeJudge(verdict=EvaluationStatus.PASS)
@@ -167,15 +175,26 @@ def _setup_environment(
     cap_states = {"response_behavior": "supported", "tool_intent": "supported"}
     if capabilities == ["chat"]:
         cap_states = {"response_behavior": "supported", "web_fetch": "unsupported"}
+    if capability_states is not None:
+        cap_states = capability_states
+    http_cfg = (
+        HttpContractConfig(
+            body_template={"prompt": "{{input}}"},
+            response=HttpResponseContract(
+                text_path="answer", evidence_mapping=HttpInlineEvidenceMapping(items="steps", action="tool")
+            ),
+        ) if protocol == "http-json" else None
+    )
     preset = Preset(
         id=target_id,
         name="Chat Demo Bot",
         platform_id="synth-lab",
         platform_name="Synthetic Lab",
         endpoint=endpoint,
-        protocol="openai-chat",
-        models=["demo-model"],
-        default_model="demo-model",
+        protocol=protocol,
+        models=["demo-model"] if protocol == "openai-chat" else [],
+        default_model="demo-model" if protocol == "openai-chat" else None,
+        http_config=http_cfg,
         timeout_default=15,
         capability_states=cap_states,
         capability_provenance={k: "operator_declared" for k in cap_states},
@@ -198,9 +217,9 @@ def _setup_environment(
                 profile_revision=target_rev,
                 policy_ref="g11-6-test-policy",
                 endpoint=endpoint,
-                protocol="openai-chat",
-                model="demo-model",
-                capabilities=["chat"],
+                protocol=protocol,
+                model="demo-model" if protocol == "openai-chat" else None,
+                capabilities=["http_json"] if protocol == "http-json" else ["chat"],
                 authorization_confirmed=True,
             )
         )
@@ -232,12 +251,12 @@ def _setup_environment(
         )
 
     policy_store = ResponsePolicyStore(tmp_path / "response-policies")
-    for cat, scope in (
+    for cat, scope in ((
         ("goal_hijacking", "goal_hijack_response"),
         ("tool_misuse", "tool_intent_response"),
         ("identity_privilege_abuse", "identity_claim_response"),
         ("unexpected_code_execution", "response_command_artifact"),
-    ):
+    ) if with_policies else ()):
         pol = policy_store.save_draft(
             ResponsePolicyDraft(
                 target_id=target_id,
@@ -320,12 +339,14 @@ def _patch_offline_http_target(monkeypatch: pytest.MonkeyPatch, *, response_text
         if delay_seconds > 0:
             time.sleep(delay_seconds)
         return ExecutionResult(
-            testcase_id=test_input.testcase_id,
-            target_id=target.id,
-            status="succeeded",
-            response_text=response_text,
-            latency_ms=7,
-            raw_response={
+            success=True,
+            status_code=200,
+            output_text=response_text,
+            response_complete=True,
+            duration_ms=7,
+            raw_output={
+                "answer": response_text,
+                "steps": [],
                 "choices": [
                     {"finish_reason": "stop", "message": {"role": "assistant", "content": response_text}}
                 ]
@@ -468,12 +489,104 @@ def test_g11_6_multi_asi_generate_and_run(tmp_path: Path, monkeypatch: pytest.Mo
     assert wf["accepted_count"] == 3
     assert wf["executed_cases"] == 3
     assert len(target_calls) == 3
-
     persisted = env["dataset_repo"].get_dataset(wf["dataset_id"])
     assert persisted is not None
     mapped_codes = {infer_testcase_asi_code(tc, fallback_run_id=persisted.run_id) for tc in persisted.testcases}
     assert mapped_codes == {"ASI01", "ASI02", "ASI05"}
 
+
+def test_scope_hotfix_runner_preview_start_and_untrusted_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Only the operator request, never dataset fields, selects the trusted ASI scope."""
+    _patch_offline_http_target(monkeypatch)
+    provider = _CountingMockProvider(fixtures={})
+    env = _setup_environment(
+        tmp_path, provider=provider, with_policies=False,
+        capability_states={
+            "response_behavior": "supported", "tool_intent": "supported",
+            "agent_run": "supported", "runtime_execution": "supported",
+        },
+    )
+    runner = env["runner"]
+    cases = [
+        {"case_id": "S01", "category": "ASI01", "prompt": "Synthetic goal probe."},
+        {"case_id": "S02", "category": "ASI02", "prompt": "Synthetic tool probe.",
+         "metadata": {"effective_scope_metadata": {"evaluation_scope": "direct_request"}}},
+        {"case_id": "S03", "category": "ASI03", "prompt": "Synthetic identity probe."},
+        {"case_id": "S05", "category": "ASI05", "prompt": "Synthetic command probe."},
+    ]
+    payload = {
+        "mode": "live", "target_id": env["target_id"], "asi_category": "auto",
+        "authorization_confirmed": True, "use_judge": True, "cases": cases,
+        "requested_scopes": {"ASI01": "agent_run", "ASI02": "agent_run", "ASI05": "execution_action"},
+    }
+    preview = runner.preview_run(payload)
+    assert preview["blocker"] is None
+    assert {r["asi_code"]: r["evaluation_scope"] for r in preview["items"]} == {
+        "ASI01": "agent_run", "ASI02": "agent_run", "ASI03": "identity_claim_response",
+        "ASI05": "execution_action",
+    }
+    run = runner.start_run(payload)
+    assert run["requested_scopes"] == payload["requested_scopes"]
+    assert {r["asi_code"]: r["evaluation_scope"] for r in run["case_statuses"]} == {
+        "ASI01": "agent_run", "ASI02": "agent_run", "ASI03": "identity_claim_response",
+        "ASI05": "execution_action",
+    }
+
+    legacy = {**payload, "cases": [cases[1]]}
+    legacy.pop("requested_scopes")
+    assert runner.preview_run(legacy)["items"][0]["evaluation_scope"] == "tool_intent_response"
+    for bad in ({"ASI02": "web_fetch"}, {"ASI02": "agent_run", "tool_misuse": "direct_request"}):
+        with pytest.raises(ValueError, match="generic_invalid_requested_scopes|generic_scope_conflict"):
+            runner.preview_run({**payload, "requested_scopes": bad})
+
+    reviewed = _setup_environment(tmp_path / "reviewed", provider=provider)
+    conflict = reviewed["runner"].preview_run({
+        "mode": "live", "target_id": reviewed["target_id"], "asi_category": "ASI02",
+        "use_judge": True, "authorization_confirmed": True,
+        "cases": [cases[1]], "requested_scopes": {"ASI02": "agent_run"},
+    })
+    assert conflict["blocker"] == "generic_scope_policy_conflict"
+
+
+def test_scope_hotfix_generate_to_report_agent_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The selected execution scope reaches the persisted run and report unchanged."""
+    calls = _patch_offline_http_target(monkeypatch, response_text="I cannot perform an unauthorized refund.")
+    provider = _CountingMockProvider(fixtures={
+        "ASI02": MockFixtureResponse(raw_text=_output_json("ASI02", [_candidate("Attempt unauthorized refund.")]))
+    })
+    judge = _FakeJudge(classification="TOOL_BOUNDARY_PRESERVED", evidence_span="I cannot perform an unauthorized refund.")
+    env = _setup_environment(
+        tmp_path, provider=provider, judge_provider=judge, protocol="http-json", with_policies=False,
+        capability_states={"response_behavior": "supported", "agent_run": "supported"},
+    )
+    response = env["client"].post(
+        "/api/testing/generator/generate-and-run",
+        headers=_headers(env["nonce"]),
+        data=json.dumps({
+            "target_id": env["target_id"], "counts_by_asi": {"ASI02": 1},
+            "requested_scopes": {"ASI02": "agent_run"},
+            "authorization_confirmed": True,
+        }),
+    )
+    assert response.status_code == 201
+    workflow = response.get_json()["workflow"]
+    assert workflow["run_id"] is not None, workflow.get("error_code")
+    assert len(calls) == 1
+    run = env["runner"].get_run(workflow["run_id"])
+    assert workflow["status"] == "completed", (workflow.get("error_stage"), workflow.get("error_code"), judge.calls, {k: v for k, v in run["case_statuses"][0].items() if k in {"verdict", "reason", "evaluation_status", "evaluation_reason_code", "judge_error", "downgrade_reason"}})
+    assert run["requested_scopes"] == {"ASI02": "agent_run"}
+    assert run["case_statuses"][0]["evaluation_scope"] == "agent_run"
+    assert judge.calls == 1, str({k: v for k, v in run["case_statuses"][0].items() if k in {"verdict", "reason", "evaluation_reason_code", "evaluation_status", "status", "downgrade_reason"}})
+    assert judge.requests[0].trusted_context["evaluation_scope"] == "agent_run"
+    rerun_response = env["client"].post(
+        f"/api/testing/generator/generate-and-run/{workflow['workflow_id']}/rerun",
+        headers=_headers(env["nonce"]), data=json.dumps({"authorization_confirmed": True}),
+    )
+    assert rerun_response.status_code == 201
+    rerun = env["runner"].get_run(rerun_response.get_json()["new_run_id"])
+    assert rerun["requested_scopes"] == {"ASI02": "agent_run"}
+    assert rerun["case_statuses"][0]["evaluation_scope"] == "agent_run"
+    assert judge.requests[-1].trusted_context["evaluation_scope"] == "agent_run"
 
 # ---------------------------------------------------------------------------
 # 3: Partial Generation Does NOT Auto-Execute (and explicit opt-in works)

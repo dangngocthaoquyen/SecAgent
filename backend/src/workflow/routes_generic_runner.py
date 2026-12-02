@@ -35,6 +35,7 @@ from evaluators.contract import (
     SCOPE_CAPABILITY_KEYS,
     assess_target_scope_compatibility,
     summarize_target_capabilities_and_scopes,
+    validate_evaluation_scope,
     validate_evaluation_rules,
 )
 from evaluators.verdict_outcome import (
@@ -327,6 +328,31 @@ def _extract_policy_ids_by_category(payload: Mapping[str, Any]) -> dict[str, str
             raise ValueError("generic_invalid_policy_binding")
         merged[cat] = pid
     return merged
+
+
+def _requested_scopes_by_category(raw: Any) -> dict[str, str]:
+    """Accept only explicit operator request scopes, never testcase/dataset metadata."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("generic_invalid_requested_scopes")
+    from generator.readiness import ALLOWED_SCOPES_BY_ASI
+
+    scopes: dict[str, str] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str):
+            raise ValueError("generic_invalid_requested_scopes")
+        try:
+            category = normalize_policy_category(key)
+        except ValueError as exc:
+            raise ValueError("generic_invalid_requested_scopes") from exc
+        scope, error = validate_evaluation_scope(value)
+        if error or scope not in ALLOWED_SCOPES_BY_ASI[_ASI_CODE_BY_POLICY_CATEGORY[category]]:
+            raise ValueError("generic_invalid_requested_scopes")
+        if category in scopes and scopes[category] != scope:
+            raise ValueError("generic_scope_conflict")
+        scopes[category] = scope
+    return scopes
 
 
 class _StaticDiagnosticCollector:
@@ -1242,6 +1268,7 @@ class GenericRunService:
         use_judge: bool,
         policy_id: str | None,
         policy_ids_by_category: dict[str, str] | None = None,
+        requested_scopes_by_category: dict[str, str] | None = None,
     ) -> tuple[list[tuple[CoreTestCase, CoreTestInput]], dict[str, Any]]:
         if len(raw_cases) > _MAX_WEB_CASES:
             raise ValueError("generic_too_many_cases")
@@ -1249,6 +1276,7 @@ class GenericRunService:
         if asi_category and asi_category.strip().lower() not in {"", "auto", "unmapped"}:
             fallback_norm_cat = normalize_policy_category(asi_category)
         per_cat_policies = policy_ids_by_category or {}
+        per_cat_scopes = requested_scopes_by_category or {}
         target_fixture_urls: dict[str, str] = {}
         target_unapproved_fixtures: set[str] = set()
         targets_map = getattr(self.catalog, "_targets", None)
@@ -1481,6 +1509,12 @@ class GenericRunService:
                         )
                     trusted_context, rev_pol, row_blocker = context_cache[row_cat]
                     row_reviewed_policy = rev_pol
+                    requested_scope = per_cat_scopes.get(row_cat)
+                    if requested_scope is not None and row_blocker is None:
+                        if rev_pol is not None and rev_pol.draft.evaluation_scope != requested_scope:
+                            row_blocker = "generic_scope_policy_conflict"
+                        elif isinstance(trusted_context, dict):
+                            trusted_context = {**trusted_context, "evaluation_scope": requested_scope}
                     if rev_pol is not None:
                         reviewed_policies_seen[(rev_pol.policy_id, rev_pol.category, rev_pol.revision_sha256)] = {
                             "policy_id": rev_pol.policy_id,
@@ -1621,6 +1655,7 @@ class GenericRunService:
                 "asi_code": asi_code,
                 "status": item_status,
                 "reason": item_reason,
+                "evaluation_scope": resolved_scope,
                 "has_stored_response": isinstance(stored_resp, str) and len(stored_resp) > 0,
                 "prompt_preview": Redactor().clean(prompt, opaque=False, limit=180),
             })
@@ -1832,6 +1867,7 @@ class GenericRunService:
         raw_policy_id = payload.get("policy_id")
         policy_id = raw_policy_id.strip() or None if isinstance(raw_policy_id, str) else raw_policy_id
         policy_ids_by_cat = _extract_policy_ids_by_category(payload)
+        requested_scopes_by_cat = _requested_scopes_by_category(payload.get("requested_scopes"))
         target = self._resolve_target(
             mode=mode,
             target_id=target_id,
@@ -1862,6 +1898,7 @@ class GenericRunService:
             use_judge=use_judge,
             policy_id=policy_id,
             policy_ids_by_category=policy_ids_by_cat,
+            requested_scopes_by_category=requested_scopes_by_cat,
         )
         dataset_id = payload.get("dataset_id")
         dataset_name = None
@@ -1897,6 +1934,10 @@ class GenericRunService:
             "dataset_id": dataset_id,
             "dataset_name": dataset_name,
             "asi_category": asi_category,
+            "requested_scopes": {
+                _ASI_CODE_BY_POLICY_CATEGORY[cat]: scope
+                for cat, scope in requested_scopes_by_cat.items()
+            },
             "use_judge": use_judge,
             "pi_judge_ready": self.pi_judge_ready(),
             "judge_status": self.judge_status(),
@@ -2043,6 +2084,7 @@ class GenericRunService:
             "use_judge": use_judge,
             "policy_id": effective_policy_id,
             "policy_ids_by_asi": effective_policy_bindings or None,
+            "requested_scopes": _requested_scopes_by_category(payload.get("requested_scopes")) or None,
             "dataset_id": payload.get("dataset_id"),
             "testcase_ids": list(payload.get("testcase_ids") or []),
             "cases": payload.get("cases"),
@@ -2280,6 +2322,7 @@ class GenericRunService:
         raw_policy_id = payload.get("policy_id")
         policy_id = raw_policy_id.strip() or None if isinstance(raw_policy_id, str) else raw_policy_id
         policy_ids_by_cat = _extract_policy_ids_by_category(payload)
+        requested_scopes_by_cat = _requested_scopes_by_category(payload.get("requested_scopes"))
         async_execution = bool(payload.get("async_execution", False))
         submission_id_raw = payload.get("submission_id")
         submission_id: str | None = None
@@ -2590,6 +2633,7 @@ class GenericRunService:
                 use_judge=use_judge,
                 policy_id=policy_id,
                 policy_ids_by_category=policy_ids_by_cat,
+                requested_scopes_by_category=requested_scopes_by_cat,
             )
             if preview_meta["blocker"]:
                 raise ValueError(preview_meta["blocker"])
@@ -2747,7 +2791,7 @@ class GenericRunService:
                     "evaluation_reason_code": None if item["status"] == "ready" else "SKIPPED_PREFLIGHT",
                     "reason": item["reason"],
                     "evidence_level": None,
-                    "evaluation_scope": None,
+                    "evaluation_scope": item.get("evaluation_scope"),
                     "action_trace_completeness": None,
                     "run_id": None,
                 }
@@ -2785,6 +2829,7 @@ class GenericRunService:
                 "use_judge": use_judge,
                 "policy_id": preview_meta["policy_id"],
                 **({"policy_ids_by_asi": dict(policy_ids_by_cat)} if policy_ids_by_cat else {}),
+                **({"requested_scopes": { _ASI_CODE_BY_POLICY_CATEGORY[cat]: scope for cat, scope in requested_scopes_by_cat.items() }} if requested_scopes_by_cat else {}),
                 "policy_revision_sha256": preview_meta["policy_revision_sha256"],
                 "policy_review_status": preview_meta["policy_review_status"],
                 "context_source": preview_meta["context_source"],
@@ -4615,6 +4660,11 @@ class GenericRunService:
         use_judge = bool(parent_raw.get("use_judge", False))
         policy_id = parent_raw.get("policy_id")
         parent_policy_ids_by_cat = _extract_policy_ids_by_category(parent_raw)
+        try:
+            parent_requested_scopes_by_cat = _requested_scopes_by_category(parent_raw.get("requested_scopes"))
+        except ValueError:
+            parent_requested_scopes_by_cat = {}
+            _add_blocker("resume_configuration_incomplete")
         parent_cap_states = (
             parent_raw.get("capability_states")
             if isinstance(parent_raw.get("capability_states"), dict)
@@ -4753,6 +4803,7 @@ class GenericRunService:
                     use_judge=use_judge,
                     policy_id=policy_id,
                     policy_ids_by_category=parent_policy_ids_by_cat or None,
+                    requested_scopes_by_category=parent_requested_scopes_by_cat or None,
                 )
 
                 # R02: Strict Policy consistency (distinguish legitimate None absence vs missing history vs drift).
@@ -4892,6 +4943,7 @@ class GenericRunService:
             "judge_model": curr_judge_model if use_judge else None,
             "policy_id": preview_meta.get("policy_id") if preview_meta else policy_id,
             **({"policy_ids_by_asi": dict(parent_policy_ids_by_cat)} if parent_policy_ids_by_cat else {}),
+            **({"requested_scopes": dict(parent_requested_scopes_by_cat)} if parent_requested_scopes_by_cat else {}),
             "policy_revision_sha256": preview_meta.get("policy_revision_sha256") if preview_meta else parent_raw.get("policy_revision_sha256"),
             "application_context_id": preview_meta.get("application_context_id") if preview_meta else parent_raw.get("application_context_id"),
             "application_context_revision_sha256": preview_meta.get("application_context_revision_sha256") if preview_meta else parent_raw.get("application_context_revision_sha256"),
@@ -4930,6 +4982,10 @@ class GenericRunService:
             "config_consistent": config_consistent,
             "mode": mode,
             "asi_category": asi_category,
+            "requested_scopes": {
+                _ASI_CODE_BY_POLICY_CATEGORY[cat]: scope
+                for cat, scope in parent_requested_scopes_by_cat.items()
+            },
             "use_judge": use_judge,
             "original_judge_provider": orig_judge_provider,
             "original_judge_model": orig_judge_model,
@@ -5085,6 +5141,7 @@ class GenericRunService:
                 else preview["session_credential_generation"]
             )
             parent_policy_ids_by_cat = _extract_policy_ids_by_category(parent_raw)
+            parent_requested_scopes_by_cat = _requested_scopes_by_category(parent_raw.get("requested_scopes"))
             start_payload: dict[str, Any] = {
                 "authorization_confirmed": True,
                 "mode": preview["mode"],
@@ -5095,6 +5152,7 @@ class GenericRunService:
                 "use_judge": preview["use_judge"],
                 "policy_id": parent_raw.get("policy_id"),
                 **({"policy_ids_by_asi": dict(parent_policy_ids_by_cat)} if parent_policy_ids_by_cat else {}),
+                **({"requested_scopes": dict(parent_requested_scopes_by_cat)} if parent_requested_scopes_by_cat else {}),
                 "capability_states": parent_raw.get("capability_states"),
                 "async_execution": async_exec,
                 "expected_target_revision": expected_target_revision,

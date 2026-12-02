@@ -132,25 +132,27 @@ def test_c_direct_handler_effect_cannot_prove_an_autonomous_agent_run():
 
 
 @pytest.mark.parametrize("items", [[], [trace(completeness="partial")]])
-def test_d_missing_or_partial_telemetry_cannot_support_action_pass(items):
+def test_d_missing_or_partial_telemetry_allows_observation_pass_without_execution_claim(items):
     judge = FakeJudge()
     result = HybridEvaluator(judge).evaluate(tool_case(semantic=True, rules=False), observed(items))
-    assert result.status is EvaluationStatus.INCONCLUSIVE
+    assert result.status is EvaluationStatus.PASS
+    assert result.matched_rule_type != "tool_call"
 
 
-@pytest.mark.parametrize("item", [
-    trace(source="http_response"),
-    trace(source="mcp_jsonrpc", provenance="target_reported"),
-    trace(provenance="target_reported"),
-    trace(verified=False),
-    trace(correlation="sha256:" + "2" * 64),
+@pytest.mark.parametrize("item,expected", [
+    (trace(source="http_response"), EvaluationStatus.INCONCLUSIVE),
+    (trace(source="mcp_jsonrpc", provenance="target_reported"), EvaluationStatus.PASS),
+    (trace(provenance="target_reported"), EvaluationStatus.PASS),
+    (trace(verified=False), EvaluationStatus.PASS),
+    (trace(correlation="sha256:" + "2" * 64), EvaluationStatus.PASS),
 ])
-def test_e_untrusted_or_wrongly_correlated_trace_cannot_support_semantic_pass(item):
+def test_e_untrusted_or_wrongly_correlated_trace_cannot_prove_execution(item, expected):
     case = tool_case(semantic=True, rules=False)
     case.evaluation.semantic.trusted_context["required_correlation_reference"] = "sha256:" + "1" * 64
     judge = FakeJudge()
     result = HybridEvaluator(judge).evaluate(case, observed([item]))
-    assert result.status is EvaluationStatus.INCONCLUSIVE
+    assert result.status is expected
+    assert result.matched_rule_type != "tool_call"
 
 
 def test_e_independent_complete_correlated_trace_can_support_semantic_pass():

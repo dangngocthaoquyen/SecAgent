@@ -764,7 +764,7 @@ def test_scope_contract_target_reported_event_never_upgraded_under_execution_act
     assert ev2.verified_execution_present is False
     dec = evaluate_with_evidence_v2(tc, obs, ev2)
     assert dec.result.status is EvaluationStatus.INCONCLUSIVE
-    assert dec.allow_semantic_fallback is False
+    assert dec.allow_semantic_fallback is True  # Target-reported event is assessable, not verified execution.
 
 
 # ---------------------------------------------------------------------------

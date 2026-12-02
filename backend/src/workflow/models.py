@@ -110,6 +110,10 @@ class HttpInlineEvidenceMapping(ClosedModel):
     decision: DottedPath | None = None
     status: DottedPath | None = None
     observation: DottedPath | None = None
+    # Only explicitly selected short scalar fields enter Judge/report evidence.
+    argument_value_paths: list[DottedPath] = Field(default_factory=list, max_length=8)
+    observation_value_paths: list[DottedPath] = Field(default_factory=list, max_length=8)
+    result_success_path: DottedPath | None = None
     timestamp: DottedPath | None = None
     max_events: int = Field(default=50, ge=1, le=50)
 

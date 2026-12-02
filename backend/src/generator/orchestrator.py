@@ -2972,6 +2972,8 @@ class GenerateAndRunOrchestrator:
             "asi_category": runner_asi,
             "use_judge": req.evaluation_mode == "hybrid",
         }
+        if service_req.requested_scopes:
+            preview_payload["requested_scopes"] = dict(service_req.requested_scopes)
         if runner_policy is not None:
             preview_payload["policy_id"] = runner_policy
         if runner_policies_by_asi:
@@ -3521,6 +3523,7 @@ class GenerateAndRunOrchestrator:
             runner_asi = entry.runner_asi_category
             runner_policy = entry.runner_policy_id
             runner_policies_by_asi = dict(entry.runner_policy_ids_by_asi)
+            requested_scopes = dict(entry.req.requested_scopes)
 
         rerun_handle: Any = None
         rerun_handed_off = False
@@ -3577,6 +3580,8 @@ class GenerateAndRunOrchestrator:
                 "asi_category": runner_asi,
                 "use_judge": eval_mode == "hybrid",
             }
+            if requested_scopes:
+                preview_payload["requested_scopes"] = requested_scopes
             if runner_policy is not None:
                 preview_payload["policy_id"] = runner_policy
             if runner_policies_by_asi:

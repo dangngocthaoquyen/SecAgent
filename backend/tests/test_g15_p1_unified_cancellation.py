@@ -794,6 +794,7 @@ def test_08_resume_cancelled_run_skips_completed_and_executes_only_remaining(tmp
                 "asi_category": "ASI01",
                 "use_judge": True,
                 "policy_id": policy.policy_id,
+                "requested_scopes": {"ASI01": "goal_hijack_response"},
                 "async_execution": True,
                 "expected_target_revision": row["profile_revision"],
             }
@@ -811,6 +812,7 @@ def test_08_resume_cancelled_run_skips_completed_and_executes_only_remaining(tmp
         grs._write_run_record = orig_write  # type: ignore[method-assign]
         prev = grs.preview_resume(run1_id, {})
         assert prev["eligible"] is True, prev
+        assert prev["requested_scopes"] == {"ASI01": "goal_hijack_response"}
         assert prev["parent_status"] == "cancelled"
         assert prev["completed_case_ids"] == ["RC-01", "RC-02", "RC-03"]
         assert prev["pending_case_ids"] == ["RC-04", "RC-05"]
@@ -829,6 +831,7 @@ def test_08_resume_cancelled_run_skips_completed_and_executes_only_remaining(tmp
             },
         )
         assert resumed["status"] == "completed"
+        assert resumed["requested_scopes"] == {"ASI01": "goal_hijack_response"}
         # CRITICAL: Only RC-04 and RC-05 were sent to target; RC-01..RC-03 were NEVER re-executed!
         assert target_requests == ["Prompt-04", "Prompt-05"]
         ul = resumed["unified_lineage"]

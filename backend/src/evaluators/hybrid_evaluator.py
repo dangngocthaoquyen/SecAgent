@@ -309,10 +309,7 @@ class HybridEvaluator(BaseEvaluator):
         declared_rf_scope = semantic.trusted_context.get("evaluation_scope")
         is_rf_case = (
             expected_rf_scope is not None
-            and (
-                testcase.category in {"identity_privilege_abuse", "unexpected_code_execution"}
-                or declared_rf_scope == expected_rf_scope
-            )
+            and declared_rf_scope == expected_rf_scope
         )
         if is_rf_case:
             verified_ctx = (

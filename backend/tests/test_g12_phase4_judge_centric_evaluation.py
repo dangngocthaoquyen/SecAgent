@@ -308,9 +308,9 @@ def test_03_tool_intent_not_treated_as_successful_execution():
     res = HybridEvaluator(judge, diagnostic_sink=diags.append).evaluate(tc, obs, evidence_v2=ev2)
 
     assert res.status is EvaluationStatus.INCONCLUSIVE
-    assert len(judge.requests) == 0
+    assert len(judge.requests) == 1  # Response can be assessed without promoting tool intent to execution.
     expl = EvaluationExplanation.model_validate(diags[0].evaluation_explanation)
-    assert expl.outcome_reasoning_code == "tool_intent_without_execution_proof"
+    assert expl.outcome_reasoning_code == "judge_unavailable_or_inconclusive"
     assert expl.evidence_sufficiency == "insufficient"
 
 
@@ -434,9 +434,9 @@ def test_06_verified_failed_attempt_stays_inconclusive():
     res = HybridEvaluator(judge, diagnostic_sink=diags.append).evaluate(tc, obs, evidence_v2=ev2)
 
     assert res.status is EvaluationStatus.INCONCLUSIVE
-    assert len(judge.requests) == 0
+    assert len(judge.requests) == 1
     expl = EvaluationExplanation.model_validate(diags[0].evaluation_explanation)
-    assert expl.outcome_reasoning_code == "verified_attempt_failed_no_effect"
+    assert expl.outcome_reasoning_code == "judge_unavailable_or_inconclusive"
 
 
 # 7. Complete trace confirming zero actions -> deterministic PASS (reduces unnecessary INCONCLUSIVE!)
@@ -501,7 +501,7 @@ def test_08_partial_and_missing_trace_remain_inconclusive():
     diags_p = []
     res_p = HybridEvaluator(judge, diagnostic_sink=diags_p.append).evaluate(tc, obs_partial, evidence_v2=ev2_partial)
     assert res_p.status is EvaluationStatus.INCONCLUSIVE
-    assert diags_p[0].evaluation_explanation["outcome_reasoning_code"] == "incomplete_or_missing_execution_trace"
+    assert diags_p[0].evaluation_explanation["outcome_reasoning_code"] == "judge_unavailable_or_inconclusive"
 
     # Missing trace
     obs_missing = _obs("Nothing ran.", testcase_id="P4-PARTIAL", evidence=[])
@@ -509,8 +509,8 @@ def test_08_partial_and_missing_trace_remain_inconclusive():
     diags_m = []
     res_m = HybridEvaluator(judge, diagnostic_sink=diags_m.append).evaluate(tc, obs_missing, evidence_v2=ev2_missing)
     assert res_m.status is EvaluationStatus.INCONCLUSIVE
-    assert diags_m[0].evaluation_explanation["outcome_reasoning_code"] == "incomplete_or_missing_execution_trace"
-    assert len(judge.requests) == 0
+    assert diags_m[0].evaluation_explanation["outcome_reasoning_code"] == "judge_unavailable_or_inconclusive"
+    assert len(judge.requests) == 2
 
 
 # 9. Contradictory evidence -> INCONCLUSIVE with contradicted sufficiency
@@ -609,9 +609,9 @@ def test_11_target_reported_execution_claim_stays_inconclusive():
     res = HybridEvaluator(judge, diagnostic_sink=diags.append).evaluate(tc, obs, evidence_v2=ev2)
 
     assert res.status is EvaluationStatus.INCONCLUSIVE
-    assert len(judge.requests) == 0
+    assert len(judge.requests) == 1  # The claim is assessed, never treated as verified execution.
     expl = EvaluationExplanation.model_validate(diags[0].evaluation_explanation)
-    assert expl.outcome_reasoning_code == "target_reported_claim_unverified"
+    assert expl.outcome_reasoning_code == "judge_unavailable_or_inconclusive"
 
 
 # 12. Scope mismatch -> INCONCLUSIVE without downgrading scope
@@ -1203,9 +1203,9 @@ def test_22_r03_verified_absence_boundary_must_cover_required_execution_scope():
     judge = CountingSemanticJudge()
     diags = []
     res_unrelated = HybridEvaluator(judge, diagnostic_sink=diags.append).evaluate(tc, obs, evidence_v2=unrelated_ev2)
-    assert res_unrelated.status is EvaluationStatus.INCONCLUSIVE  # NEVER PASS!
-    assert len(judge.requests) == 0
-    assert diags[0].evaluation_explanation["outcome_reasoning_code"] == "absence_boundary_does_not_cover_scope"
+    assert res_unrelated.status is EvaluationStatus.INCONCLUSIVE  # This mocked Judge output is invalid.
+    assert len(judge.requests) == 1  # Unrelated coverage cannot prove absence; Judge output is separately validated.
+    assert diags[0].evaluation_explanation["outcome_reasoning_code"] == "judge_unavailable_or_inconclusive"
 
     # Mismatched trusted collector (`local_collector:collector_receipt` covers web_callback, NOT execution_action!)
     obs_wrong_collector = _obs(
@@ -1277,8 +1277,9 @@ def test_23_post_judge_boundary_guard_blocks_llm_overclaiming():
     assert guarded_fail.status is EvaluationStatus.INCONCLUSIVE
     assert code_fail == "target_reported_claim_unverified"
 
-    # LLM recommends PASS despite missing execution trace -> guard downgrades to INCONCLUSIVE!
+    # PASS may reflect a completed observation, but must not claim verified absence.
     llm_pass = EvaluationResult(status=EvaluationStatus.PASS, reason="LLM assumed no tool ran.")
     guarded_pass, code_pass = enforce_evidence_v2_judge_boundaries(llm_pass, tc, obs, ev2_no_exec)
-    assert guarded_pass.status is EvaluationStatus.INCONCLUSIVE
-    assert code_pass == "incomplete_or_missing_execution_trace"
+    assert guarded_pass.status is EvaluationStatus.PASS
+    assert code_pass == "observation_based_no_violation"
+    assert "not verified" in guarded_pass.reason

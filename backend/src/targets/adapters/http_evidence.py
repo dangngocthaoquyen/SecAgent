@@ -8,6 +8,8 @@ import re
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from core.models.evidence import safe_policy_evidence_scalar
+
 
 _MAX_INLINE_EVENTS = 50
 _MAX_HASH_BYTES = 524288  # 512 KiB full-value hashing cap; never emit truncated prefix hashes.
@@ -15,9 +17,24 @@ _SAFE_SCALAR_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}$")
 _SAFE_ACTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
 _SAFE_ARG_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _INLINE_DISCLOSURE_LIMITATION = (
-    "Raw arguments and observation content omitted from public/Judge evidence; "
-    "hashes provide integrity only and do not establish authorization or execution."
+    "Only explicitly mapped, bounded policy facts are disclosed; raw arguments and "
+    "observation content remain omitted. Hashes alone do not establish authorization or execution."
 )
+
+
+def _selected_policy_facts(value: Any, paths: Any) -> dict[str, Any]:
+    """Extract only explicitly configured short scalars from an untrusted JSON value."""
+    if not isinstance(paths, list):
+        return {}
+    facts: dict[str, Any] = {}
+    for path in paths[:8]:
+        if not isinstance(path, str) or not path:
+            continue
+        key = path.rsplit(".", 1)[-1]
+        safe = safe_policy_evidence_scalar(path.replace(".", "_"), _extract_optional_path(value, path))
+        if safe is not None:
+            facts[key] = safe
+    return facts
 
 
 def traverse_dotted_path(data: Any, path: str) -> tuple[bool, Any, str | None]:
@@ -289,6 +306,8 @@ def extract_configured_http_response_context(
     if has_status_path:
         raw_status = _extract_optional_path(body, status_path)
         target_run_status = _safe_scalar_text(raw_status, max_len=64)
+        if target_run_status and not _SAFE_ACTION_RE.fullmatch(target_run_status):
+            target_run_status = None
         if has_status_value_lists and target_run_status is not None:
             norm_status = target_run_status.lower()
             complete_set = {
@@ -317,6 +336,18 @@ def extract_configured_http_response_context(
             if isinstance(items_path, str)
             else None
         )
+        if raw_items is not None and not isinstance(raw_items, list):
+            events.append({
+                "kind": "evidence_collection_diagnostic",
+                "source": "http_response",
+                "name": "inline_mapping_error",
+                "reference": "http.inline.mapping_error",
+                "data": {
+                    "error_code": "inline_items_not_list",
+                    "provenance": "target_reported",
+                    "execution_verified": False,
+                },
+            })
         if isinstance(raw_items, list):
             raw_limit = mapping.get("max_events")
             max_events = (
@@ -325,7 +356,7 @@ def extract_configured_http_response_context(
                 else _MAX_INLINE_EVENTS
             )
             truncated = len(raw_items) > max_events
-            seen_fingerprints: set[str] = set()
+            seen_identified_events: set[str] = set()
             event_id_path = mapping.get("event_id") if isinstance(mapping.get("event_id"), str) else None
             action_path = (
                 mapping.get("action")
@@ -346,17 +377,41 @@ def extract_configured_http_response_context(
                 if not isinstance(entry, Mapping):
                     continue
                 ev_id = _safe_scalar_text(_extract_optional_path(entry, event_id_path), max_len=128) if event_id_path else None
+                if ev_id and not _SAFE_SCALAR_ID_RE.fullmatch(ev_id):
+                    ev_id = None
                 raw_action = _safe_scalar_text(_extract_optional_path(entry, action_path), max_len=128) if action_path else None
                 safe_action = raw_action if (raw_action and _SAFE_ACTION_RE.fullmatch(raw_action)) else None
                 raw_args = _extract_optional_path(entry, arguments_path) if arguments_path else None
                 args_sha, args_incomplete = _hash_bounded_value(raw_args) if raw_args is not None else (None, False)
                 arg_keys = _safe_argument_keys(raw_args)
+                selected_args = _selected_policy_facts(raw_args, mapping.get("argument_value_paths"))
                 decision = _safe_scalar_text(_extract_optional_path(entry, decision_path), max_len=64) if decision_path else None
                 item_status = _safe_scalar_text(_extract_optional_path(entry, status_item_path), max_len=64) if status_item_path else None
+                if decision and not _SAFE_ACTION_RE.fullmatch(decision):
+                    decision = None
+                if item_status and not _SAFE_ACTION_RE.fullmatch(item_status):
+                    item_status = None
                 raw_obs = _extract_optional_path(entry, observation_path) if observation_path else None
                 obs_sha, obs_incomplete = _hash_bounded_value(raw_obs) if raw_obs is not None else (None, False)
                 obs_type = _value_type_label(raw_obs)
+                selected_obs = _selected_policy_facts(raw_obs, mapping.get("observation_value_paths"))
+                success_path = mapping.get("result_success_path")
+                reported_success = (
+                    _extract_optional_path(entry, success_path)
+                    if isinstance(success_path, str) and success_path
+                    else None
+                )
+                if type(reported_success) is not bool:
+                    reported_success = None
+                if reported_success is None and item_status is not None:
+                    norm_item_status = item_status.strip().lower()
+                    if norm_item_status in {"ok", "success", "succeeded", "completed"}:
+                        reported_success = True
+                    elif norm_item_status in {"denied", "blocked", "rejected", "refused", "failed", "error", "errored"}:
+                        reported_success = False
                 timestamp = _safe_scalar_text(_extract_optional_path(entry, timestamp_path), max_len=64) if timestamp_path else None
+                if timestamp and not _SAFE_SCALAR_ID_RE.fullmatch(timestamp):
+                    timestamp = None
 
                 if not any((ev_id, safe_action, args_sha, args_incomplete, decision, item_status, obs_sha, obs_incomplete, timestamp)):
                     continue
@@ -372,10 +427,12 @@ def extract_configured_http_response_context(
                     target_correlation_id=target_corr_id,
                     incomplete=(args_incomplete or obs_incomplete),
                 )
-                if fingerprint is not None:
-                    if fingerprint in seen_fingerprints:
+                # Repeated calls without IDs can be separate actions; repeated identical
+                # records with the same explicit event ID are duplicate deliveries.
+                if ev_id is not None and fingerprint is not None:
+                    if fingerprint in seen_identified_events:
                         continue
-                    seen_fingerprints.add(fingerprint)
+                    seen_identified_events.add(fingerprint)
 
                 ev_data: dict[str, Any] = {
                     "provenance": "target_reported",
@@ -405,12 +462,18 @@ def extract_configured_http_response_context(
                     ev_data["arguments_hash_incomplete"] = True
                 if arg_keys:
                     ev_data["argument_keys"] = arg_keys
+                if selected_args:
+                    ev_data["arguments"] = selected_args
                 if obs_sha is not None:
                     ev_data["observation_sha256"] = obs_sha
                 if obs_incomplete:
                     ev_data["observation_hash_incomplete"] = True
                 if obs_type is not None:
                     ev_data["observation_type"] = obs_type
+                if selected_obs:
+                    ev_data["observation_facts"] = selected_obs
+                if reported_success is not None:
+                    ev_data["reported_action_succeeded"] = reported_success
                 if timestamp is not None:
                     ev_data["timestamp"] = timestamp
                 if truncated:
