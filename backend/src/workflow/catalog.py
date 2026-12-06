@@ -48,6 +48,8 @@ def _omit_inactive_inline_evidence_fields(mapping: dict) -> dict:
             result.pop(key, None)
     if result.get("result_success_path") is None:
         result.pop("result_success_path", None)
+    if result.get("objective_outcome_path") is None:
+        result.pop("objective_outcome_path", None)
     return result
 
 

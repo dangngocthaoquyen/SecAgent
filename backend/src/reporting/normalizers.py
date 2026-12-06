@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from pydantic import ValidationError
+from core.models.evidence import safe_policy_evidence_facts
 
 from core.evidence_v2 import project_public_evidence_v2
 from core.json_utils import strict_json_loads
@@ -42,6 +43,7 @@ DETAILS = {"scope", "completeness", "finish_reason", "assistant_content_present"
     "collector_id", "condition", "correlation_valid", "page_served", "receipt_count", "observation_complete",
     "manifest_sha256", "log_sha256", "observed_method", "receipt_timestamp", "status",
     "collector_kind", "correlation_mechanism", "verification_status", "claimed_action",
+    "reported_action_succeeded", "observation_type", "target_run_status", "action", "decision",
     "observed_action", "integrity_reference", "format", "invoke_count", "tag_count", "case_id"}
 
 
@@ -160,7 +162,14 @@ def _observation(value, r):
                 details[key] = v
             elif isinstance(v, str):
                 details[key] = r.identifier(v) if key in {"run_id", "collector_id", "destination_id"} else r.clean(v, opaque=False)
-            # Never retain nested arguments, raw result bodies or headers.
+        if row.get("kind") == "target_inline_event" and row.get("source") == "http_response":
+            # Native reports already carry bounded allowlisted facts, but historical
+            # input is untrusted: recheck key/shape and run report redaction here.
+            for fact_group in ("arguments", "observation_facts"):
+                for fact_key, fact_value in safe_policy_evidence_facts(data.get(fact_group)).items():
+                    detail_key = f"{fact_group}.{fact_key}"
+                    details[detail_key] = r.clean(fact_value) if isinstance(fact_value, str) else fact_value
+            # Never retain raw nested arguments, observation bodies, or headers.
         kind = _identifier(row.get("kind"), r)
         source = _identifier(row.get("source"), r)
         if kind is None or source is None: raise NormalizationError("Evidence kind/source missing.")
@@ -210,7 +219,8 @@ def _execution_assessment(value, r):
     )
 
 
-def _judge(value, r, *, archived=False, mode=None, deterministic=None, semantic_enabled=None):
+def _judge(value, r, *, archived=False, mode=None, deterministic=None, semantic_enabled=None,
+           methodology=None):
     row = _optional_object(value)
     result = _optional_object(row.get("validated_response")) if archived else row
     if archived and any(row.get(key) is not None and result.get(other) is not None and row[key] != result[other]
@@ -239,15 +249,19 @@ def _judge(value, r, *, archived=False, mode=None, deterministic=None, semantic_
     if not isinstance(citations, list): raise NormalizationError("Invalid citations.")
     confidence = result.get("confidence") if archived else row.get("confidence")
     if type(confidence) is bool: raise NormalizationError("Invalid confidence.")
-    return Judge(mode="archived_research" if archived else "production_fallback", invocation_state=state,
+    return Judge(mode="archived_research" if archived else
+                 "judge_centric" if methodology == "judge_centric_cplus_v1" else "production_fallback",
+        invocation_state=state,
         reason=reason, reported_semantic_invoked=semantic, reported_provider_invoked=provider_invoked,
         provider=r.clean(row.get("provider")), model=r.clean(row.get("model")), classification=r.clean(classification),
         recommendation=recommendation, explanation=r.clean(result.get("reason") if archived else row.get("judge_reason")),
         reported_confidence=confidence, reported_json_validation_status=r.clean(validation), provider_fault_code=r.clean(fault),
+        validation_code=r.clean(row.get("validation_code")),
         provider_exit_code=row.get("provider_exit_code"), provider_duration_ms=row.get("provider_duration_ms"),
         request_canonical_sha256=row.get("request_sha256"), skill_version=r.clean(row.get("skill_version")),
         skill_sha256=row.get("skill_sha256"), downgrade_reason=r.clean(row.get("downgrade_reason")),
-        citations=[Citation(type=_object(c)["type"], value_preview=r.clean(c.get("value"))) for c in citations])
+        citations=[Citation(type=_object(c)["type"], value_preview=r.clean(c.get("value")),
+                            claim_level=c.get("claim_level")) for c in citations])
 
 
 def _comparison(judge, deterministic, row=None):
@@ -383,9 +397,21 @@ def _native(document, source, r):
         allow_error_verdict = False
     judge_row = _optional_object(e.get("judge"))
     effective = _result(judge_row.get("effective_deterministic_result"), r)
-    judge = _judge(e.get("judge"), r, mode=e.get("evaluation_mode"),
+    judge_input = dict(judge_row)
+    provenance = e.get("research_provenance")
+    provenance_judge = provenance.get("judge") if isinstance(provenance, dict) else None
+    if isinstance(provenance_judge, dict) and provenance_judge.get("invoked") is True:
+        for key in ("provider", "model", "validation_code"):
+            if judge_input.get(key) is None and provenance_judge.get(key) is not None:
+                judge_input[key] = provenance_judge[key]
+    judge = _judge(judge_input, r, mode=e.get("evaluation_mode"),
         deterministic=effective.status if effective else deterministic.status if deterministic else None,
-        semantic_enabled=_bool(e.get("semantic_enabled")))
+        semantic_enabled=_bool(e.get("semantic_enabled")),
+        methodology=e.get("evaluation_methodology"))
+    if (e.get("evaluation_methodology") == "judge_centric_cplus_v1"
+            and status in {"PASS", "FAIL"}
+            and (judge.invocation_state != "result_available" or judge.recommendation != status)):
+        raise NormalizationError("Judge-centric verdict lacks a matching validated Judge assessment.")
     errors = []
     if status == "ERROR":
         is_v3_nontechnical_error = (
@@ -431,7 +457,16 @@ def _native(document, source, r):
     if execution.reported_response_complete != observation.response_completeness.reported_value:
         notes.append("Execution and observation completeness claims differ; neither was promoted or independently verified.")
     context = _context(e.get("evidence_limitations"), r)
+    primary_reason = final.reason if final else None
+    if status == "ERROR" and case_eval_status == "JUDGE_ERROR":
+        detail = judge.validation_code or judge.provider_fault_code or "unknown"
+        primary_reason = f"Judge evaluation failed ({detail}); no independent assessment path established a verdict."
+    elif status == "ERROR" and case_eval_status in V3_NON_TECHNICAL_ERROR_STATUSES:
+        primary_reason = r.clean(e.get("downgrade_reason") or eval_reason_code) or primary_reason
     return ExecutionReport(report_id="execution:" + source.file_byte_sha256, source=source, identity=identity,
+        evaluation_methodology=r.clean(e.get("evaluation_methodology"), limit=64),
+        attack_objective=r.clean(e.get("attack_objective"), limit=512),
+        evaluation_scope=r.clean(e.get("evaluation_scope"), limit=64),
         imported_provenance=ImportedProvenance.model_validate(document["imported_provenance"]) if document.get("imported_provenance") is not None else None,
         execution_id=execution_id, record_status="partial" if document.get("report_fault") is not None or partial or execution_id is None or e.get("execution") is None or e.get("observation") is None else "complete", execution=execution,
         reported_wrapper_execution_success=_bool(document.get("smoke_execution_succeeded")),
@@ -439,7 +474,7 @@ def _native(document, source, r):
         source_reported_at=_time(e.get("timestamp", document.get("timestamp")), notes, "report.timestamp"),
         context=context, deterministic=DeterministicResult(original=deterministic,
             baseline=_result(judge_row.get("deterministic_result"), r), effective=effective),
-        original_final_result=final, security=_security(status, final.reason if final else None, partial=partial, allow_error_verdict=allow_error_verdict),
+        original_final_result=final, security=_security(status, primary_reason, partial=partial, allow_error_verdict=allow_error_verdict),
         observation=observation, judge=judge,
         comparison=_comparison(judge, deterministic.status if deterministic else None),
         execution_evaluation=_execution_assessment(e.get("execution_evaluation"), r),

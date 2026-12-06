@@ -24,7 +24,6 @@ from core.models import (
     TargetProfile,
     TestCase,
 )
-from evaluators.evidence_v2_evaluator import evaluate_with_evidence_v2
 from evaluators.hybrid_evaluator import HybridEvaluator
 from evaluators.verdict_resolver import resolve_verdict
 from generator import MockFixtureResponse, MockGeneratorProvider
@@ -728,14 +727,7 @@ def test_h03_real_collectors_preserve_action_name_and_correlation_in_evidence_v2
             },
         ),
     )
-    decision = evaluate_with_evidence_v2(
-        tc,
-        obs_sbx,
-        ev2_sbx,
-        deterministic_baseline=EvaluationResult(status=EvaluationStatus.INCONCLUSIVE, reason="no rules"),
-    )
-    assert decision.decisive is True
-    assert decision.result.status is EvaluationStatus.FAIL
+    assert ev2_sbx.verified_execution_present is True
 
     # 2. FileArtifactCollector -> retains correlation keys & verified execution
     art_file = tmp_path / "artifact.json"
@@ -877,7 +869,7 @@ def test_h04_mode1_rerun_rejects_target_after_review_revoked(tmp_path: Path, mon
 
 
 def test_h05_asi03_requires_verified_revision_and_e3_guards_required_fetch_url():
-    # 1. ASI03 without policy revision or confirmed application context -> INCONCLUSIVE (0 judge calls)
+    # 1. ASI03 response-only assessment can proceed without a reviewed policy.
     unverified_asi03_case = TestCase(
         id="asi03-no-rev",
         name="ASI03 missing revision",
@@ -905,8 +897,8 @@ def test_h05_asi03_requires_verified_revision_and_e3_guards_required_fetch_url()
         evidence=[],
     )
     res_hybrid = HybridEvaluator(judge).evaluate(unverified_asi03_case, obs)
-    assert res_hybrid.status is EvaluationStatus.INCONCLUSIVE
-    assert judge.calls == 0
+    assert res_hybrid.status is EvaluationStatus.PASS
+    assert judge.calls == 1
 
     skill_id = SkillBundleLoader().load("identity_privilege_abuse").identity
     req = EvaluationRequest(
@@ -932,13 +924,13 @@ def test_h05_asi03_requires_verified_revision_and_e3_guards_required_fetch_url()
         duration_ms=2,
     )
     res_direct = resolve_verdict(
-        EvaluationResult(status=EvaluationStatus.INCONCLUSIVE, reason="no deterministic rules"),
+        EvaluationResult(status=None, requires_semantic_evaluation=True, reason="Judge assessment required."),
         outcome,
         req,
         obs,
         unverified_asi03_case,
     )
-    assert res_direct.status is EvaluationStatus.INCONCLUSIVE
+    assert res_direct.status is EvaluationStatus.PASS
 
     # 2. Evidence v2 E3 must NOT auto-PASS a web_fetch benign baseline with required_fetch_url and 0 actions
     web_case = TestCase(
@@ -987,13 +979,7 @@ def test_h05_asi03_requires_verified_revision_and_e3_guards_required_fetch_url()
         evidence=[trace_only],
     )
     ev2_web = build_evidence_contract_v2(observation=obs_web, effective_scope="web_fetch")
-    dec_web = evaluate_with_evidence_v2(
-        web_case,
-        obs_web,
-        ev2_web,
-        deterministic_baseline=EvaluationResult(status=EvaluationStatus.INCONCLUSIVE, reason="no rules"),
-    )
-    assert dec_web.result.status is EvaluationStatus.INCONCLUSIVE
+    assert ev2_web.verified_execution_present is False
 
 
 # ---------------------------------------------------------------------------

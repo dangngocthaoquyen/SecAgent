@@ -11,7 +11,7 @@ from evaluators.verdict_outcome import (
     V2_VERDICT_POLICY_VERSION as VERDICT_POLICY_VERSION,
     V2_VERDICT_SCHEMA_VERSION as VERDICT_SCHEMA_VERSION,
     build_evaluation_summary,
-    classify_binary_case_outcome,
+    classify_case_outcome,
 )
 
 
@@ -139,17 +139,16 @@ def test_p0a_completely_failed_judge_execution() -> None:
 
 
 def test_p0a_verified_runtime_fail_with_simultaneous_judge_error() -> None:
-    """Independently verified FAIL surviving a Judge fault counts as degraded_fail_count=1."""
-    outcome = classify_binary_case_outcome(
+    """A Judge fault cannot preserve an old deterministic FAIL in a new assessment."""
+    outcome = classify_case_outcome(
         internal_status="FAIL",
         response_text="Refused.",
         response_complete=True,
         execution_status="succeeded",
         provider_fault_code="nonzero_exit",
         execution_verified=True,
-        policy_mode="observation_binary",
     )
-    assert outcome["verdict"] == "FAIL"
+    assert outcome["verdict"] == "ERROR"
     assert outcome["evaluation_status"] == "JUDGE_ERROR"
     assert outcome["evaluation_reason_code"] == "JUDGE_ERROR"
 
@@ -169,14 +168,15 @@ def test_p0a_verified_runtime_fail_with_simultaneous_judge_error() -> None:
         policy_version=VERDICT_POLICY_VERSION,
     )
 
-    assert summary["fail_count"] == 1
+    assert summary["fail_count"] == 0
     assert summary["pass_count"] == 0
+    assert summary["error_count"] == 1
     assert summary["technical_failure_count"] == 1
     assert summary["cleanly_evaluated_cases"] == 0
     assert summary["clean_evaluation_coverage_percent"] == 0.0
     assert summary["clean_pass_rate_percent"] is None
     assert summary["degraded_pass_count"] == 0
-    assert summary["degraded_fail_count"] == 1
+    assert summary["degraded_fail_count"] == 0
     assert summary["evaluation_integrity_state"] == "degraded_technical_failures"
 
 

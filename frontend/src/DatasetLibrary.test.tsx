@@ -165,6 +165,15 @@ it('G20 P1.3: renders Unified Hybrid Evaluation in ScanPreviewPanel without stan
  expect(screen.getByLabelText('Evaluation Engine')).toHaveValue('hybrid');
  expect(screen.queryByRole('option',{name:/Deterministic Rules/i})).not.toBeInTheDocument();
  expect(screen.queryByTestId('rule-only-no-policies-warning')).not.toBeInTheDocument();
+  rerender(
+   <ScanPreviewPanel preview={{...basePreview,context_revision_mismatch:true,
+      generation_context_revision_sha256:'a'.repeat(64),evaluation_context_revisions:['b'.repeat(64)]}}
+    datasetDetail={null} scanMode="live" useJudge={true}
+    datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']}
+    authorized={false} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
+    onChangeEngine={()=>{}} onSelectCases={()=>{}} onToggleAuthorized={()=>{}} onStartScan={()=>{}}/>
+  );
+  expect(screen.getByTestId('context-reassessment-warning')).toHaveTextContent('explicit reassessment confirmation');
 
  rerender(
   <ScanPreviewPanel preview={{...basePreview,blocker:'policy_review_required',ready_count:0,blocked_count:1}}

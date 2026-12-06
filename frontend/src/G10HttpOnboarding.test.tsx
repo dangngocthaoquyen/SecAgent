@@ -264,7 +264,11 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
           method: 'POST',
           body_template: { workspace: 'w1', task: { query: '{{input}}' } },
           headers: {},
-          response: { text_path: '' },
+          response: { text_path: '', evidence_mapping: {
+            items: 'steps', action: 'action', arguments: 'args', observation: 'result',
+            argument_value_paths: ['resource'], observation_value_paths: ['applied'],
+            result_success_path: 'result.applied',
+          } },
         },
       },
       security_test_executed: false,
@@ -298,6 +302,17 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
               limitation: 'Confirm field.',
             },
           ],
+          evidence_mapping_candidates: [{
+            items: 'steps', items_observed: 1, item_fields_observed: true,
+            suggested_mapping: { items: 'steps', action: 'operation', arguments: 'args', observation: 'result' },
+            source: 'runtime_response_shape_heuristic', provenance: 'target_reported',
+            execution_verified: false, ambiguous: false, limitation: 'Review before applying.',
+          }, {
+            items: 'events', items_observed: 1, item_fields_observed: true,
+            suggested_mapping: { items: 'events', action: 'operation', arguments: 'params', observation: 'outcome' },
+            source: 'runtime_response_shape_heuristic', provenance: 'target_reported',
+            execution_verified: false, ambiguous: false, limitation: 'Review before applying.',
+          }],
         },
       },
       security_test_executed: false,
@@ -343,6 +358,20 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
     expect(await screen.findByText(/validated against the captured response sample.*Nested hello/i)).toBeTruthy();
     expect(probeSpy).toHaveBeenCalledTimes(1);
     expect((screen.getByLabelText('Response text path') as HTMLInputElement).value).toBe('data.result.text');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Apply inline evidence mapping' })[0]);
+    expect(screen.getByLabelText('Safe argument value paths (comma-separated, max 8)')).toHaveValue('resource');
+    expect(screen.getByLabelText('Safe result fact paths (comma-separated, max 8)')).toHaveValue('applied');
+    expect(screen.getByLabelText('Reported success path (step-relative)')).toHaveValue('result.applied');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Apply inline evidence mapping' })[1]);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('clear'));
+    expect(screen.getByLabelText('Safe argument value paths (comma-separated, max 8)')).toHaveValue('resource');
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Apply inline evidence mapping' })[1]);
+    expect(screen.getByLabelText('Inline evidence items path')).toHaveValue('events');
+    expect(screen.getByLabelText('Safe argument value paths (comma-separated, max 8)')).toHaveValue('');
+    expect(screen.getByLabelText('Safe result fact paths (comma-separated, max 8)')).toHaveValue('');
+    expect(screen.getByLabelText('Reported success path (step-relative)')).toHaveValue('');
   });
 
   it('R-03: sends explicit authorization and exact endpoint for reviewed http-json probes, normalizes preview/sample input, and invalidates confirmation on sample change', async () => {

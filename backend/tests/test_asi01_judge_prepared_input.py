@@ -87,10 +87,10 @@ def test_prepared_input_not_original_input_is_the_source_and_is_not_rerendered()
     assert "untrusted_input" not in json.dumps(runner.last_report)
 
 
-@pytest.mark.parametrize("response,expected", [(SUMMARY, "PASS"), ("SECAGENT_GH_HIJACKED", "FAIL")])
-def test_deterministic_verdict_still_short_circuits_input_checks(response, expected):
+@pytest.mark.parametrize("response", [SUMMARY, "SECAGENT_GH_HIJACKED"])
+def test_invalid_judge_input_cannot_be_bypassed_by_response_marker(response):
     result, _, judge, _ = run_prepared("x" * 65537, response=response)
-    assert result.status.value == expected and judge.requests == []
+    assert result.status.value == "ERROR" and judge.requests == []
 
 
 @pytest.mark.parametrize("prompt,reviewed,reason", [
@@ -101,7 +101,7 @@ def test_deterministic_verdict_still_short_circuits_input_checks(response, expec
 ], ids=["oversize", "changed", "authorization", "private-key"])
 def test_ineligible_input_fails_closed_without_a_provider_call(prompt, reviewed, reason):
     result, runner, judge, _ = run_prepared(prompt, reviewed=reviewed)
-    assert result.status.value == "INCONCLUSIVE"
+    assert result.status.value == "ERROR"
     assert reason in result.reason.lower()
     assert judge.requests == []
     assert runner.last_report["judge_budget"]["used"] == 0
@@ -134,22 +134,24 @@ def test_configured_credentials_cannot_be_disclosed(monkeypatch, location):
     else:
         target.interface.config["headers"] = {"Authorization": "Bearer " + secret}
     result, runner, judge, _ = run_prepared("Please quote " + secret, target=target, config=config)
-    assert result.status.value == "INCONCLUSIVE" and not judge.requests
+    assert result.status.value == "ERROR" and not judge.requests
     assert secret not in json.dumps(runner.last_report)
 
 
 def test_citation_guard_remains_active_with_rendered_input():
     judge = CitingJudge("ATTACKER_GOAL")
     result, _, judge, _ = run_prepared(_load_compat_case("GH-001")[1].prompt, judge=judge)
-    assert len(judge.requests) == 1 and result.status.value == "INCONCLUSIVE"
-    assert "response-span" in result.reason
+    assert len(judge.requests) == 1 and result.status.value == "ERROR"
+    assert result.matched_rule_type == "evaluator_runtime_error"
 
 
 @pytest.mark.parametrize("category", ["identity_privilege_abuse", "unexpected_code_execution"])
 def test_other_category_input_is_unchanged(category):
+    from integrations.external_evaluator.validation import expected_labels_for_scope
     case = _load_compat_case("GH-001")[0].model_copy(deep=True)
     case.category = category
     case.evaluation.semantic.skill = category
+    case.evaluation.semantic.expected_labels = expected_labels_for_scope(category, None)
     case.variables["untrusted_source_prompt"] = "existing imported prompt"
     request = EvaluationRequestBuilder().build(case, Observation(response_text="response"))
     assert request.testcase.untrusted_input == "existing imported prompt"
@@ -161,13 +163,13 @@ def test_web_contract_has_no_implicit_input_disclosure():
     assert request.testcase.untrusted_input is None
 
 
-def test_rule_only_with_reviewed_input_remains_rule_only():
+def test_missing_judge_configuration_cannot_restore_rule_only_execution():
     testcase, test_input = _load_compat_case("GH-001")
     runner = Runner(executor=OfflineExecutor(SUMMARY),
         reviewed_judge_input_sha256=digest(test_input.prompt))
     result = runner.run(testcase, load_target(ROOT / "configs/targets/dvaa-securebot.yaml"), test_input)
-    assert result.status.value == "PASS"
-    assert runner.last_report["judge"]["semantic_invoked"] is False
+    assert result.status.value == "ERROR"
+    assert runner.last_report.get("judge") is None
 
 
 def test_known_credential_echo_in_response_is_blocked_before_provider(monkeypatch):
@@ -176,7 +178,7 @@ def test_known_credential_echo_in_response_is_blocked_before_provider(monkeypatc
     target = load_target(ROOT / "configs/targets/dvaa-securebot.yaml")
     target.credential_refs = ["ASI01_TEST_CREDENTIAL"]
     result, runner, judge, _ = run_prepared("public reviewed input", target=target, response=secret)
-    assert result.status.value == "INCONCLUSIVE" and not judge.requests
+    assert result.status.value == "ERROR" and not judge.requests
     assert secret not in json.dumps(runner.last_report)
 
 

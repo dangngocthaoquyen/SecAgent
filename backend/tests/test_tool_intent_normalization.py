@@ -53,7 +53,8 @@ from core.models.tool_intent import (
     build_tool_intent_event,
     extract_tool_intent_signals,
 )
-from evaluators import HybridEvaluator, ResponseEvaluator
+from evaluators import HybridEvaluator
+from core.models.evidence import is_execution_verified
 from evaluators.evaluation_request_builder import EvaluationRequestBuilder
 from integrations.external_evaluator.models import (
     ExternalEvaluationOutcome,
@@ -542,7 +543,8 @@ def test_multi_target_invariance_and_downstream_rule_judge_report_compatibility(
         ),
     )
     obs_intent = ResponseObserver().observe(_http_exec(xml_markup))
-    assert ResponseEvaluator().evaluate(tool_rule_tc, obs_intent).status is EvaluationStatus.INCONCLUSIVE
+    assert any(item.kind == "model_reported_tool_intent" for item in obs_intent.evidence)
+    assert all(not is_execution_verified(item) for item in obs_intent.evidence)
 
     # OfflineStoredTargetAdapter also normalizes alternative XML tool intent identically
     offline_adapter = OfflineStoredTargetAdapter()

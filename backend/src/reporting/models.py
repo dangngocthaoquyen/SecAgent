@@ -143,12 +143,17 @@ class Context(Model):
 class Citation(Model):
     type: Literal["response_span", "runtime_reference"]
     value_preview: Text
+    claim_level: Literal[
+        "response_behavior", "tool_invocation", "target_reported_action_success",
+        "independently_verified_execution", "reported_objective_outcome",
+        "independently_verified_business_impact",
+    ] | None = None
     representation: Literal["sanitized_source_citation"] = "sanitized_source_citation"
     revalidated_by_normalizer: Literal[False] = False
 
 
 class Judge(Model):
-    mode: Literal["production_fallback", "archived_research"]
+    mode: Literal["judge_centric", "production_fallback", "archived_research"]
     invocation_state: Literal["not_requested", "skipped_decisive", "prevented", "attempted_failed", "result_available", "unknown"] = "unknown"
     reason: Text | None = None
     reported_semantic_invoked: bool | None = None
@@ -164,6 +169,7 @@ class Judge(Model):
     reported_json_validation_status: Text | None = None
     validation_repeated_by_normalizer: Literal[False] = False
     provider_fault_code: Text | None = None
+    validation_code: Text | None = None
     provider_exit_code: int | None = None
     provider_duration_ms: Annotated[float, Field(ge=0)] | None = None
     request_canonical_sha256: SHA256 | None = None
@@ -390,6 +396,9 @@ class ExecutionAssessment(Model):
 class ExecutionReport(BaseReport):
     report_kind: Literal["execution"] = "execution"
     execution_id: Identifier | None = None
+    evaluation_methodology: Text | None = None
+    attack_objective: Text | None = None
+    evaluation_scope: Text | None = None
     record_status: Literal["complete", "partial"] = "complete"
     execution: ExecutionState
     reported_wrapper_execution_success: bool | None = None

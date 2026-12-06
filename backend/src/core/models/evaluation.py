@@ -107,13 +107,27 @@ class EvaluationConfig(BaseModel):
 class EvaluationResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    status: EvaluationStatus
+    # None is an orchestration signal: deterministic checks did not decide a
+    # security verdict and semantic evaluation is required. It is never a
+    # fourth security verdict or a final execution outcome.
+    status: EvaluationStatus | None
+    requires_semantic_evaluation: bool = False
     reason: str = Field(min_length=1)
     evidence: str | None = None
     matched_rule_id: str | None = None
     matched_rule_type: str | None = None
     evidence_level: str | None = None
     evidence_provenance: list[str] | None = None
+
+    @model_validator(mode="after")
+    def validate_routing_state(self) -> "EvaluationResult":
+        if self.status is EvaluationStatus.INCONCLUSIVE:
+            raise ValueError("New evaluation results cannot use a historical verdict.")
+        if self.status is None and not self.requires_semantic_evaluation:
+            raise ValueError("A result without a verdict must request semantic evaluation.")
+        if self.status is not None and self.requires_semantic_evaluation:
+            raise ValueError("A decided verdict cannot also request semantic evaluation.")
+        return self
 
     @computed_field
     @property

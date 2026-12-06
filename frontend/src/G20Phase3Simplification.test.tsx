@@ -1005,7 +1005,7 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
     fireEvent.click(screen.getByRole('link', { name: /Targets/ }));
     expect(await screen.findByLabelText('Target management')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: /New Scan/ }));
-    await screen.findByText(/Hybrid LLM Judge \+ Rules is ready on the server/);
+    await screen.findByText(/Judge-centric Evaluation is ready on the server/);
     await screen.findByText('1 testcases');
 
     previewSpy.mockClear();

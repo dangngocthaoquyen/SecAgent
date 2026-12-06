@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 _POLICY_VALUE_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
-_POLICY_VALUE_TEXT = re.compile(r"^[A-Za-z0-9_./:-]{1,64}$")
+_POLICY_VALUE_TEXT = re.compile(r"^[\w .,:;()/+'-]{1,64}$")
 _PRIVATE_FIELD = re.compile(
     r"(?:secret|password|passwd|token|credential|auth|api.?key|cookie|session|"
     r"email|phone|address|ssn|birth|credit|card|personal|private.?key|"
@@ -478,6 +478,8 @@ def public_evidence_data(item: Evidence) -> dict[str, Any]:
                 data[fact_key] = facts
         if type(item.data.get("reported_action_succeeded")) is bool:
             data["reported_action_succeeded"] = item.data["reported_action_succeeded"]
+        if type(item.data.get("reported_objective_succeeded")) is bool:
+            data["reported_objective_succeeded"] = item.data["reported_objective_succeeded"]
         for key in (
             "target_correlation_id",
             "target_run_status",
@@ -728,6 +730,9 @@ def public_evidence_data(item: Evidence) -> dict[str, Any]:
             val = item.data.get(key)
             if isinstance(val, str) and len(val) <= 256:
                 data[key] = val
+
+    if is_execution_verified(item) and type(item.data.get("business_impact_verified")) is bool:
+        data["business_impact_verified"] = item.data["business_impact_verified"]
 
     # Universal invariant: public_evidence_data must NEVER increase verification trust.
     if not is_execution_verified(item):

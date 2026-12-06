@@ -364,7 +364,7 @@ export default function SecurityScanWizard({
     // Only apply default evaluation engine if operator has not already selected a restored/explicit preference.
     const judgeReady=h.piJudgeReady===true&&h.judgeSetupReason!=='credential_missing';
     setPiJudgeReady(judgeReady);
-    // Unified Hybrid Evaluation: always keep useJudge=true (retired standalone rule_only).
+    // Judge-centric Evaluation: always keep useJudge=true (retired standalone rule_only).
     setUseJudge(true);
     setTargets(t.targets);
     setSelectedTargetId(curr=>curr&&t.targets.some(x=>x.id===curr)?curr:(t.targets[0]?.id??''));
@@ -1157,6 +1157,15 @@ export default function SecurityScanWizard({
    )
   );
   if(!preview||(!directPermitted&&!scanAuthorized)||isActionLocked())return;
+  const contextReassessment=preview.context_revision_mismatch?{
+   generation_context_revision_sha256:preview.generation_context_revision_sha256||'',
+   evaluation_context_revisions:preview.evaluation_context_revisions||[],
+  }:null;
+  if(contextReassessment&&!window.confirm(
+   `This dataset was generated with Application Context ${contextReassessment.generation_context_revision_sha256}. `+
+   `The current evaluation will use ${contextReassessment.evaluation_context_revisions.join(', ')||'no Application Context revision'}. `+
+   'Confirm explicit reassessment under the current context?'
+  ))return;
   const activeSubmissionId=submissionId||randomHex32();
   if(!submissionId)setSubmissionId(activeSubmissionId);
   const pendingMeta:PendingScanSubmission={
@@ -1184,6 +1193,7 @@ export default function SecurityScanWizard({
     async_execution:true,
     ...(preview.target_revision_sha256?{expected_target_revision:preview.target_revision_sha256}:{}),
     ...(preview.session_credential_generation?{expected_session_credential_generation:preview.session_credential_generation}:{}),
+     ...(contextReassessment?{context_reassessment:contextReassessment}:{}),
    },secret,nonce);
    clearPendingScanSubmission();
    updatePendingSubmission(null);
@@ -1826,10 +1836,10 @@ export default function SecurityScanWizard({
        <div className="notice info" role="note" style={{marginTop:'0.9rem'}}>
         <strong>Judge Engine Readiness:</strong>{' '}
         {piJudgeReady&&judgeSetupReason!=='credential_missing'
-         ?'Hybrid LLM Judge + Rules is ready on the server (Unified Hybrid Evaluation).'
+         ?'Judge-centric Evaluation is ready on the server.'
          :judgeSetupReason==='credential_missing'
-          ?'Server Judge credential is missing; configure LLM Judge credentials and opt-in on the server before running Unified Hybrid Evaluation.'
-          :'Judge setup unavailable; configure LLM Judge credentials and explicit opt-in on the server before running Unified Hybrid Evaluation.'}
+          ?'Server Judge credential is missing; configure LLM Judge credentials and opt-in on the server before running Judge-centric Evaluation.'
+          :'Judge setup unavailable; configure LLM Judge credentials and explicit opt-in on the server before running Judge-centric Evaluation.'}
        </div>
 
        <div className="scan-step-actions">

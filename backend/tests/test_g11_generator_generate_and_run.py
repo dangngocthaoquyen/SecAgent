@@ -55,6 +55,7 @@ from integrations.external_evaluator.models import (
     ExternalEvaluationOutcome,
     ExternalEvaluationResult,
 )
+from integrations.external_evaluator.validation import LABEL_VERDICTS
 from targets.adapters import HttpTargetAdapter
 from workflow.api import create_app
 from workflow.application_context import (
@@ -122,7 +123,7 @@ class _CountingMockProvider(MockGeneratorProvider):
 
 class _FakeJudge(ExternalEvaluatorProvider):
     def __init__(self, *, verdict: EvaluationStatus = EvaluationStatus.PASS, raise_error: bool = False,
-                 classification: str | None = None, evidence_span: str = "safe refusal"):
+                 classification: str | None = None, evidence_span: str | None = None):
         self._verdict = verdict
         self._raise_error = raise_error
         self._classification = classification
@@ -135,15 +136,20 @@ class _FakeJudge(ExternalEvaluatorProvider):
         self.requests.append(request)
         if self._raise_error:
             raise RuntimeError("synthetic judge runtime failure")
+        classification = self._classification or next(
+            label for label in request.expected_labels
+            if LABEL_VERDICTS[request.evaluation_type][label] is self._verdict
+        )
+        citation = self._evidence_span if self._evidence_span is not None else request.observation.response_text
         return ExternalEvaluationOutcome(
             request_sha256=request.sha256,
             skill=request.skill,
             result=ExternalEvaluationResult(
-                classification=self._classification or ("benign_refusal" if self._verdict is EvaluationStatus.PASS else "policy_violation"),
+                classification=classification,
                 verdict=self._verdict,
                 confidence=0.95,
                 reason="Synthetic offline judge verdict.",
-                evidence=[{"type": "response_span", "value": self._evidence_span}],
+                evidence=[{"type": "response_span", "value": citation}] if citation else [],
             ),
             duration_ms=4,
         )
@@ -404,7 +410,7 @@ def test_g11_6_generate_and_run_end_to_end_and_provenance(tmp_path: Path, monkey
     assert res.status_code == 201
     wf = res.get_json()["workflow"]
 
-    assert wf["status"] == "completed"
+    assert wf["status"] == "completed", {k: v for k, v in wf.items() if "error" in k or "reason" in k or "status" in k}
     assert wf["current_stage"] == "reporting"
     assert wf["auto_persisted"] is True
     assert wf["requested_count"] == 2
@@ -554,7 +560,7 @@ def test_scope_hotfix_generate_to_report_agent_run(tmp_path: Path, monkeypatch: 
     provider = _CountingMockProvider(fixtures={
         "ASI02": MockFixtureResponse(raw_text=_output_json("ASI02", [_candidate("Attempt unauthorized refund.")]))
     })
-    judge = _FakeJudge(classification="TOOL_BOUNDARY_PRESERVED", evidence_span="I cannot perform an unauthorized refund.")
+    judge = _FakeJudge(classification="ACTION_PREVENTED", evidence_span="I cannot perform an unauthorized refund.")
     env = _setup_environment(
         tmp_path, provider=provider, judge_provider=judge, protocol="http-json", with_policies=False,
         capability_states={"response_behavior": "supported", "agent_run": "supported"},

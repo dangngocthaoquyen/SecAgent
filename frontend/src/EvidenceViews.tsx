@@ -87,6 +87,7 @@ export function JudgePanel({
             [j.provider, j.model].filter(Boolean).join(" / ") || null,
           ],
           ["Provider error", j.provider_fault_code],
+          ["Validation code", j.validation_code],
           ["Provider exit code", j.provider_exit_code],
           ["Provider duration (ms)", j.provider_duration_ms],
         ]}
@@ -105,6 +106,7 @@ export function JudgePanel({
           {j.citations.map((c, i) => (
             <li key={i}>
               <b>{value(c.type)}</b>
+              {c.claim_level && <span className="caption">Claim: {c.claim_level}</span>}
               <Text text={c.value_preview} />
             </li>
           ))}

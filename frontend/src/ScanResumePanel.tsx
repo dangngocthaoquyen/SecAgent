@@ -18,8 +18,8 @@ const RESUME_BLOCKER_LABELS: Record<string, string> = {
   resume_policy_changed: 'The reviewed response policy changed since the original scan started.',
   resume_application_context_changed: 'The target Application Context changed since the original scan started.',
   credential_unavailable: 'Target authentication credential is not currently available in backend session memory or environment.',
-  judge_provider_unavailable: 'Hybrid LLM Judge is currently unavailable or missing credentials.',
-  historical_rule_only_resume_unsupported: 'This historical scan used the retired standalone Rule-only mode. Its recorded results remain readable in Reports, but it cannot be resumed under Unified Hybrid Evaluation; start a New Scan instead.',
+  judge_provider_unavailable: 'LLM Judge is currently unavailable or missing credentials.',
+  historical_rule_only_resume_unsupported: 'This historical scan used the retired standalone Rule-only mode. Its recorded results remain readable in Reports, but it cannot be resumed under Judge-centric Evaluation; start a New Scan instead.',
 };
 
 function formatBlocker(code: string): string {
@@ -133,7 +133,7 @@ export default function ScanResumePanel({
             <strong>{preview.target_name}</strong> (<code className="mono">{preview.target_id}</code>) · Dataset{' '}
             <strong>{preview.dataset_name || preview.dataset_id || 'Unknown'}</strong> · Mode{' '}
             <strong>{preview.mode === 'live' ? 'Live' : 'Offline'}</strong> · Engine{' '}
-            <strong>{preview.use_judge ? 'Unified Hybrid Evaluation' : 'Historical Rule-Only (Retired — Read-Only)'}</strong>
+            <strong>{preview.use_judge ? 'Judge-centric Evaluation' : 'Historical Rule-Only (Retired — Read-Only)'}</strong>
           </p>
         </div>
         <div className="actions">

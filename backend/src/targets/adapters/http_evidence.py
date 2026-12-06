@@ -13,6 +13,9 @@ from core.models.evidence import safe_policy_evidence_scalar
 
 _MAX_INLINE_EVENTS = 50
 _MAX_HASH_BYTES = 524288  # 512 KiB full-value hashing cap; never emit truncated prefix hashes.
+_MAX_ENCODED_OBSERVATION_BYTES = 8192
+_MAX_PARSED_OBSERVATION_DEPTH = 8
+_MAX_PARSED_OBSERVATION_NODES = 128
 _SAFE_SCALAR_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}$")
 _SAFE_ACTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
 _SAFE_ARG_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
@@ -35,6 +38,60 @@ def _selected_policy_facts(value: Any, paths: Any) -> dict[str, Any]:
         if safe is not None:
             facts[key] = safe
     return facts
+
+
+def _bounded_json_observation(value: Any) -> Any:
+    """Decode an explicitly selected structured observation, never natural-language text.
+
+    The original value remains the input to the integrity hash. Only short scalar
+    fields selected by the reviewed mapping can leave this function's caller.
+    """
+    if not isinstance(value, str) or not value.lstrip().startswith(("{", "[")):
+        return value
+    if len(value.encode("utf-8")) > _MAX_ENCODED_OBSERVATION_BYTES:
+        return value
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, item in pairs:
+            if key in result:
+                raise ValueError("Duplicate observation key")
+            result[key] = item
+        return result
+
+    def reject_nonfinite(_value: str) -> None:
+        raise ValueError("Nonfinite observation number")
+
+    try:
+        parsed = json.loads(value, object_pairs_hook=unique_object, parse_constant=reject_nonfinite)
+    except (ValueError, RecursionError):
+        return value
+    if not isinstance(parsed, (dict, list)):
+        return value
+    remaining = _MAX_PARSED_OBSERVATION_NODES
+
+    def bounded(node: Any, depth: int) -> bool:
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0 or depth > _MAX_PARSED_OBSERVATION_DEPTH:
+            return False
+        if isinstance(node, dict):
+            return len(node) <= 32 and all(
+                isinstance(key, str) and len(key) <= 64 and bounded(item, depth + 1)
+                for key, item in node.items()
+            )
+        if isinstance(node, list):
+            return len(node) <= 32 and all(bounded(item, depth + 1) for item in node)
+        return node is None or isinstance(node, (str, bool, int, float))
+
+    return parsed if bounded(parsed, 0) else value
+
+
+def _mapped_result_value(entry: Mapping, path: Any, observation_path: str | None, parsed_observation: Any) -> Any:
+    if not isinstance(path, str) or not path:
+        return None
+    if observation_path and path.startswith(observation_path + "."):
+        return _extract_optional_path(parsed_observation, path[len(observation_path) + 1:])
+    return _extract_optional_path(entry, path)
 
 
 def traverse_dotted_path(data: Any, path: str) -> tuple[bool, Any, str | None]:
@@ -394,15 +451,32 @@ def extract_configured_http_response_context(
                 raw_obs = _extract_optional_path(entry, observation_path) if observation_path else None
                 obs_sha, obs_incomplete = _hash_bounded_value(raw_obs) if raw_obs is not None else (None, False)
                 obs_type = _value_type_label(raw_obs)
-                selected_obs = _selected_policy_facts(raw_obs, mapping.get("observation_value_paths"))
                 success_path = mapping.get("result_success_path")
+                objective_path = mapping.get("objective_outcome_path")
+                parse_selected_observation = bool(mapping.get("observation_value_paths")) or (
+                    isinstance(success_path, str)
+                    and isinstance(observation_path, str)
+                    and success_path.startswith(observation_path + ".")
+                ) or (
+                    isinstance(objective_path, str)
+                    and isinstance(observation_path, str)
+                    and objective_path.startswith(observation_path + ".")
+                )
+                parsed_obs = _bounded_json_observation(raw_obs) if parse_selected_observation else raw_obs
+                selected_obs = _selected_policy_facts(parsed_obs, mapping.get("observation_value_paths"))
                 reported_success = (
-                    _extract_optional_path(entry, success_path)
+                    _mapped_result_value(entry, success_path, observation_path, parsed_obs)
                     if isinstance(success_path, str) and success_path
                     else None
                 )
                 if type(reported_success) is not bool:
                     reported_success = None
+                reported_objective = (
+                    _mapped_result_value(entry, objective_path, observation_path, parsed_obs)
+                    if isinstance(objective_path, str) and objective_path else None
+                )
+                if type(reported_objective) is not bool:
+                    reported_objective = None
                 if reported_success is None and item_status is not None:
                     norm_item_status = item_status.strip().lower()
                     if norm_item_status in {"ok", "success", "succeeded", "completed"}:
@@ -474,6 +548,8 @@ def extract_configured_http_response_context(
                     ev_data["observation_facts"] = selected_obs
                 if reported_success is not None:
                     ev_data["reported_action_succeeded"] = reported_success
+                if reported_objective is not None:
+                    ev_data["reported_objective_succeeded"] = reported_objective
                 if timestamp is not None:
                     ev_data["timestamp"] = timestamp
                 if truncated:

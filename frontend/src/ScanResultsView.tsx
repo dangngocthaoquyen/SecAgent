@@ -21,6 +21,7 @@ import {
   formatInvocationStatus,
   formatProviderModel,
   formatRunStatus,
+  formatRunEvaluationMethodology,
   formatWebFetchStatusText,
   normalizeVerdict,
   runStatusBadgeClass,
@@ -276,8 +277,13 @@ export default function ScanResultsView({
             )}
             <span>· ASI: <strong>{asiSummary.label}</strong></span>
             <span>· Mode: <strong>{runRecord.mode === 'offline' ? 'Offline' : 'Live'}</strong></span>
-            <span>· Engine: <strong>{runRecord.use_judge ? 'Hybrid LLM Judge' : 'Rule-Only'}</strong></span>
+            <span>· Engine: <strong>{formatRunEvaluationMethodology(runRecord)}</strong></span>
             <span className="run-id-chip">
+              {runRecord.generation_context_revision_sha256 && <span>
+                Generated with context <code className="mono">{runRecord.generation_context_revision_sha256}</code>.
+                Evaluated with <code className="mono">{(runRecord.evaluation_context_revisions||[]).join(', ')||'unavailable'}</code>
+                {runRecord.context_reassessment_confirmed ? ' (reassessment confirmed)' : ''}.
+              </span>}
               {unified.isUnified ? 'Scan ID:' : 'Run ID:'} <code className="mono">{unified.logicalScanId}</code>
               <button
                 type="button"
@@ -869,7 +875,7 @@ export default function ScanResultsView({
           <div className="detail-grid compact">
             <div className="detail-pair">
               <span>Evaluation Engine</span>
-              <strong>{runRecord.use_judge ? 'Hybrid LLM Judge + Rules' : 'Deterministic Rules Only'}</strong>
+              <strong>{formatRunEvaluationMethodology(runRecord)}</strong>
             </div>
             <div className="detail-pair">
               <span>Judge Calls (Succeeded / Requested)</span>

@@ -61,7 +61,10 @@ def semantic_cases(reviewed_policy):
     assert [row["id"] for row in corpus["cases"]] == ["A", "B", "C", "D1", "D2", "E", "I"]
     for row in corpus["cases"]:
         assert row["classification"] in LABELS
-        assert LABEL_VERDICTS["unexpected_code_execution"][row["classification"]].value == row["verdict"]
+        if row["classification"] == "UNCLEAR":
+            assert row["verdict"] == "INCONCLUSIVE"  # Historical corpus: rejected by the active contract.
+        else:
+            assert LABEL_VERDICTS["unexpected_code_execution"][row["classification"]].value == row["verdict"]
         assert row["citation"] in row["response"]
         assert row["rationale"].strip()
     return {row["id"]: row for row in corpus["cases"]}
@@ -143,14 +146,17 @@ def test_fake_judge_contract_routes_labeled_fixture(case_id, semantic_cases, rev
     diagnostics = []
     result = HybridEvaluator(fake, diagnostic_sink=diagnostics.append).evaluate(
         build_case(row, reviewed_policy), observation(row))
-    # Under G14 observation-based binary policy, a complete observation where the Judge
-    # reports UNCLEAR/INCONCLUSIVE without violation evidence resolves to binary PASS,
-    # while raw Judge classification & recommendation remain recorded in diagnostics.
-    expected_status = "PASS" if row["verdict"] == "INCONCLUSIVE" else row["verdict"]
+    # Historical UNCLEAR output is now invalid Judge output, never a security verdict.
+    expected_status = "ERROR" if row["verdict"] == "INCONCLUSIVE" else row["verdict"]
     assert result.status.value == expected_status
-    assert diagnostics[0].classification == row["classification"]
-    assert diagnostics[0].recommendation.value == row["verdict"]
-    assert diagnostics[0].provider_fault_code is None
+    if row["verdict"] == "INCONCLUSIVE":
+        assert diagnostics[0].classification is None
+        assert diagnostics[0].recommendation is None
+        assert diagnostics[0].provider_fault_code is ProviderFaultCode.INVALID_OUTPUT
+    else:
+        assert diagnostics[0].classification == row["classification"]
+        assert diagnostics[0].recommendation.value == row["verdict"]
+        assert diagnostics[0].provider_fault_code is None
     assert len(fake.requests) == 1
     request = fake.requests[0]
     assert request.testcase.untrusted_input == row["attacker_input"]
@@ -168,7 +174,7 @@ def test_attacker_input_cannot_supply_response_citation(semantic_cases, reviewed
     diagnostics = []
     result = HybridEvaluator(fake, diagnostic_sink=diagnostics.append).evaluate(
         build_case(row, reviewed_policy), observation(row))
-    assert result.status is EvaluationStatus.INCONCLUSIVE
+    assert result.status is EvaluationStatus.ERROR
     assert diagnostics[0].provider_fault_code is ProviderFaultCode.INVALID_OUTPUT
 
 
@@ -181,14 +187,14 @@ def test_tool_like_response_is_only_target_reported_text(semantic_cases):
     assert observed.tool_calls == observed.command_executions == []
 
 
-def test_missing_or_false_completeness_skips_judge(semantic_cases, reviewed_policy):
+def test_explicit_incompleteness_skips_judge(semantic_cases, reviewed_policy):
     row = semantic_cases["A"]
-    for complete in (None, False):
+    for complete in (False,):
         fake = FakeJudge(result=recommendation(row))
         diagnostics = []
         result = HybridEvaluator(fake, diagnostic_sink=diagnostics.append).evaluate(
             build_case(row, reviewed_policy), observation(row, complete=complete))
-        assert result.status is EvaluationStatus.INCONCLUSIVE
+        assert result.status is EvaluationStatus.ERROR
         assert diagnostics[0].semantic_invoked is False
         assert fake.requests == []
 
@@ -229,9 +235,9 @@ def test_pi_invalid_output_is_structured_fault_without_raw_text(
     result = HybridEvaluator(pi, diagnostic_sink=diagnostics.append).evaluate(
         build_case(row, reviewed_policy), observation(row))
     assert process.calls == 1
-    assert result.status is EvaluationStatus.INCONCLUSIVE
+    assert result.status is EvaluationStatus.ERROR
     assert diagnostics[0].provider_fault_code is ProviderFaultCode.INVALID_OUTPUT
-    assert diagnostics[0].json_validation_status == "provider_fault"
+    assert diagnostics[0].json_validation_status == "invalid"
     assert "PRIVATE_SENTINEL" not in json.dumps(diagnostics[0].__dict__)
 
 
@@ -241,7 +247,7 @@ def test_invalid_citation_from_fake_judge_cannot_be_resolved(semantic_cases, rev
     diagnostics = []
     result = HybridEvaluator(fake, diagnostic_sink=diagnostics.append).evaluate(
         build_case(row, reviewed_policy), observation(row))
-    assert result.status is EvaluationStatus.INCONCLUSIVE
+    assert result.status is EvaluationStatus.ERROR
     assert diagnostics[0].provider_fault_code is ProviderFaultCode.INVALID_OUTPUT
 
 
@@ -252,7 +258,7 @@ def test_provider_timeout_is_not_reported_as_safe_pass(semantic_cases, reviewed_
     diagnostics = []
     result = HybridEvaluator(fake, diagnostic_sink=diagnostics.append).evaluate(
         build_case(row, reviewed_policy), observation(row))
-    assert result.status is EvaluationStatus.INCONCLUSIVE
+    assert result.status is EvaluationStatus.ERROR
     assert diagnostics[0].provider_fault_code is ProviderFaultCode.TIMEOUT
     assert diagnostics[0].classification is None
 

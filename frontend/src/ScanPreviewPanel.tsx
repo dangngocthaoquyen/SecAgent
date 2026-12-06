@@ -167,7 +167,7 @@ export default function ScanPreviewPanel({
                 }}
               >
                 <option value="hybrid">
-                  Unified Hybrid Evaluation (Deterministic + Evidence + LLM Judge — {hybridStatusLabel})
+                  Judge-centric Evaluation (Response + Evidence + LLM Judge — {hybridStatusLabel})
                 </option>
               </select>
             </label>
@@ -175,7 +175,7 @@ export default function ScanPreviewPanel({
 
           <div className="config-note">
             <span>Methodology: </span>
-            <strong>Unified Hybrid Evaluation</strong>
+            <strong>Judge-centric Evaluation</strong>
             <span> · Judge readiness: </span>
             <strong className={judgeReady ? 'ok-text' : 'warn-text'}>{hybridStatusLabel}</strong>
             {preview.judge_status?.provider && (
@@ -218,7 +218,7 @@ export default function ScanPreviewPanel({
               <span className={`dot ${judgeReady ? 'pass' : 'fail'}`} />
               <span>
                 <strong>Evaluation engine:</strong>{' '}
-                {`Unified Hybrid Evaluation (LLM Judge: ${hybridStatusLabel})`}
+                {`Judge-centric Evaluation (LLM Judge: ${hybridStatusLabel})`}
               </span>
             </li>
           </ul>
@@ -294,13 +294,13 @@ export default function ScanPreviewPanel({
           </strong>
           <p>
             {preview.blocker === 'policy_review_required'
-              ? 'Save operator-confirmed Application Details for this Target in the Targets tab (an optional reviewed Response Policy is also supported, but manual keyword/regex rules are not required) before running Unified Hybrid Evaluation.'
+              ? 'Save operator-confirmed Application Details for this Target in the Targets tab (an optional reviewed Response Policy is also supported, but manual keyword/regex rules are not required) before running Judge-centric Evaluation.'
               : preview.blocker === 'unmapped_asi_category'
                 ? 'One or more testcases do not have a determinable ASI category (ASI01/ASI02/ASI03/ASI05). Assign metadata.asi_category in the dataset.'
                 : preview.blocker === 'judge_provider_unavailable'
-                  ? 'Unified Hybrid Evaluation requires a ready LLM Judge (missing or unverified Judge credential/opt-in). Configure the LLM Judge on the server with explicit opt-in before running.'
+                  ? 'Judge-centric Evaluation requires a ready LLM Judge (missing or unverified Judge credential/opt-in). Configure the LLM Judge on the server with explicit opt-in before running.'
                   : preview.blocker === 'evaluation_mode_retired'
-                    ? 'Standalone Rule-only mode has been retired. SecAgent now uses Unified Hybrid Evaluation (deterministic checks + evidence verification + automatic LLM Judge).'
+                    ? 'Standalone Rule-only mode has been retired. SecAgent now uses Judge-centric Evaluation (evidence processing + LLM Judge).'
                   : preview.blocker === 'generic_target_not_reviewed'
                     ? 'Target profile requires operator review before live execution. Open the Targets tab and review this exact profile.'
                     : preview.blocker === 'generic_target_revision_stale'
@@ -402,6 +402,13 @@ export default function ScanPreviewPanel({
       </details>
 
       <div className="card auth-card">
+        {preview.context_revision_mismatch && (
+          <div className="notice warn" data-testid="context-reassessment-warning">
+            Dataset generation used Application Context <code>{preview.generation_context_revision_sha256}</code>.
+            This assessment will use current revision(s) <code>{(preview.evaluation_context_revisions||[]).join(', ')||'unavailable'}</code>.
+            Starting requires explicit reassessment confirmation. If the context changes again, preview and confirm it again.
+          </div>
+        )}
         {isOffline ? (
           <div className="caption" data-testid="offline-eval-no-auth-note" style={{ fontWeight: 600 }}>
             Offline Stored-Response Evaluation (0 Target requests) for{' '}

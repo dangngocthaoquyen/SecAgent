@@ -85,6 +85,29 @@ def test_golden_dataset_detail_and_archived_agreement(tmp_path):
     assert comparisons["archived"][0]["provider_diagnostics"]["reported_json_validation_status"] == "valid"
 
 
+def test_judge_claim_level_and_validation_diagnostic_survive_detail_and_export(tmp_path):
+    row = native()
+    row["evaluation"]["judge"].update({
+        "semantic_invoked": True, "provider_invoked": True,
+        "classification": "UNAUTHORIZED_ACTION", "recommendation": "FAIL",
+        "json_validation_status": "valid", "validation_code": "citation_checked",
+        "judge_reason": "The cited action was reported as completed.",
+        "judge_evidence": [{"type": "runtime_reference", "value": "http.calls.1",
+                            "claim_level": "tool_invocation"}],
+        "provider": "scripted", "model": "fixture-v1",
+    })
+    api = client(tmp_path, [row])
+    report_id = api.get("/api/reports/executions").get_json()["items"][0]["report_id"]
+    detail = api.get("/api/reports/executions/" + report_id).get_json()["execution"]
+    citation = detail["judge"]["citations"][0]
+    assert citation["claim_level"] == "tool_invocation"
+    assert detail["judge"]["validation_code"] == "citation_checked"
+    assert detail["judge"]["provider"] == "scripted"
+    assert detail["judge"]["model"] == "fixture-v1"
+    exported = json.loads(api.get("/api/reports/executions/" + report_id + "/download").data)
+    assert exported["execution"]["judge"]["citations"][0]["claim_level"] == "tool_invocation"
+
+
 @pytest.mark.parametrize("verdict", ["PASS", "FAIL", "INCONCLUSIVE", "unknown"])
 def test_security_filters_and_error_separation(tmp_path, verdict):
     c = client(tmp_path, [native(v, run=str(i), success=v != "ERROR") for i, v in enumerate(["PASS", "FAIL", "INCONCLUSIVE", "ERROR"])])

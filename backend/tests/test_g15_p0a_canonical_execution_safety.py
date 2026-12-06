@@ -881,6 +881,7 @@ def test_async_start_snapshot_isolated_and_resume_preserves_policy_ids_and_dedup
             "model": "stub-judge",
             "judge_ready": True,
         },
+        "evaluation_methodology": "judge_centric_cplus_v1",
         "policy_id": None,
         "policy_ids_by_asi": policy_map,
         "policy_revision_sha256": None,

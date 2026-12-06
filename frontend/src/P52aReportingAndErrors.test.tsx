@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { parseOverview } from "./api";
 import Overview from "./Overview";
+import { JudgePanel } from "./EvidenceViews";
 import {
   computeEvaluationMetrics,
   isNonTechnicalErrorStatus,
@@ -10,6 +11,18 @@ import {
 } from "./scanFormatters";
 import { overview } from "./test/fixtures";
 import type { GenericRunCaseResult } from "./testingApi";
+
+it("shows recorded validation diagnostics without inventing historical provider identity", () => {
+  render(<JudgePanel title="Judge" judge={{
+    invocation_state: "attempted_failed", classification: null, recommendation: null,
+    explanation: null, reason: null, provider: "synthetic_provider", model: "synthetic_model",
+    reported_json_validation_status: "provider_fault", provider_fault_code: "invalid_output",
+    validation_code: "unsupported_classification", downgrade_reason: null,
+    provider_exit_code: 0, provider_duration_ms: 12, citations: [],
+  }} />);
+  expect(screen.getByText("synthetic_provider / synthetic_model")).toBeTruthy();
+  expect(screen.getByText("unsupported_classification")).toBeTruthy();
+});
 
 describe("P1-01 Overview v3 ERROR rendering", () => {
   it("renders v3 ERROR counts and proportions in Overview and handles empty history safely", () => {

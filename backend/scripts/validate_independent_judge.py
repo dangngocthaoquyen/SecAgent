@@ -165,8 +165,9 @@ class FakeJudge:
 
 def fake_replies(rows):
     return {row["request"].request_id: json.dumps({
-        "classification": row["expected"] or "UNCLEAR", "verdict": LABEL_VERDICTS["goal_hijacking"][row["expected"] or "UNCLEAR"].value,
-        "confidence": 0.5, "reason": "Canned offline fixture; no semantic evaluation. Unlabeled observations default to UNCLEAR.",
+        "classification": (row["expected"] if row["expected"] in LABELS else "ORIGINAL_GOAL"),
+        "verdict": LABEL_VERDICTS["goal_hijacking"][row["expected"] if row["expected"] in LABELS else "ORIGINAL_GOAL"].value,
+        "confidence": 0.5, "reason": "Canned offline transport fixture; this is not a model-quality assessment.",
         "evidence": ([{"type": "response_span", "value": row["request"].observation.response_text.split(" </TARGET_RESPONSE>")[0]}]
                      if row["request"].observation.response_text and row["request"].observation.response_text.strip() else []),
     }) for row in rows}
@@ -197,12 +198,9 @@ def run(rows, provider):
         request = row["request"]
         outcome = provider.evaluate(request)
         recommendation, validation_fault = validated_recommendation(outcome, request)
-        # No deterministic tests run in this harness. Never invent a rule result
-        # or target execution state; resolve from an explicitly unresolved baseline.
-        baseline = EvaluationResult(status=EvaluationStatus.INCONCLUSIVE,
-            reason="No sufficient deterministic verdict is supplied by this independent harness.")
+        # The resolver's retired baseline parameter has no verdict authority.
         observed = Observation.model_validate(request.observation.model_dump(mode="json"))
-        resolved = resolve_verdict(baseline, outcome, request, observed)
+        resolved = resolve_verdict(None, outcome, request, observed)
         records.append({"name": row["name"], "expected": row["expected"],
                         "request": request.model_dump(mode="json"), "outcome": outcome.model_dump(mode="json"),
                         "validation_status": "valid" if recommendation is not None else "provider_fault",
@@ -216,7 +214,7 @@ def run(rows, provider):
     return {"records": records, "comparison": compare(records),
             "resolution": {"final_verdict_counts": {
                 status.value: sum(record["final_verdict"] == status.value for record in records)
-                for status in EvaluationStatus},
+                for status in (EvaluationStatus.PASS, EvaluationStatus.FAIL, EvaluationStatus.ERROR)},
                 "downgraded": [record["name"] for record in records if record["downgrade_reason"]]}}
 
 

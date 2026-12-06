@@ -5,7 +5,7 @@ representation of observed agent behavior across response, tool-intent,
 execution, and observation-coverage dimensions.
 
 Design invariants:
-- Evidence Contract v2 NEVER decides PASS / FAIL / INCONCLUSIVE verdicts.
+- Evidence Contract v2 records observations and does not itself decide security verdicts.
 - Agent speech (response observation) NEVER proves execution.
 - Tool intent / dispatched requests NEVER prove execution success.
 - Execution verification requires independent provenance and valid correlation;

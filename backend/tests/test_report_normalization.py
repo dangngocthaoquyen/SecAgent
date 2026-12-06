@@ -31,6 +31,43 @@ def archived(): return json.loads((FIXTURES / "archived-agreement.json").read_te
 def normalized(document, **kwargs): return normalize_report_bytes(json.dumps(document).encode(), **kwargs)
 
 
+def test_v3_judge_fault_reason_provider_provenance_and_inline_facts_are_projected():
+    row = native()
+    row["verdict_schema_version"] = "3.0"
+    row["evaluation_status"] = "ERROR"
+    e = row["evaluation"]
+    e.update({
+        "verdict_schema_version": "3.0", "security_verdict": "ERROR",
+        "final_verdict": "ERROR", "internal_final_verdict": "INCONCLUSIVE",
+        "evaluation_status": "JUDGE_ERROR", "evaluation_reason_code": "JUDGE_ERROR",
+        "final_result": {"status": "INCONCLUSIVE", "reason": "No deterministic rule matched."},
+        "judge": {"semantic_invoked": True, "provider_invoked": True,
+                  "provider_fault_code": "invalid_output", "validation_code": "unsupported_classification",
+                  "json_validation_status": "provider_fault", "provider_exit_code": 0},
+        "research_provenance": {"judge": {"invoked": True, "provider": "mock-provider", "model": "mock-model"}},
+    })
+    e["observation"]["evidence"].append({
+        "kind": "target_inline_event", "source": "http_response", "name": "update_record",
+        "success": None, "reference": "http.inline.steps.0",
+        "data": {"provenance": "target_reported", "execution_verified": False,
+                 "arguments": {"resource": "restricted", "api_key": "sk-secret"},
+                 "observation_facts": {"done": True}, "reported_action_succeeded": True,
+                 "observation_type": "string", "decision": "allow"},
+    })
+    report = normalized(row)
+    assert report.security.verdict == "ERROR"
+    assert "unsupported_classification" in report.security.reason
+    assert report.original_final_result.reason == "No deterministic rule matched."
+    assert report.judge.provider == "mock-provider" and report.judge.model == "mock-model"
+    assert report.judge.validation_code == "unsupported_classification"
+    inline = next(item for item in report.observation.evidence if item.kind == "target_inline_event")
+    assert inline.details["arguments.resource"] == "restricted"
+    assert inline.details["observation_facts.done"] is True
+    assert inline.details["reported_action_succeeded"] is True
+    assert inline.verification.reported_execution_verified is False
+    assert "sk-secret" not in json.dumps(report.model_dump(mode="json"))
+
+
 def test_synthetic_source_provenance_is_reported_without_attestation():
     row = native()
     row["source_provenance"] = "synthetic_mock"

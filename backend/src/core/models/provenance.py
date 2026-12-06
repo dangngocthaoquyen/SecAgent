@@ -525,6 +525,7 @@ def build_case_research_provenance(
             "classification": _safe_str(diagnostic.get("classification")),
             "reason": _safe_str(diagnostic.get("judge_reason"), max_len=512),
             "provider_fault_code": fault_str,
+            "validation_code": _safe_str(diagnostic.get("validation_code")),
             "json_validation_status": _safe_str(diagnostic.get("json_validation_status")),
         }
     elif isinstance(diagnostic, Mapping) and fault_str is not None:
@@ -536,6 +537,7 @@ def build_case_research_provenance(
             "skill_sha256": _safe_sha256(diagnostic.get("skill_sha256")),
             "judge_request_sha256": _safe_sha256(diagnostic.get("request_sha256")),
             "provider_fault_code": fault_str,
+            "validation_code": _safe_str(diagnostic.get("validation_code")),
             "json_validation_status": _safe_str(diagnostic.get("json_validation_status")),
         }
     else:
@@ -558,16 +560,17 @@ def build_case_research_provenance(
         else None
     )
     if downgrade_reason is None:
-        if det_verdict in {"PASS", "FAIL"} and eff_det_verdict == "INCONCLUSIVE":
+        if det_verdict in {"PASS", "FAIL"} and eff_det_verdict in {None, "ERROR"}:
             downgrade_reason = eff_det_reason
-        elif eff_det_verdict in {"PASS", "FAIL"} and eff_verdict == "INCONCLUSIVE":
+        elif eff_det_verdict in {"PASS", "FAIL"} and eff_verdict == "ERROR":
             downgrade_reason = final_reason
         elif (
             semantic_invoked
             and isinstance(diagnostic, Mapping)
             and diagnostic.get("recommendation") is not None
             and _safe_str(getattr(diagnostic.get("recommendation"), "value", diagnostic.get("recommendation"))) in {"PASS", "FAIL"}
-            and eff_verdict == "INCONCLUSIVE"
+            and eff_verdict in {"PASS", "FAIL", "ERROR"}
+            and _safe_str(getattr(diagnostic.get("recommendation"), "value", diagnostic.get("recommendation"))) != eff_verdict
         ):
             downgrade_reason = final_reason
 

@@ -104,6 +104,24 @@ afterEach(() => {
 });
 
 describe('ScanResultsView and TestcaseDetailDrawer UI Contracts', () => {
+  it('shows safe Judge validation diagnostics, citations, and explanation in case detail', async () => {
+    const record = build30CaseRunRecord();
+    record.cases[0] = {
+      ...record.cases[0], validation_code: 'citation_mismatch',
+      judge_provider: 'scripted', judge_model: 'fixture-v1',
+      judge_evidence: [{type:'runtime_reference',value:'http.inline.steps.0',claim_level:'reported_objective_outcome'}],
+      evaluation_explanation: {summary:'The observed objective fact supports the assessment.',
+                               evidence_references:['http.inline.steps.0']},
+    };
+    render(<ScanResultsView runRecord={record} localSingleUser secret="" onNewScan={()=>{}}/>);
+    fireEvent.click(screen.getAllByRole('button',{name:'View details'})[0]);
+    const dialog=await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('tab',{name:'Judge Evaluation'}));
+    expect(within(dialog).getByText('citation_mismatch')).toBeInTheDocument();
+    expect(within(dialog).getByText('scripted / fixture-v1')).toBeInTheDocument();
+    expect(within(dialog).getByText(/reported_objective_outcome/)).toBeInTheDocument();
+    expect(within(dialog).getByText('The observed objective fact supports the assessment.')).toBeInTheDocument();
+  });
   it('renders compact paginated results table without dumping long responses, handles missing metadata truthfully, and distinguishes timeout fault from UNCLEAR', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const record = build30CaseRunRecord();

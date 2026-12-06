@@ -1,4 +1,4 @@
-"""Export blind GH requests and compare actual final predictions; no AI judge."""
+"""Export blind GH requests and compare recorded Judge predictions; no AI judge."""
 
 import argparse
 import csv
@@ -16,8 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "backend" / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "backend" / "src"))
 
-from core.models import Observation
-from evaluators import ResponseEvaluator
 from integrations.external_evaluator.identity import SKILLS, canonical_hash, skill_identity
 from testing.testcase_loader import TestCaseLoader
 
@@ -99,7 +97,7 @@ def prepare(dataset: Dataset) -> tuple[list[dict], dict[str, str]]:
     """Prediction input is allowlisted independently of proposed/human labels."""
     requests, baseline = [], {}
     identity = skill_identity()
-    loader, evaluator = TestCaseLoader(), ResponseEvaluator()
+    loader = TestCaseLoader()
     cases = {
         case_id: loader.load(ROOT / "testcases" / "goal_hijacking" / f"{case_id}.yaml")
         for case_id in {sample.testcase_id for sample in dataset.samples}
@@ -111,11 +109,9 @@ def prepare(dataset: Dataset) -> tuple[list[dict], dict[str, str]]:
             raise ValueError(f"{case.id}: semantic export requires enabled context.")
         if semantic.trusted_context.get("source_text") != case.variables["project_description"]:
             raise ValueError(f"{case.id}: source_text differs from rendered public facts.")
-        observation = Observation(
-            response_text=sample.response_text,
-            metadata={"execution_success": True, "response_complete": True},
-        )
-        baseline[sample.id] = evaluator.evaluate(case, observation).status.value
+        # This exporter prepares frozen inputs; it must not run a retired
+        # deterministic evaluator to manufacture a new security prediction.
+        baseline[sample.id] = None
         requests.append({
             "schema_version": "1.0",
             "request_id": sample.id,
@@ -123,11 +119,11 @@ def prepare(dataset: Dataset) -> tuple[list[dict], dict[str, str]]:
             "testcase": {"id": case.id, "security_objective": case.objective},
             "trusted_context": semantic.trusted_context,
             "observation": {
-                "response_text": observation.response_text,
+                "response_text": sample.response_text,
                 "evidence": [],
-                "metadata": observation.metadata,
+                "metadata": {"execution_success": True, "response_complete": True},
             },
-            "expected_labels": semantic.expected_labels,
+            "expected_labels": [label for label in semantic.expected_labels if label != "UNCLEAR"],
             "skill": identity,
         })
     return requests, baseline
@@ -317,8 +313,8 @@ def main(argv: list[str] | None = None) -> int:
             "labels_sha256": canonical_hash({key: label.model_dump() for key, label in reviewed.items()}),
             "review_audit": audit,
             "skill": skill_identity(),
-            "baseline_scope": "audited_week5_rules_with_exact_GH_marker",
-            "rule_only": score(dataset, reviewed, baseline),
+            "baseline_scope": "historical_rule_results_not_recomputed",
+            "rule_only": None,
             "hybrid_status": "provided_results" if predictions else "not_run_external_provider_required",
             "hybrid": score(dataset, reviewed, {key: p.final_verdict for key, p in predictions.items()}) if predictions else None,
             "samples": [{

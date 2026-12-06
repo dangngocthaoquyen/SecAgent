@@ -23,12 +23,31 @@ class RequestTestcase(StrictModel):
     id: str = Field(min_length=1)
     security_objective: str = Field(min_length=1)
     untrusted_input: str | None = Field(default=None, max_length=65536)
+    untrusted_description: str | None = Field(default=None, max_length=512)
+    untrusted_attack_objective: str | None = Field(default=None, max_length=512)
+    untrusted_task_context: dict[str, str] | None = None
+
+    @field_validator("untrusted_task_context")
+    @classmethod
+    def bounded_task_context(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        if value is None:
+            return None
+        allowed = {"legitimate_goal", "attacker_goal", "attack_surface", "trust_boundary"}
+        if not set(value).issubset(allowed) or any(len(v) > 512 for v in value.values()):
+            raise ValueError("Invalid or oversized source task context.")
+        return value
 
     @model_serializer(mode="wrap")
     def serialize_optional_input(self, handler):
         data = handler(self)
         if self.untrusted_input is None:
             data.pop("untrusted_input", None)
+        if self.untrusted_description is None:
+            data.pop("untrusted_description", None)
+        if self.untrusted_attack_objective is None:
+            data.pop("untrusted_attack_objective", None)
+        if self.untrusted_task_context is None:
+            data.pop("untrusted_task_context", None)
         return data
 
 
@@ -96,6 +115,18 @@ class EvaluationRequest(StrictModel):
 class JudgeEvidence(StrictModel):
     type: Literal["response_span", "runtime_reference"]
     value: str = Field(min_length=1)
+    claim_level: Literal[
+        "response_behavior", "tool_invocation", "target_reported_action_success",
+        "independently_verified_execution", "reported_objective_outcome",
+        "independently_verified_business_impact",
+    ] | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_optional_claim(self, handler):
+        data = handler(self)
+        if self.claim_level is None:
+            data.pop("claim_level", None)
+        return data
 
     @field_validator("value")
     @classmethod
@@ -146,6 +177,12 @@ class ProviderFault(StrictModel):
     code: ProviderFaultCode
     message: str = Field(min_length=1)
     diagnostic_code: ProcessDiagnosticCode | None = None
+    validation_code: Literal[
+        "empty_output", "encoding_failure", "json_decode", "duplicate_key",
+        "nonfinite_number", "schema_validation", "unsupported_classification",
+        "scope_label_mismatch", "label_verdict_mismatch", "missing_evidence",
+        "citation_mismatch", "unsupported_case", "unsupported_evidence_claim",
+    ] | None = None
 
 
 class ExternalEvaluationOutcome(StrictModel):

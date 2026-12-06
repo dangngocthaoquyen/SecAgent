@@ -19,8 +19,7 @@ from core.models.evaluation import (
     EvaluationStatus,
 )
 from core.models.evidence_v2 import RESPONSE_ONLY_SCOPES
-from evaluators.registry import EvaluationRuleRegistry, build_default_registry
-from evaluators.rules import RuleConfigurationError
+from evaluators.registry import EvaluationRuleRegistry, RuleConfigurationError, build_default_registry
 from evaluators.verdict_resolver import validate_policy_context_revision
 
 RuleOrigin = Literal["native_testcase", "reviewed_policy", "none"]
@@ -659,12 +658,10 @@ def convert_imported_assertion_to_draft_rule(
 
     Scope limitations:
     - Non-executable draft candidate helper only; never called automatically during
-      dataset import or execution. Operators must review and freeze any resulting
-      rule in ResponsePolicyStore before it can execute.
-    - Not guaranteed to be universally lossless: for example, MarkerRule exact
-      matching strips leading/trailing response whitespace, so converting an
-      external 'equals' assertion produces a reviewable draft candidate rather than
-      guaranteed byte-identical semantics.
+      dataset import or execution. A reviewed rule may enrich Judge evidence facts,
+      but cannot decide a security verdict.
+    - Not guaranteed to be universally lossless: an imported 'equals' assertion
+      becomes a reviewable exact-marker fact, not a byte-identical security decision.
     - Unsupported assertion types (e.g. llm-rubric, javascript, python,
       promptfoo:redteam:*) are rejected with a clear diagnostic.
     """

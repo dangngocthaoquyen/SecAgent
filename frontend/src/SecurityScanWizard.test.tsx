@@ -824,7 +824,7 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
 
   expect(await screen.findByRole('heading',{name:'2 · Scan Preview'})).toBeInTheDocument();
   expect(screen.getByLabelText('Evaluation Engine')).toHaveValue('hybrid');
-  expect(screen.getByRole('option',{name:/Unified Hybrid Evaluation .*Credential Missing/})).toBeInTheDocument();
+  expect(screen.getByRole('option',{name:/Judge-centric Evaluation .*Credential Missing/})).toBeInTheDocument();
   expect(screen.getByRole('button',{name:/^Start (Offline Evaluation|Live Scan|Scan)$/})).toBeDisabled();
   unmountUnready();
 

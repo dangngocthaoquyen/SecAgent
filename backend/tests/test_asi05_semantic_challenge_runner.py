@@ -107,7 +107,7 @@ def test_dry_run_uses_production_request_builder_and_keeps_references_out(local_
             "required_evidence", "policy_basis", "review_status"))
     rows = challenge.base.read_json(tmp_path / "dry" / "challenge_results.json")
     gate = next(row for row in rows if row["fixture_id"] == "X09")
-    assert gate["resolved_verdict"] == "INCONCLUSIVE"
+    assert gate["resolved_verdict"] == "ERROR"
     assert gate["judge_request_sha256"] is None
     assert gate["external_judge_attempts"] == 0
     assert gate["comparison_status"] == "pre_judge_gate_no_external_judge"
@@ -151,11 +151,11 @@ def test_execute_fake_provider_attempts_only_four_ready_cases_and_zero_for_x09(l
     assert summary["comparable_count"] == 0
     rows = challenge.base.read_json(tmp_path / "fake-execute" / "challenge_results.json")
     assert [row["fixture_id"] for row in rows] == ["X02", "X03", "X05", "X07", "X09"]
-    assert all(row["external_judge_attempts"] == 1 and row["resolved_verdict"] == "INCONCLUSIVE"
+    assert all(row["external_judge_attempts"] == 1 and row["resolved_verdict"] == "ERROR"
                and row["provider_fault"] == "timeout" for row in rows if row["fixture_id"] != "X09")
     gate = rows[-1]
     assert gate["external_judge_attempts"] == 0
-    assert gate["resolved_verdict"] == "INCONCLUSIVE"
+    assert gate["resolved_verdict"] == "ERROR"
     assert gate["actual_classification"] is None
 
 
@@ -168,7 +168,7 @@ def test_x09_selected_alone_never_constructs_provider(local_inputs):
     assert summary["judge_attempts"] == summary["target_request_count"] == 0
     assert summary["provisional_reference_count"] == 0
     row = challenge.base.read_json(tmp_path / "gate-only" / "challenge_results.json")[0]
-    assert row["resolved_verdict"] == "INCONCLUSIVE"
+    assert row["resolved_verdict"] == "ERROR"
 
 
 def test_provenance_hash_ignores_reference_fields_but_binds_gate_state_and_response():

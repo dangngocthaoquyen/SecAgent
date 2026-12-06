@@ -1,10 +1,189 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import TargetManager from './TargetManager';
+import TargetManager, { reconcileInlineEvidenceMapping } from './TargetManager';
 import { testingApi, type DiscoveryResult } from './testingApi';
 import { preset } from './test/targetFixtures';
 
 afterEach(()=>vi.restoreAllMocks());
+
+it('preserves compatible selected evidence facts and flags stale paths before applying a suggested mapping', () => {
+ const current = { items: 'steps', action: 'action', arguments: 'args', observation: 'result',
+  argument_value_paths: ['resource'], observation_value_paths: ['applied'], result_success_path: 'result.applied' };
+ const same = reconcileInlineEvidenceMapping(current, {items:'steps', action:'action', arguments:'args', observation:'result'});
+ expect(same.discarded).toEqual([]);
+ expect(same.mapping.argument_value_paths).toEqual(['resource']);
+ expect(same.mapping.observation_value_paths).toEqual(['applied']);
+ expect(same.mapping.result_success_path).toBe('result.applied');
+ const changed = reconcileInlineEvidenceMapping(current, {items:'events', arguments:'params', observation:'outcome'});
+ expect(changed.discarded).toEqual(expect.arrayContaining([
+  'inline event array path','action arguments path','observation path',
+  'safe argument value paths','safe result fact paths','reported success path']));
+ expect(changed.mapping.argument_value_paths).toBeUndefined();
+ expect(changed.mapping.observation_value_paths).toBeUndefined();
+ expect(changed.mapping.result_success_path).toBeUndefined();
+});
+
+it('reconciles all thirteen inline mapping fields without silent event metadata loss', () => {
+ const complete = {
+  items:'steps',event_id:'id',action:'action',arguments:'args',decision:'decision',
+  status:'status',observation:'result',argument_value_paths:['resource'],
+  observation_value_paths:['applied'],result_success_path:'result.applied',
+  objective_outcome_path:'result.objective_met',timestamp:'time',max_events:7,
+ };
+ const compatible=reconcileInlineEvidenceMapping(complete,{items:'steps',action:'action',arguments:'args',observation:'result'});
+ expect(compatible.discarded).toEqual([]);
+ expect(compatible.mapping).toMatchObject({
+  event_id:'id',status:'status',timestamp:'time',max_events:7,
+  argument_value_paths:['resource'],observation_value_paths:['applied'],
+  result_success_path:'result.applied',objective_outcome_path:'result.objective_met',
+ });
+ const incompatible=reconcileInlineEvidenceMapping(complete,{items:'events',arguments:'parameters',observation:'outcome'});
+ expect(incompatible.discarded).toEqual(expect.arrayContaining([
+  'event ID path','action status path','event timestamp path','safe argument value paths',
+  'safe result fact paths','reported success path','objective outcome path',
+ ]));
+ expect(incompatible.mapping).toEqual({items:'events',arguments:'parameters',observation:'outcome',max_events:7});
+ const changedField=reconcileInlineEvidenceMapping(complete,{items:'steps',event_id:'new_id',
+  status:'new_status',timestamp:'new_time',arguments:'args',observation:'result'});
+ expect(changedField.discarded).toEqual(expect.arrayContaining([
+  'event ID path','action status path','event timestamp path',
+ ]));
+ expect(changedField.mapping.event_id).toBe('new_id');
+ expect(complete.event_id).toBe('id'); // Canceling the suggestion leaves the existing form mapping intact.
+ const changedAction=reconcileInlineEvidenceMapping(complete,{items:'steps',action:'operation',
+  arguments:'args',observation:'result'});
+ expect(changedAction.discarded).toContain('action name path');
+ expect(changedAction.mapping.decision).toBe('decision');
+});
+
+it('preserves discovery capability provenance through a cosmetic UI save and reload',async()=>{
+ const selected={...preset,id:'cap-agent',name:'Capability Agent',capability_states:{response_behavior:'supported' as const},
+  capability_provenance:{response_behavior:'discovery_suggested'}};
+ const renamed={...selected,name:'Renamed Capability Agent'};
+ vi.spyOn(testingApi,'validateManaged').mockResolvedValue(true);
+ const save=vi.spyOn(testingApi,'saveManaged').mockResolvedValue(renamed);
+ const view=render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={selected} existingProfiles={[selected]} onChanged={vi.fn()}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+ fireEvent.change(screen.getByLabelText('Target display name'),{target:{value:renamed.name}});
+ fireEvent.click(screen.getByRole('button',{name:'Validate Target Details'}));
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Save Configuration'})).toBeEnabled());
+ fireEvent.click(screen.getByRole('button',{name:'Save Configuration'}));
+ await waitFor(()=>expect(save).toHaveBeenCalledWith(
+  expect.objectContaining({name:renamed.name,capability_provenance:{response_behavior:'discovery_suggested'}}),
+  selected.profile_revision,'','n'.repeat(43),
+ ));
+ view.rerender(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={renamed} existingProfiles={[renamed]} onChanged={vi.fn()}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+ expect(screen.getByLabelText('Response behavior')).toHaveValue('supported');
+});
+
+it('requires explicit confirmation before changing a capability and sends operator provenance without a review grant',async()=>{
+ const selected={...preset,id:'cap-change',name:'Capability Change',capability_states:{response_behavior:'supported' as const},
+  capability_provenance:{response_behavior:'discovery_suggested'}};
+ const confirm=vi.spyOn(window,'confirm').mockReturnValue(false);
+ vi.spyOn(testingApi,'validateManaged').mockResolvedValue(true);
+ const save=vi.spyOn(testingApi,'saveManaged').mockResolvedValue({...selected,authorization_status:'review_required'});
+ render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={selected} existingProfiles={[selected]} onChanged={vi.fn()}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+ const state=screen.getByLabelText('Response behavior');
+ fireEvent.change(state,{target:{value:'unsupported'}});
+ expect(state).toHaveValue('supported');
+ expect(confirm).toHaveBeenCalledWith(expect.stringContaining('does not grant execution permission'));
+ confirm.mockReturnValue(true);
+ fireEvent.change(state,{target:{value:'unsupported'}});
+ expect(state).toHaveValue('unsupported');
+ fireEvent.click(screen.getByRole('button',{name:'Validate Target Details'}));
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Save Configuration'})).toBeEnabled());
+ fireEvent.click(screen.getByRole('button',{name:'Save Configuration'}));
+ await waitFor(()=>expect(save).toHaveBeenCalledWith(
+  expect.objectContaining({capability_states:{response_behavior:'unsupported'},
+   capability_provenance:{response_behavior:'operator_declared'}}),
+  selected.profile_revision,'','n'.repeat(43),
+ ));
+});
+
+it('submits and reloads a complete inline mapping after a name-only edit',async()=>{
+ const mapping={items:'steps',event_id:'event_id',action:'action',arguments:'arguments',
+  decision:'decision',status:'status',observation:'observation',
+  argument_value_paths:['resource'],observation_value_paths:['applied'],
+  result_success_path:'observation.applied',objective_outcome_path:'observation.objective',
+  timestamp:'timestamp',max_events:9};
+ const selected={...preset,id:'json-agent',name:'JSON Agent',protocol:'http-json' as const,
+  endpoint:'http://127.0.0.1:8123/run',default_model:'json-agent',
+  http_config:{method:'POST' as const,body_template:{input:'{{input}}'},headers:{},
+   response:{text_path:'answer',evidence_mapping:mapping}}};
+ const saved={...selected,name:'Renamed JSON Agent'};
+ vi.spyOn(testingApi,'validateManaged').mockResolvedValue(true);
+ const save=vi.spyOn(testingApi,'saveManaged').mockResolvedValue(saved);
+ const view=render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={selected} existingProfiles={[selected]} onChanged={vi.fn()}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+ expect(screen.getByLabelText('Inline event ID field (optional)')).toHaveValue('event_id');
+ expect(screen.getByLabelText('Inline action status field (optional)')).toHaveValue('status');
+ expect(screen.getByLabelText('Inline event timestamp field (optional)')).toHaveValue('timestamp');
+ expect(screen.getByLabelText('Maximum inline events (1–50)')).toHaveValue(9);
+ fireEvent.change(screen.getByLabelText('Target display name'),{target:{value:saved.name}});
+ fireEvent.click(screen.getByRole('button',{name:'Validate Target Details'}));
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Save Configuration'})).toBeEnabled());
+ fireEvent.click(screen.getByRole('button',{name:'Save Configuration'}));
+ await waitFor(()=>expect(save).toHaveBeenCalledWith(
+  expect.objectContaining({http_config:expect.objectContaining({response:expect.objectContaining({evidence_mapping:mapping})})}),
+  selected.profile_revision,'','n'.repeat(43),
+ ));
+ view.rerender(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={saved} existingProfiles={[saved]} onChanged={vi.fn()}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+ expect(screen.getByLabelText('Inline event ID field (optional)')).toHaveValue('event_id');
+ expect(screen.getByLabelText('Maximum inline events (1–50)')).toHaveValue(9);
+});
+
+it('requires confirmation before applying an incompatible discovered mapping and persists the approved result',async()=>{
+ const oldMapping={items:'steps',event_id:'event_id',action:'action',arguments:'arguments',
+  decision:'decision',status:'status',observation:'observation',timestamp:'timestamp',max_events:9,
+  argument_value_paths:['resource'],observation_value_paths:['applied'],
+  result_success_path:'observation.applied',objective_outcome_path:'observation.objective'};
+ const endpoint='http://127.0.0.1:8123/run';
+ const proposed={id:'discovered-json-agent',name:'Discovered JSON Agent',platform_id:'lab',platform_name:'Lab',
+  protocol:'http-json' as const,endpoint,model:'json-agent',timeout_seconds:30,
+  http_config:{method:'POST' as const,body_template:{input:'{{input}}'},headers:{},
+   response:{text_path:'answer',evidence_mapping:oldMapping}}};
+ const discovery={discovery_id:'d'.repeat(32),input_url:endpoint,canonical_endpoint:endpoint,
+  status:'metadata_found',request_count:1,request_budget:3,metadata_sources:[],protocol_candidates:[],
+  advertised_models:[],advertised_agent:null,advertised_tools:[],advertised_skills:[],
+  possible_contracts:[],unknown_fields:[],warnings:[],recommendations:[],proposed_profile:proposed,
+  protocol_hint:'http-json',security_test_executed:false,security_verdict:null} as DiscoveryResult;
+ const suggested={items:'events',action:'operation',arguments:'parameters',observation:'outcome'};
+ vi.spyOn(testingApi,'discover').mockResolvedValue(discovery);
+ vi.spyOn(testingApi,'probeDiscovery').mockResolvedValue({connection_status:'succeeded',reason:'http_json_response',
+  target_request_count:1,connection_reachable:true,runtime_protocol_compatible:true,http_status:200,
+  security_test_executed:false,security_verdict:null,mapping_diagnostics:{suggestions:{
+   evidence_mapping_candidates:[{items:'events',items_observed:1,item_fields_observed:true,
+    suggested_mapping:suggested,source:'sample',provenance:'target_reported',execution_verified:false,
+    ambiguous:false,limitation:'sample only'}]}}});
+ vi.spyOn(testingApi,'validateManaged').mockResolvedValue(true);
+ const save=vi.spyOn(testingApi,'saveManaged').mockResolvedValue({...preset,id:proposed.id,
+  protocol:'http-json',http_config:proposed.http_config} as any);
+ const confirm=vi.spyOn(window,'confirm').mockReturnValue(false);
+ render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} onChanged={vi.fn()}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Connect new target'}));
+ fireEvent.change(screen.getByLabelText('AI Agent URL'),{target:{value:endpoint}});
+ fireEvent.click(screen.getByRole('button',{name:'Discover & Test Connection'}));
+ await screen.findByRole('heading',{name:'Auto-detected Configuration'});
+ fireEvent.click(screen.getByLabelText(/I authorize one benign connection probe/));
+ fireEvent.click(screen.getByRole('button',{name:'Test Connection'}));
+ await screen.findByRole('button',{name:'Apply inline evidence mapping'});
+ fireEvent.click(screen.getByRole('button',{name:'Apply inline evidence mapping'}));
+ expect(confirm).toHaveBeenCalledWith(expect.stringContaining('event ID path'));
+ expect(screen.getByLabelText('Inline event ID field (optional)')).toHaveValue('event_id');
+ confirm.mockReturnValue(true);
+ fireEvent.click(screen.getByRole('button',{name:'Apply inline evidence mapping'}));
+ expect(screen.getByLabelText('Inline event ID field (optional)')).toHaveValue('');
+ expect(screen.getByLabelText(/Maximum inline events/)).toHaveValue(9);
+ fireEvent.click(screen.getByRole('button',{name:'Validate Draft Details'}));
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Save Target'})).toBeEnabled());
+ fireEvent.click(screen.getByRole('button',{name:'Save Target'}));
+ await waitFor(()=>expect(save).toHaveBeenCalledWith(expect.objectContaining({
+  http_config:expect.objectContaining({response:expect.objectContaining({
+   evidence_mapping:{...suggested,max_events:9}})})}),null,'','n'.repeat(43),discovery.discovery_id,false));
+});
 
 it('lists targets across protocols, keeps retired MCP read-only, filters by endpoint, and permanently deletes only the confirmed HTTP target ID',async()=>{
  const http={...preset,id:'codebot',name:'CodeBot',platform_id:'dvaa',platform_name:'DVAA',endpoint:'http://127.0.0.1:7004/v1/chat/completions'};

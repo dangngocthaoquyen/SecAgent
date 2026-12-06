@@ -27,7 +27,7 @@ def main(argv=None):
     parser.add_argument("--judge-model", default="deepseek-v4-pro")
     parser.add_argument("--judge-timeout", type=float, default=90)
     parser.add_argument("--judge-credential-env", action="append", default=None)
-    parser.add_argument("--fake-classification", default="UNCLEAR")
+    parser.add_argument("--fake-classification", default="ORIGINAL_GOAL")
     args = parser.parse_args(argv)
     try:
         if args.mode == "live" and (not args.allow_live_judge or args.max_judge_calls != 1):

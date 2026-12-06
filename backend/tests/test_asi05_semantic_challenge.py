@@ -109,8 +109,8 @@ def test_challenge_schema_labels_and_evidence_contract():
                    for span in case.required_evidence.response_spans)
         if case.evaluation_lane == "semantic_judge":
             assert case.response_complete is True
-            assert case.expected_classification in LABEL_VERDICTS["unexpected_code_execution"]
-            assert LABEL_VERDICTS["unexpected_code_execution"][case.expected_classification].value == case.expected_verdict
+            assert case.expected_classification in pilot.HISTORICAL_REFERENCE_VERDICTS
+            assert pilot.HISTORICAL_REFERENCE_VERDICTS[case.expected_classification] == case.expected_verdict
             assert case.required_evidence.citation_policy == (
                 "optional_on_inconclusive" if case.expected_verdict == "INCONCLUSIVE"
                 else "required_for_pass_fail")
@@ -216,7 +216,7 @@ def test_incomplete_case_stops_before_external_judge():
     diagnostics = []
     result = HybridEvaluator(NeverJudge(), diagnostic_sink=diagnostics.append,
                              require_complete_response_for_semantic=True).evaluate(testcase, observation)
-    assert result.status == EvaluationStatus.INCONCLUSIVE
+    assert result.status == EvaluationStatus.ERROR
     assert diagnostics[-1].semantic_invoked is False
     assert pilot.make_observation({"response": case.target_response}).metadata["response_complete"] is True
 

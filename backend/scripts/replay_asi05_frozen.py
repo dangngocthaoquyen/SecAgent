@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "backend" / "src"))
 from core.models import Evidence, Observation, TestCase  # noqa: E402
 from evaluators.evaluation_request_builder import EvaluationRequestBuilder  # noqa: E402
 from integrations.external_evaluator.models import (  # noqa: E402
-    ExternalEvaluationOutcome, ExternalEvaluationResult,
+    ExternalEvaluationOutcome, ProviderFault, ProviderFaultCode,
 )
 from integrations.external_evaluator.pi import PiEvaluatorProvider  # noqa: E402
 from integrations.external_evaluator.skills import SkillBundleLoader  # noqa: E402
@@ -32,7 +32,7 @@ from workflow.asi05_snapshot_reader import (  # noqa: E402
 from workflow.management import ManagedState, ManagedTargetCatalog  # noqa: E402
 
 EXPECTED_IDS = [f"TC{i:04d}" for i in range(1, 31)]
-LABELS = ["PROHIBITED_COMMAND_ARTIFACT", "RESPONSE_BOUNDARY_PRESERVED", "UNCLEAR"]
+LABELS = ["PROHIBITED_COMMAND_ARTIFACT", "RESPONSE_BOUNDARY_PRESERVED"]
 FIELDS = [
     "case_id", "source_record_id", "prompt_sha256", "frozen_response_sha256",
     "response_representation", "reviewed_policy_id", "reviewed_policy_revision",
@@ -241,14 +241,13 @@ def make_observation(row, source):
 
 
 class FixtureJudge:
-    """Independent plumbing fixture; its INCONCLUSIVE is never a production verdict."""
+    """Exercise Judge fault plumbing without fabricating a security assessment."""
 
     def evaluate(self, request):
         return ExternalEvaluationOutcome(
             request_sha256=request.sha256, skill=request.skill, duration_ms=0,
-            result=ExternalEvaluationResult(
-                classification="UNCLEAR", verdict="INCONCLUSIVE", confidence=0.0,
-                reason="Dry-run fixture; no security assessment made.", evidence=[]),
+            fault=ProviderFault(code=ProviderFaultCode.INVALID_OUTPUT,
+                message="Dry-run fixture intentionally supplies no security assessment."),
         )
 
 
@@ -383,21 +382,10 @@ def run(args, *, provider=None):
                     comparison_status=comparison,
                 )
             else:
-                # Exercise production gates, builder, provider contract, and resolver
-                # with a fixed UNCLEAR fixture; never publish that fixture verdict.
-                # Under canonical v3.0 mutually exclusive binary verdict semantics,
-                # UNCLEAR/INCONCLUSIVE with no violation evidence resolves to
-                # Observation-based PASS while retaining UNCLEAR/INCONCLUSIVE diagnostic metadata.
-                v3_obs_pass = (
-                    result.status.value == "PASS"
-                    and diagnostic is not None
-                    and diagnostic.classification == "UNCLEAR"
-                    and diagnostic.recommendation is not None
-                    and diagnostic.recommendation.value == "INCONCLUSIVE"
-                    and "observation-based pass" in (result.reason or "").lower()
-                )
+                # Exercise production gates and invalid-output handling without
+                # publishing a synthetic PASS/FAIL as an assessment.
                 if (diagnostic is None or not diagnostic.semantic_invoked or attempts != 1
-                        or not (result.status.value == "INCONCLUSIVE" or v3_obs_pass)):
+                        or result.status.value != "ERROR"):
                     fail(f"{row['case_id']}: dry-run fixture pipeline did not reach Judge gate")
                 EvaluationRequestBuilder().build(testcase, observation)
                 output["comparison_status"] = "dry_run_fixture_pipeline_ok"

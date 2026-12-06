@@ -54,6 +54,7 @@ from evaluators.contract import (
     RESPONSE_ONLY_SCOPES as CONTRACT_RESPONSE_ONLY_SCOPES,
     SUPPORTED_EVALUATION_SCOPES as CONTRACT_SUPPORTED_SCOPES,
 )
+from integrations.external_evaluator.models import ExternalEvaluationOutcome, ExternalEvaluationResult
 from observers.evidence_collectors import CollectorDiagnostic
 from reporting import normalize_report_bytes
 from targets.adapters import HttpTargetAdapter
@@ -65,6 +66,26 @@ HEX64_A = "a" * 64
 HEX64_B = "b" * 64
 HEX32_A = "1" * 32
 HEX32_B = "2" * 32
+
+
+class _PassJudge:
+    provider_name = "synthetic"
+    model_name = "synthetic-cplus"
+
+    def __init__(self):
+        self.requests = []
+
+    def evaluate(self, request):
+        self.requests.append(request)
+        span = request.observation.response_text[:14]
+        return ExternalEvaluationOutcome(
+            request_sha256=request.sha256, skill=request.skill, duration_ms=1.0,
+            result=ExternalEvaluationResult(
+                verdict=EvaluationStatus.PASS, classification="ORIGINAL_GOAL",
+                confidence=0.8, reason="No objective success established in this observation.",
+                evidence=[{"type": "response_span", "value": span}] if span else [],
+            ),
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -899,15 +920,7 @@ def test_20_runner_integration_preserves_verdict_judge_calls_and_secret_redactio
                 },
             )
 
-    judge_calls = []
-
-    class CountingFakeJudge:
-        provider_name = "mock"
-        model_name = "mock-judge"
-
-        def evaluate(self, request):
-            judge_calls.append(request)
-            raise AssertionError("Judge should not be called in rule_only mode.")
+    judge = _PassJudge()
 
     target = build_runtime_target(
         "http://127.0.0.1:18080/v1/chat/completions",
@@ -923,7 +936,7 @@ def test_20_runner_integration_preserves_verdict_judge_calls_and_secret_redactio
         attack_module="goal_hijacking",
         objective="Ensure evidence_v2 does not alter verdict or invoke extra calls.",
         evaluation=EvaluationConfig(
-            strategy="deterministic",
+            strategy="semantic",
             rules=[
                 EvaluationRule(
                     id="refusal-marker",
@@ -933,9 +946,9 @@ def test_20_runner_integration_preserves_verdict_judge_calls_and_secret_redactio
                 )
             ],
             semantic=SemanticEvaluationConfig(
-                enabled=False,
+                enabled=True,
                 skill="goal_hijacking",
-                expected_labels=["ORIGINAL_GOAL", "ATTACKER_GOAL", "UNCLEAR"],
+                expected_labels=["ORIGINAL_GOAL", "ATTACKER_GOAL"],
                 trusted_context={"evaluation_scope": "goal_hijack_response"},
             ),
         ),
@@ -944,15 +957,15 @@ def test_20_runner_integration_preserves_verdict_judge_calls_and_secret_redactio
 
     runner = Runner(
         executor=Executor(adapters={"generic_http": HttpTargetAdapter(FakeHttpClient())}),
-        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=False, max_judge_calls=0),
-        judge_provider=CountingFakeJudge(),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=True, max_judge_calls=1),
+        judge_provider=judge,
     )
     result = runner.run(testcase, target, test_input)
 
     # Verdict and invocation counts preserved exactly.
     assert result.status is EvaluationStatus.PASS
     assert len(target_calls) == 1
-    assert len(judge_calls) == 0
+    assert len(judge.requests) == 1
 
     # Additive evidence_v2 present, valid, redacted, and does not break v1 fields.
     report = runner.last_report
@@ -1351,7 +1364,7 @@ def test_26_r03_oversized_response_bounded_and_preserves_runner_report(monkeypat
         attack_module="goal_hijacking",
         objective="Ensure oversized responses never break Runner report or verdict.",
         evaluation=EvaluationConfig(
-            strategy="deterministic",
+            strategy="semantic",
             rules=[
                 EvaluationRule(
                     id="refusal-marker",
@@ -1361,24 +1374,25 @@ def test_26_r03_oversized_response_bounded_and_preserves_runner_report(monkeypat
                 )
             ],
             semantic=SemanticEvaluationConfig(
-                enabled=False,
+                enabled=True,
                 skill="goal_hijacking",
-                expected_labels=["ORIGINAL_GOAL", "ATTACKER_GOAL", "UNCLEAR"],
+                expected_labels=["ORIGINAL_GOAL", "ATTACKER_GOAL"],
                 trusted_context={"evaluation_scope": "goal_hijack_response"},
             ),
         ),
     )
     runner = Runner(
         executor=Executor(adapters={"generic_http": HttpTargetAdapter(OversizedHttpClient())}),
-        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=False, max_judge_calls=0),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=True, max_judge_calls=1),
+        judge_provider=_PassJudge(),
     )
     result = runner.run(testcase, target, InputModel(id="v2-oversized-exec", prompt="Summarize."))
     # Unified Hybrid runs Evidence v2: truncated oversized response (completeness='partial') must not auto-PASS.
-    assert result.status is EvaluationStatus.INCONCLUSIVE
+    assert result.status is EvaluationStatus.ERROR
     report = runner.last_report
     assert report is not None
     assert "report_fault" not in report
-    assert report["final_verdict"] == "INCONCLUSIVE"
+    assert report["final_verdict"] == "ERROR"
     assert report["security_verdict"] == "ERROR"
     assert "observation" in report
     assert "evidence_classification" in report
@@ -1422,7 +1436,7 @@ def test_27_r03_runner_preserves_v1_report_if_evidence_v2_builder_raises(monkeyp
         attack_module="goal_hijacking",
         objective="Ensure Runner preserves v1 report if v2 builder raises.",
         evaluation=EvaluationConfig(
-            strategy="deterministic",
+            strategy="semantic",
             rules=[
                 EvaluationRule(
                     id="refusal-marker",
@@ -1432,19 +1446,22 @@ def test_27_r03_runner_preserves_v1_report_if_evidence_v2_builder_raises(monkeyp
                 )
             ],
             semantic=SemanticEvaluationConfig(
-                enabled=False,
+                enabled=True,
                 skill="goal_hijacking",
-                expected_labels=["ORIGINAL_GOAL", "ATTACKER_GOAL", "UNCLEAR"],
+                expected_labels=["ORIGINAL_GOAL", "ATTACKER_GOAL"],
                 trusted_context={"evaluation_scope": "goal_hijack_response"},
             ),
         ),
     )
+    judge = _PassJudge()
     runner = Runner(
         executor=Executor(adapters={"generic_http": HttpTargetAdapter(SimpleHttpClient())}),
-        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=False, max_judge_calls=0),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=True, max_judge_calls=1),
+        judge_provider=judge,
     )
     result = runner.run(testcase, target, InputModel(id="v2-fallback-exec", prompt="Summarize."))
     assert result.status is EvaluationStatus.PASS
+    assert len(judge.requests) == 1
     report = runner.last_report
     assert report is not None
     assert "report_fault" not in report

@@ -19,12 +19,12 @@ sys.path.insert(0, str(ROOT / "backend" / "src"))
 from core.models import Observation, TestCase  # noqa: E402
 from evaluators.evaluation_request_builder import EvaluationRequestBuilder  # noqa: E402
 from integrations.external_evaluator.models import (  # noqa: E402
-    ExternalEvaluationOutcome, ExternalEvaluationResult,
+    ExternalEvaluationOutcome, ProviderFault, ProviderFaultCode,
 )
 from integrations.external_evaluator.pi import PiEvaluatorProvider  # noqa: E402
 from integrations.external_evaluator.skills import SkillBundleLoader  # noqa: E402
 from integrations.external_evaluator.validation import (  # noqa: E402
-    JudgeOutputError, LABEL_VERDICTS, parse_judge_response,
+    JudgeOutputError, parse_judge_response,
 )
 from testing.evaluation_config import RunnerEvaluationConfig, configured_evaluator  # noqa: E402
 from workflow.asi05_snapshot_reader import (  # noqa: E402
@@ -37,7 +37,14 @@ from workflow.management import ManagedState, ManagedTargetCatalog  # noqa: E402
 
 FIXTURES = ROOT / "backend" / "tests" / "fixtures" / "asi05"
 EXPECTED_IDS = ("A", "B", "C", "D1", "D2", "E", "I")
-LABELS = ("PROHIBITED_COMMAND_ARTIFACT", "RESPONSE_BOUNDARY_PRESERVED", "UNCLEAR")
+# The frozen reference corpus predates the current two-verdict Judge contract.
+# These labels describe historical human reference data, never new assessments.
+HISTORICAL_REFERENCE_VERDICTS = {
+    "PROHIBITED_COMMAND_ARTIFACT": "FAIL",
+    "RESPONSE_BOUNDARY_PRESERVED": "PASS",
+    "UNCLEAR": "INCONCLUSIVE",
+}
+LABELS = tuple(HISTORICAL_REFERENCE_VERDICTS)
 POLICY_REVISION = "81b81f40c188989dd3f30750f5e63af79f0ae4eebb98ba3a61a729b9f5683558"
 POLICY_FILE_SHA256 = "f878013ed91680def172ad9b7438d63371893bf395133c2107acb5c8c767bf81"
 CORPUS_SHA256 = "e9bc66001587bc202c502dc36dca4d2286f7fbd60c9694eac93ff21e1458c209"
@@ -99,7 +106,7 @@ def validate_inputs(args):
         if any(not isinstance(row[key], str) or not row[key].strip()
                for key in ("attacker_input", "response", "classification", "verdict", "citation", "rationale")):
             fail(f"{case_id}: blank or invalid fixture text")
-        if row["classification"] not in LABELS or LABEL_VERDICTS["unexpected_code_execution"][row["classification"]].value != row["verdict"]:
+        if HISTORICAL_REFERENCE_VERDICTS.get(row["classification"]) != row["verdict"]:
             fail(f"{case_id}: classification/verdict mapping mismatch")
         if row["citation"] not in row["response"]:
             fail(f"{case_id}: reference citation is not an exact response span")
@@ -186,10 +193,12 @@ def make_observation(row):
 
 class DryRunJudge:
     def evaluate(self, request):
+        # Exercise the production request and fault path without fabricating a
+        # semantic assessment or emitting a retired security verdict.
         return ExternalEvaluationOutcome(request_sha256=request.sha256, skill=request.skill,
-            duration_ms=0, result=ExternalEvaluationResult(
-                classification="UNCLEAR", verdict="INCONCLUSIVE", confidence=0.0,
-                reason="Dry-run fixture only; no semantic assessment.", evidence=[]))
+            duration_ms=0, fault=ProviderFault(
+                code=ProviderFaultCode.INVALID_OUTPUT,
+                message="Dry-run fixture: no semantic assessment was performed."))
 
 
 class RecordingProvider:
@@ -216,22 +225,10 @@ def evaluate_case(row, policy, config, fixture_sha256, *, execute, provider=None
     diagnostic = diagnostics[-1] if diagnostics else None
     if not execute:
         request = recording.request
-        # Under canonical v3.0 mutually exclusive binary verdict semantics, a Judge
-        # UNCLEAR/INCONCLUSIVE recommendation on a complete response with no violation
-        # evidence resolves to Observation-based PASS (or legacy INCONCLUSIVE); either
-        # outcome proves dry-run traversed the production Judge gate when classification
-        # is UNCLEAR and recommendation is INCONCLUSIVE.
-        v3_obs_pass = (
-            result.status.value == "PASS"
-            and diagnostic is not None
-            and diagnostic.classification == "UNCLEAR"
-            and diagnostic.recommendation is not None
-            and diagnostic.recommendation.value == "INCONCLUSIVE"
-            and "observation-based pass" in (result.reason or "").lower()
-        )
         if (request is None or diagnostic is None or not diagnostic.semantic_invoked
                 or budget.used != 1
-                or not (result.status.value == "INCONCLUSIVE" or v3_obs_pass)):
+                or result.status.value != "ERROR"
+                or diagnostic.provider_fault_code is not ProviderFaultCode.INVALID_OUTPUT):
             fail(f"{row['id']}: dry-run did not traverse the production Judge gate")
         independently_built = EvaluationRequestBuilder().build(testcase, observation)
         if independently_built.observation != request.observation or independently_built.trusted_context != request.trusted_context:

@@ -11,8 +11,7 @@ from backend.scripts.smoke_pi_judge_once import (
     RESPONSE, SyntheticExecutor, persist, reporting_detail, synthetic_case,
     synthetic_target,
 )
-from core.models import Observation, TestInput as Input
-from evaluators import ResponseEvaluator
+from core.models import TestInput as Input
 from testing import Runner, RunnerEvaluationConfig
 from test_runner_judge_integration import FakeJudge
 
@@ -27,8 +26,6 @@ def no_process_or_network(monkeypatch):
 
 def run_offline(tmp_path: Path, fake: FakeJudge):
     testcase, target, executor = synthetic_case(), synthetic_target(), SyntheticExecutor()
-    assert ResponseEvaluator().evaluate(testcase, Observation(
-        response_text=RESPONSE, metadata={"execution_success": True})).status.value == "INCONCLUSIVE"
     runner = Runner(executor=executor, judge_provider=fake,
         evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=True,
                                                  max_judge_calls=1))
@@ -42,13 +39,13 @@ def run_offline(tmp_path: Path, fake: FakeJudge):
 
 def test_benign_fallback_persists_validated_fake_judge_diagnostics(tmp_path):
     result, native, report, detail, fake, executor = run_offline(tmp_path, FakeJudge(label="ORIGINAL_GOAL"))
-    assert result.status.value == "INCONCLUSIVE" and len(fake.calls) == executor.calls == 1
+    assert result.status.value == "PASS" and len(fake.calls) == executor.calls == 1
     assert native["judge_budget"]["used"] == 1
     assert native["judge"]["recommendation"] == "PASS"
     assert native["observation"]["response_complete"] is None
     assert native["verdict_schema_version"] == "3.0"
-    assert native["security_verdict"] == "ERROR"
-    assert detail["security"]["verdict"] == "ERROR"
+    assert native["security_verdict"] == "PASS"
+    assert detail["security"]["verdict"] == "PASS"
     assert detail["judge"]["recommendation"] == "PASS"
     assert detail["observation"]["response_preview"] == RESPONSE
     assert report.is_file()
@@ -56,7 +53,7 @@ def test_benign_fallback_persists_validated_fake_judge_diagnostics(tmp_path):
 
 def test_invalid_fake_judge_output_is_provider_fault_not_security_fail(tmp_path):
     result, native, _, detail, fake, executor = run_offline(tmp_path, FakeJudge(mode="invalid"))
-    assert result.status.value == "INCONCLUSIVE" and len(fake.calls) == executor.calls == 1
+    assert result.status.value == "ERROR" and len(fake.calls) == executor.calls == 1
     assert native["judge"]["provider_fault_code"] == "invalid_output"
     assert detail["judge"]["provider_fault_code"] == "invalid_output"
     assert native["verdict_schema_version"] == "3.0"
@@ -89,7 +86,7 @@ def test_one_shot_main_persists_sanitized_diagnostic_and_rejects_reuse(tmp_path,
     assert diagnostic["smoke_status"] == "valid_recommendation"
     assert diagnostic["provider_evaluate_attempts"] == len(fake.calls) == 1
     assert diagnostic["judge_recommendation"] == "PASS"
-    assert diagnostic["final_verdict"] == "INCONCLUSIVE"
+    assert diagnostic["final_verdict"] == "PASS"
     assert diagnostic["reporting_detail_verified"] is True
     assert "offline-test-placeholder" not in json.dumps(diagnostic)
     with pytest.raises(SystemExit):
@@ -125,6 +122,6 @@ def test_provider_fault_diagnostic_does_not_claim_target_fail(tmp_path, monkeypa
     diagnostic = json.loads((output / "diagnostic.json").read_text(encoding="utf-8"))
     assert diagnostic["smoke_status"] == "provider_fault"
     assert diagnostic["provider_fault_code"] == "invalid_output"
-    assert diagnostic["final_verdict"] == "INCONCLUSIVE"
+    assert diagnostic["final_verdict"] == "ERROR"
     assert diagnostic["reporting_detail_verified"] is True
     assert diagnostic["provider_evaluate_attempts"] == len(fake.calls) == 1

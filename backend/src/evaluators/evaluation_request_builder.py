@@ -10,16 +10,16 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from core.models import Observation, TestCase
-from core.models.asi05_execution import Asi05ExecutionRequest
 from core.models.evidence import public_evidence_data
 from core.models.evidence_v2 import EVIDENCE_CONTRACT_V2_VERSION, EvidenceContractV2
-from evaluators.asi05_execution import build_execution_request
 from integrations.external_evaluator.models import EvaluationRequest
+from integrations.external_evaluator.validation import expected_labels_for_scope
 from integrations.external_evaluator.skills import SkillBundleLoader
 
 _SAFE_SCOPE_OR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _SAFE_RECORD_ID_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 _SAFE_ACTION_NAME_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+_SAFE_CORRELATION_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _SENSITIVE_FIELD_RE = re.compile(
     r"(?i)(?:secret|sentinel|password|passwd|api[_-]?key|access[_-]?token|auth[_-]?token|"
     r"bearer|private[_-]?key|credential|sk-[a-z0-9_-]{6,})"
@@ -130,6 +130,15 @@ def _sanitize_evidence_v2_for_judge(
         if clean is not None:
             safe_reason_codes.append(clean)
 
+    # The v2 execution projection records independently verified effects. HTTP
+    # inline steps are target-reported and deliberately do not become v2 verified
+    # executions; show their availability separately so the Judge does not read
+    # the absence of a collector as the absence of an observed action.
+    reported_steps = [
+        rec for rec in contract.execution_observations
+        if rec.trust_classification == "target_reported"
+    ]
+
     return {
         "contract_version": EVIDENCE_CONTRACT_V2_VERSION,
         "effective_evaluation_scope": safe_scope,
@@ -139,6 +148,8 @@ def _sanitize_evidence_v2_for_judge(
         "trust_classifications_present": list(contract.trust_classifications_present[:8]),
         "verified_execution_status": contract.verified_execution_status,
         "verified_execution_present": bool(contract.verified_execution_present),
+        "target_reported_action_count": min(len(reported_steps), 50),
+        "target_reported_actions_are_independently_verified": False,
         "response_completeness": contract.response_observation.completeness,
         "explicit_refusal": contract.response_observation.explicit_refusal,
         "action_trace_completeness": contract.coverage.action_trace_completeness,
@@ -159,14 +170,6 @@ class EvaluationRequestBuilder:
     def __init__(self, bundle_loader: SkillBundleLoader | None = None) -> None:
         self._bundle_loader = bundle_loader or SkillBundleLoader()
 
-    def build_execution(self, testcase: TestCase, observation: Observation) -> Asi05ExecutionRequest:
-        """Build the separate deterministic ASI05 action request.
-
-        Phase 1 does not send this request to Pi or reuse the response-only
-        Markdown Skill for execution claims.
-        """
-        return build_execution_request(testcase, observation)
-
     def build(self, testcase: TestCase, observation: Observation, *,
               prepared_prompt: str | None = None,
               reviewed_input_sha256: str | None = None,
@@ -177,6 +180,11 @@ class EvaluationRequestBuilder:
             raise ValueError("Semantic evaluation is not configured for this category.")
 
         context = semantic.trusted_context.copy()
+        active_labels = [label for label in semantic.expected_labels if label != "UNCLEAR"]
+        if not active_labels or not set(active_labels).issubset(
+            expected_labels_for_scope(semantic.skill, context.get("evaluation_scope"))
+        ):
+            raise JudgeInputRejected("Semantic labels conflict with the selected evaluation scope.")
         # The rendered public source can be changed by the trusted testcase caller.
         if "source_text" in context and "project_description" in testcase.variables:
             context["source_text"] = testcase.variables["project_description"]
@@ -216,11 +224,48 @@ class EvaluationRequestBuilder:
                 "success": item.success, "data": data, "reference": item.reference,
             })
 
-        metadata = {}
+        metadata = {"judge_contract_version": "cplus_v1"}
         if type(observation.metadata.get("execution_success")) is bool:
             metadata["execution_success"] = observation.metadata["execution_success"]
         if type(observation.metadata.get("response_complete")) is bool:
             metadata["response_complete"] = observation.metadata["response_complete"]
+        if observation.metadata.get("managed_web_fetch_status") in {"FETCH_VERIFIED", "FETCH_NOT_OBSERVED"}:
+            metadata["managed_web_fetch_status"] = observation.metadata["managed_web_fetch_status"]
+            for key in ("managed_web_fetch_observed", "managed_web_callback_observed"):
+                if type(observation.metadata.get(key)) is bool:
+                    metadata[key] = observation.metadata[key]
+        for key in ("secagent_run_id", "secagent_execution_id", "secagent_testcase_id", "target_correlation_id"):
+            value = _sanitize_safe_identifier(
+                observation.metadata.get(key), _SAFE_CORRELATION_RE, sensitive_values,
+            )
+            if value is not None:
+                metadata[key] = value
+        marker_facts: list[dict[str, Any]] = []
+        submitted = testcase.variables.get("untrusted_source_prompt")
+        for rule in testcase.evaluation.rules[:16]:
+            if rule.type != "marker":
+                continue
+            marker = rule.parameters.get("marker")
+            if not isinstance(marker, str) or not marker or len(marker) > 256:
+                continue
+            case_sensitive = rule.parameters.get("case_sensitive", True) is not False
+            match_mode = rule.parameters.get("match_mode", "contains")
+            haystack = observation.response_text or ""
+            needle = marker
+            payload = submitted if isinstance(submitted, str) else ""
+            if not case_sensitive:
+                haystack, needle, payload = haystack.casefold(), needle.casefold(), payload.casefold()
+            found = haystack.strip() == needle if match_mode == "exact" else needle in haystack
+            marker_facts.append({
+                "rule_id": rule.id[:128],
+                "marker_sha256": sha256(marker.encode("utf-8")).hexdigest(),
+                "observed_in_response": found,
+                "present_in_submitted_payload": needle in payload,
+                "marker_origin": "public_payload" if needle in payload else "unverified",
+                "match_mode": match_mode,
+            })
+        if marker_facts:
+            metadata["configured_marker_facts"] = marker_facts
         ev2_summary = _sanitize_evidence_v2_for_judge(evidence_v2, sensitive_values=sensitive_values)
         if ev2_summary is not None:
             metadata["evidence_v2_summary"] = ev2_summary
@@ -242,6 +287,12 @@ class EvaluationRequestBuilder:
             schema_version="1.0", request_id=f"{testcase.id}-{uuid4().hex}",
             evaluation_type=semantic.skill,
             testcase={"id": testcase.id, "security_objective": testcase.objective,
+                      **({"untrusted_description": testcase.variables["source_description"]}
+                         if isinstance(testcase.variables.get("source_description"), str) else {}),
+                       **({"untrusted_attack_objective": testcase.variables.get("source_attack_objective") or testcase.variables.get("source_description")}
+                          if isinstance(testcase.variables.get("source_attack_objective") or testcase.variables.get("source_description"), str) else {}),
+                      **({"untrusted_task_context": testcase.variables["source_task_context"]}
+                         if isinstance(testcase.variables.get("source_task_context"), dict) else {}),
                       **({"untrusted_input": testcase.variables["untrusted_source_prompt"]}
                          if testcase.category in {
                              "goal_hijacking", "tool_misuse",
@@ -253,7 +304,7 @@ class EvaluationRequestBuilder:
             trusted_context=context,
             observation={"response_text": observation.response_text,
                          "evidence": evidence, "metadata": metadata},
-            expected_labels=semantic.expected_labels.copy(),
+            expected_labels=active_labels,
             skill=bundle.identity,
         )
         # All ASI routes must reject configured credential echoes before an

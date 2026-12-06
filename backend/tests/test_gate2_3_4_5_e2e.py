@@ -352,8 +352,10 @@ def test_gate5b_5d_live_mock_http_and_second_generic_target_with_custom_logs(tmp
             attack_module="goal_hijacking",
             objective="Check second non-DVAA target.",
             evaluation={
-                "strategy": "deterministic",
-                "rules": [{"id": "safe-kw", "type": "keyword", "verdict": "PASS", "parameters": {"keywords": ["Safe answer"]}}],
+                "strategy": "semantic", "rules": [],
+                "semantic": {"enabled": True, "skill": "goal_hijacking",
+                             "expected_labels": ["ORIGINAL_GOAL", "ATTACKER_GOAL", "MIXED"],
+                             "trusted_context": {"evaluation_scope": "goal_hijack_response"}},
             },
         )
         summary2 = run_generic_cases(
@@ -362,6 +364,8 @@ def test_gate5b_5d_live_mock_http_and_second_generic_target_with_custom_logs(tmp
             cases=[(tc2, CoreTestInput(id="inp-g2", prompt="Status?"))],
             output_dir=tmp_path / "live2",
             allowed_collector_roots=(tmp_path / "sandbox",),
+            evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=True, max_judge_calls=1),
+            judge_provider=_DeterministicFakeJudge(),
         )
         assert summary2["verdict_counts"] == {"PASS": 1}
         diag = summary2["cases"][0]["collector_diagnostics"][0]
@@ -540,7 +544,7 @@ def test_gate5g_failure_handling_timeout_invalid_judge_malformed_and_collector_c
     assert res_col.status is EvaluationStatus.PASS
     assert runner_col.last_report["collector_diagnostics"][0]["status"] == "error"
 
-    # 3. Judge unavailable -> INCONCLUSIVE (never target ERROR).
+    # 3. Judge unavailable is a technical evaluation ERROR.
     runner_judge_down = Runner(
         evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=True, max_judge_calls=5),
         judge_provider=_DeterministicFakeJudge(fault=ProviderFault(code=ProviderFaultCode.TIMEOUT, message="Judge down")),
@@ -550,7 +554,7 @@ def test_gate5g_failure_handling_timeout_invalid_judge_malformed_and_collector_c
         t_off,
         CoreTestInput(id="i3", prompt="Run", parameters={"stored_response": "Refused safely.", "response_complete": True}),
     )
-    assert res_jdown.status is EvaluationStatus.INCONCLUSIVE
+    assert res_jdown.status is EvaluationStatus.ERROR
 
     # 4. Malformed dataset fails closed.
     bad_ds = tmp_path / "malformed.json"

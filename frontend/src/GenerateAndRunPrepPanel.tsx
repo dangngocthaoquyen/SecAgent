@@ -510,7 +510,7 @@ export default function GenerateAndRunPrepPanel({
                   onChangeEvaluationMode?.('hybrid');
                 }}
               >
-                <option value="hybrid">Unified Hybrid Evaluation (Deterministic + Evidence + LLM Judge)</option>
+                <option value="hybrid">Judge-centric Evaluation (Response + Evidence + LLM Judge)</option>
               </select>
             </label>
 
@@ -560,7 +560,7 @@ export default function GenerateAndRunPrepPanel({
               {judgeStatus.reason === 'credential_missing'
                 ? 'server Judge credentials are missing.'
                 : `${judgeStatus.reason}.`}{' '}
-              Configure Judge credentials and explicit opt-in on the server before running Unified Hybrid Evaluation.
+              Configure Judge credentials and explicit opt-in on the server before running Judge-centric Evaluation.
             </div>
           )}
 
@@ -601,7 +601,7 @@ export default function GenerateAndRunPrepPanel({
                 Generated datasets are automatically named cleanly (e.g. <code>target_asi01_ddmmyyyy_hhmmss</code>) and stored immutably before Target execution begins.
               </li>
               <li>
-                No silent evaluation downgrade: under Unified Hybrid Evaluation, if Judge server credentials are unavailable, execution stays blocked until valid credentials are configured.
+                No silent evaluation downgrade: under Judge-centric Evaluation, if Judge server credentials are unavailable, execution stays blocked until valid credentials are configured.
               </li>
               <li>
                 Fail-closed: execution blocks on partial generation, unsupported preflight scopes, unreviewed targets, or missing authorization. Rerun reuses the saved dataset without regenerating.

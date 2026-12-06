@@ -1257,7 +1257,7 @@ def test_r04_short_colliding_credentials_preserve_schema_and_provenance_while_re
         run_doc = run_res.json
         assert run_doc["status"] == "completed"
         assert run_doc["cases"][0]["case_id"] == "CASE-01"
-        assert run_doc["cases"][0]["deterministic_verdict"] == "PASS"
+        assert run_doc["cases"][0]["deterministic_verdict"] is None
         assert run_doc["cases"][0]["verdict"] == "ERROR"
 
         native_file = next((sub_dir / "generic-runs" / run_doc["generic_run_id"] / "runs").glob("native-*.secagent.json"))
@@ -1269,7 +1269,7 @@ def test_r04_short_colliding_credentials_preserve_schema_and_provenance_while_re
         assert native_doc["evaluation_status"] == "ERROR"
         ev = native_doc["evaluation"]
         assert ev["final_verdict"] == "ERROR"
-        assert ev["deterministic_result"]["status"] == "PASS"
+        assert ev["deterministic_result"] is None
         assert ev["target_id"] == tid
         assert ev["testcase_id"] == "CASE-01"
         assert re.fullmatch(r"[a-f0-9]{64}", ev["research_provenance"]["dataset"]["sent_payload_sha256"])

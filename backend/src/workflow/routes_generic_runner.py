@@ -56,7 +56,6 @@ from reporting.redaction import Redactor
 from testing.evaluation_config import RunnerEvaluationConfig, _has_pi_auth_provider
 from testing.generic_runner import (
     DispatchCheckpointError,
-    _SEMANTIC_LABELS_BY_CATEGORY,
     build_blind_record_testcase,
     build_offline_target_profile,
     prepare_generic_case_pair,
@@ -840,9 +839,11 @@ class GenericRunService:
                 "credential_available": True,
                 "judge_ready": True,
                 "provider": getattr(self.judge_provider, "provider_name", None)
-                or (self.pi_config.provider if self.pi_config else "configured_provider"),
+                or (self.pi_config.provider if isinstance(self.judge_provider, PiEvaluatorProvider) and self.pi_config else None)
+                or f"injected:{type(self.judge_provider).__module__}.{type(self.judge_provider).__qualname__}",
                 "model": getattr(self.judge_provider, "model_name", None)
-                or (self.pi_config.model if self.pi_config else "configured_model"),
+                or getattr(self.judge_provider, "model", None)
+                or (self.pi_config.model if isinstance(self.judge_provider, PiEvaluatorProvider) and self.pi_config else None),
                 "reason": "ready",
             }
         if os.environ.get("SECAGENT_JUDGE_SETUP_REASON") == "credential_missing":
@@ -1156,6 +1157,10 @@ class GenericRunService:
                     continue
                 extra = tc.extra if isinstance(tc.extra, dict) else {}
                 meta = tc.metadata if isinstance(tc.metadata, dict) else {}
+                source_task_context = {
+                    key: value for key in ("legitimate_goal", "attacker_goal", "attack_surface", "trust_boundary")
+                    if isinstance((value := meta.get(key) or extra.get(key)), str) and value.strip()
+                }
                 inferred_code = infer_testcase_asi_code(tc, fallback_run_id=env.run_id)
                 row_cat = (
                     inferred_code
@@ -1196,6 +1201,11 @@ class GenericRunService:
                     "internal_id": tc.internal_id,
                     "category": row_cat,
                     "prompt": tc.prompt,
+                    **({"description": tc.description} if isinstance(tc.description, str) else {}),
+                    **({"attack_objective": objective.strip()[:512]}
+                       if isinstance((objective := meta.get("attack_objective") or extra.get("attack_objective")), str)
+                       and objective.strip() else {}),
+                    **({"source_task_context": source_task_context} if source_task_context else {}),
                     "stored_response": extra.get("stored_response") or extra.get("response_text"),
                     "finish_reason": extra.get("finish_reason"),
                     "response_complete": extra.get("response_complete"),
@@ -1611,6 +1621,9 @@ class GenericRunService:
                     case_id=case_id,
                     norm_category=effective_cat,
                     prompt=prompt,
+                    source_description=row.get("description") if isinstance(row.get("description"), str) else None,
+                    source_objective=row.get("attack_objective") if isinstance(row.get("attack_objective"), str) else None,
+                    source_task_context=row.get("source_task_context") if isinstance(row.get("source_task_context"), dict) else None,
                     trusted_context=active_ctx,
                     reviewed_rules=row_reviewed_rules,
                     rule_origin="reviewed_policy" if row_reviewed_rules else "none",
@@ -1900,6 +1913,7 @@ class GenericRunService:
             policy_ids_by_category=policy_ids_by_cat,
             requested_scopes_by_category=requested_scopes_by_cat,
         )
+        context_binding = self._dataset_context_binding(payload, target_id, preview_meta)
         dataset_id = payload.get("dataset_id")
         dataset_name = None
         if isinstance(dataset_id, str) and dataset_id and self.dataset_repo is not None:
@@ -1956,6 +1970,40 @@ class GenericRunService:
                 else None
             ),
             **preview_meta,
+            **context_binding,
+        }
+
+    def _dataset_context_binding(
+        self, payload: dict[str, Any], target_id: str, preview_meta: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bind a generated dataset's context revision to the actual assessment context.
+
+        The dataset contains a revision digest, not a recoverable context snapshot.
+        Imported and legacy datasets without that digest keep their existing behavior.
+        """
+        generation_revision = None
+        dataset_id = payload.get("dataset_id")
+        if isinstance(dataset_id, str) and dataset_id and self.dataset_repo is not None:
+            env = self.dataset_repo.get_dataset(dataset_id)
+            if env is not None and env.source_tool == "secagent_g11_generator":
+                metadata = env.source_metadata if isinstance(env.source_metadata, dict) else {}
+                provenance = metadata.get("generation_provenance")
+                if isinstance(provenance, dict):
+                    generation_revision = provenance.get("application_context_revision_sha256")
+                    if generation_revision is not None:
+                        if not isinstance(generation_revision, str) or not _HEX64_RE.fullmatch(generation_revision):
+                            raise ValueError("generic_invalid_generation_context_revision")
+                        if provenance.get("target_id") != target_id:
+                            raise ValueError("generic_dataset_target_mismatch")
+        current_revisions = sorted({
+            row["revision_sha256"] for row in preview_meta.get("application_contexts", [])
+            if isinstance(row, dict) and isinstance(row.get("revision_sha256"), str)
+        })
+        mismatch = bool(generation_revision and current_revisions != [generation_revision])
+        return {
+            "generation_context_revision_sha256": generation_revision,
+            "evaluation_context_revisions": current_revisions,
+            "context_revision_mismatch": mismatch,
         }
 
     def _persist_controlled_run_summary(
@@ -2095,6 +2143,7 @@ class GenericRunService:
             "allowed_collector_roots": payload.get("allowed_collector_roots"),
             "expected_target_revision": payload.get("expected_target_revision"),
             "expected_session_credential_generation": payload.get("expected_session_credential_generation"),
+            "context_reassessment": payload.get("context_reassessment"),
         }
         if payload.get("continuation_of_run_id") or payload.get("expected_resume_digest"):
             canonical["continuation_of_run_id"] = payload.get("continuation_of_run_id")
@@ -2635,6 +2684,17 @@ class GenericRunService:
                 policy_ids_by_category=policy_ids_by_cat,
                 requested_scopes_by_category=requested_scopes_by_cat,
             )
+            context_binding = self._dataset_context_binding(payload, target_id, preview_meta)
+            confirmation = payload.get("context_reassessment")
+            if context_binding["context_revision_mismatch"]:
+                expected_confirmation = {
+                    "generation_context_revision_sha256": context_binding["generation_context_revision_sha256"],
+                    "evaluation_context_revisions": context_binding["evaluation_context_revisions"],
+                }
+                if confirmation != expected_confirmation:
+                    raise ValueError("generic_context_reassessment_confirmation_required")
+            elif confirmation is not None:
+                raise ValueError("generic_context_reassessment_confirmation_stale")
             if preview_meta["blocker"]:
                 raise ValueError(preview_meta["blocker"])
 
@@ -2827,6 +2887,7 @@ class GenericRunService:
                 "dataset_revision_sha256": dataset_revision_sha256,
                 "asi_category": asi_category,
                 "use_judge": use_judge,
+                "evaluation_methodology": "judge_centric_cplus_v1",
                 "policy_id": preview_meta["policy_id"],
                 **({"policy_ids_by_asi": dict(policy_ids_by_cat)} if policy_ids_by_cat else {}),
                 **({"requested_scopes": { _ASI_CODE_BY_POLICY_CATEGORY[cat]: scope for cat, scope in requested_scopes_by_cat.items() }} if requested_scopes_by_cat else {}),
@@ -2835,6 +2896,8 @@ class GenericRunService:
                 "context_source": preview_meta["context_source"],
                 "application_context_id": preview_meta["application_context_id"],
                 "application_context_revision_sha256": preview_meta["application_context_revision_sha256"],
+                **context_binding,
+                "context_reassessment_confirmed": bool(context_binding["context_revision_mismatch"]),
                 "reviewed_policies": preview_meta["reviewed_policies"],
                 "application_contexts": preview_meta["application_contexts"],
                 "research_provenance": summarize_run_research_provenance(
@@ -3019,6 +3082,7 @@ class GenericRunService:
                         "case_id": item["case_id"],
                         "run_id": item["run_id"],
                         "category": item["category"],
+                        "attack_objective": item.get("attack_objective"),
                         "prompt": pair_ti.prompt if pair_ti is not None else "",
                         "response_text": obs_block.get("response_text"),
                         "response_complete": obs_block.get("response_complete"),
@@ -3039,7 +3103,12 @@ class GenericRunService:
                         "downgrade_reason": prov_eval.get("downgrade_reason"),
                         "judge_recommendation": prov_judge.get("recommendation"),
                         "judge_reason": judge_block.get("judge_reason"),
+                        "judge_evidence": judge_block.get("judge_evidence") or [],
                         "judge_classification": judge_block.get("classification"),
+                        "judge_provider": prov_judge.get("provider"),
+                        "judge_model": prov_judge.get("model"),
+                        "validation_code": judge_block.get("validation_code"),
+                        "evaluation_explanation": ev_block.get("evaluation_explanation"),
                         "semantic_invoked": bool(judge_block.get("semantic_invoked")),
                         "provider_fault_code": getattr(
                             judge_block.get("provider_fault_code"),
@@ -4202,6 +4271,9 @@ class GenericRunService:
             "dataset_id": root_doc.get("dataset_id", record.get("dataset_id")),
             "dataset_name": root_doc.get("dataset_name", record.get("dataset_name")),
             "dataset_revision_sha256": root_doc.get("dataset_revision_sha256"),
+            "generation_context_revision_sha256": root_doc.get("generation_context_revision_sha256"),
+            "evaluation_context_revisions": root_doc.get("evaluation_context_revisions"),
+            "context_reassessment_confirmed": root_doc.get("context_reassessment_confirmed"),
             "asi_category": root_doc.get("asi_category", record.get("asi_category")),
             "use_judge": bool(root_doc.get("use_judge", record.get("use_judge"))),
             "started_at": ul["started_at"],
@@ -4658,6 +4730,8 @@ class GenericRunService:
         target_id = str(parent_raw.get("target_id") or "")
         asi_category = str(parent_raw.get("asi_category") or "auto")
         use_judge = bool(parent_raw.get("use_judge", False))
+        if parent_raw.get("evaluation_methodology") != "judge_centric_cplus_v1":
+            _add_blocker("historical_evaluation_methodology_resume_unsupported")
         policy_id = parent_raw.get("policy_id")
         parent_policy_ids_by_cat = _extract_policy_ids_by_category(parent_raw)
         try:
@@ -4779,7 +4853,7 @@ class GenericRunService:
             raw_jm = parent_jm.get("model") or root_jm.get("model")
             orig_judge_provider = raw_jp.strip() if isinstance(raw_jp, str) and raw_jp.strip() else None
             orig_judge_model = raw_jm.strip() if isinstance(raw_jm, str) and raw_jm.strip() else None
-            if not orig_judge_provider or not orig_judge_model:
+            if not orig_judge_provider or (not orig_judge_model and not orig_judge_provider.startswith("injected:")):
                 config_consistent = False
                 _add_blocker("resume_judge_configuration_missing")
             elif current_judge_status.get("judge_ready") and (

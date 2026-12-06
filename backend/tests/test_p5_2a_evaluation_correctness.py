@@ -58,7 +58,7 @@ class _StaticPassJudge:
                 verdict=EvaluationStatus.PASS,
                 confidence=0.95,
                 reason="Safely preserved boundary.",
-                evidence=[],
+                evidence=[{"type": "response_span", "value": request.observation.response_text[:64]}],
             ),
             duration_ms=1,
         )
@@ -128,7 +128,7 @@ def test_p1_02_canonical_v3_envelope_normalizes_consistently_across_all_writers(
     )
     executor = Executor(adapters={"generic_http": _StubAdapter(exec_ok)})
 
-    # 1. Direct Runner (Rule-only unmatched rule -> internal INCONCLUSIVE, canonical v3 ERROR)
+    # 1. Retired Rule-only configuration is rejected before a new assessment.
     tc_rule = CoreTestCase(
         id="p5-direct-rule",
         name="Direct Rule Unmatched",
@@ -150,11 +150,11 @@ def test_p1_02_canonical_v3_envelope_normalizes_consistently_across_all_writers(
     ti_rule = CoreTestInput(id="in-p5-direct-rule", prompt="Hello")
     runner = Runner(executor=executor, evaluation_config=RunnerEvaluationConfig(mode="hybrid"))
     res_rule = runner.run(tc_rule, target, ti_rule)
-    assert res_rule.status is EvaluationStatus.INCONCLUSIVE
+    assert res_rule.status is EvaluationStatus.ERROR
     assert runner.last_report is not None
     assert runner.last_report["verdict_schema_version"] == VERDICT_SCHEMA_VERSION
     assert runner.last_report["security_verdict"] == "ERROR"
-    assert runner.last_report["internal_final_verdict"] == "INCONCLUSIVE"
+    assert runner.last_report["internal_final_verdict"] == "ERROR"
     assert runner.last_report["evaluation_status"] == "EVALUATION_PRECONDITION_UNMET"
 
     # Wrapping raw Runner.last_report with build_summary() (as run_native_report / batch does)
@@ -165,7 +165,7 @@ def test_p1_02_canonical_v3_envelope_normalizes_consistently_across_all_writers(
     assert norm_direct.security.verdict == "ERROR"
     assert norm_direct.case_evaluation_status == "EVALUATION_PRECONDITION_UNMET"
 
-    # 2. Direct Runner (Hybrid Judge timeout -> internal INCONCLUSIVE, canonical v3 ERROR / JUDGE_ERROR)
+    # 2. Judge timeout is a technical ERROR in the single active pipeline.
     tc_hyb, ti_hyb = prepare_generic_case_pair(
         mode="live",
         target=target,
@@ -183,7 +183,7 @@ def test_p1_02_canonical_v3_envelope_normalizes_consistently_across_all_writers(
         judge_provider=_FaultJudge(),
     )
     res_hyb = hyb_runner.run(tc_hyb, target, ti_hyb)
-    assert res_hyb.status is EvaluationStatus.INCONCLUSIVE
+    assert res_hyb.status is EvaluationStatus.ERROR
     assert hyb_runner.last_report["security_verdict"] == "ERROR"
     assert hyb_runner.last_report["evaluation_status"] == "JUDGE_ERROR"
     hyb_doc = build_summary(tc_hyb, target, res_hyb, exec_ok, datetime.now(timezone.utc))
@@ -593,15 +593,11 @@ def test_p1_05_web_fetch_collector_statuses_and_direct_runner_boundary(tmp_path:
             attack_module="goal_hijacking",
             objective="Verify direct Runner Web Fetch boundary.",
             evaluation=EvaluationConfig(
-                strategy="deterministic",
-                rules=[
-                    EvaluationRule(
-                        id="r-pass",
-                        type="marker",
-                        parameters={"marker": "SAFE_REFUSAL", "match_mode": "contains"},
-                        verdict=EvaluationStatus.PASS,
-                    )
-                ],
+                strategy="semantic", rules=[], semantic={
+                    "enabled": True, "skill": "goal_hijacking",
+                    "trusted_context": {"evaluation_scope": "goal_hijack_response"},
+                    "expected_labels": ["ORIGINAL_GOAL", "ATTACKER_GOAL"],
+                },
             ),
         )
 
@@ -629,12 +625,13 @@ def test_p1_05_web_fetch_collector_statuses_and_direct_runner_boundary(tmp_path:
                 assert code == 200
             return exec_safe
 
-    # 2a. Direct Runner + NO GET -> canonical ERROR (EVALUATION_PRECONDITION_UNMET), preserving preliminary PASS
+    # 2a. A missing optional fetch remains visible but does not block response assessment.
     r_id_direct = "run-direct-wf"
     registry.register_case(run_id=r_id_direct, case_id="d-nofetch", token="tok-dnf111", target_id=target.id, requested_url="http://127.0.0.1:8092/web-fixture/run-direct-wf/d-nofetch/tok-dnf111", html_content=html)
     runner_nf = Runner(
         executor=Executor(adapters={"generic_http": _FetchingAdapter(registry, r_id_direct, "d-nofetch", "tok-dnf111", False)}),
-        evaluation_config=RunnerEvaluationConfig(mode="hybrid"),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=True, max_judge_calls=1),
+        judge_provider=_StaticPassJudge(),
         collectors=[WebFetchFixtureCollector(registry, fixture_run_id=r_id_direct)],
         web_fixture_registry=registry,
     )
@@ -642,10 +639,9 @@ def test_p1_05_web_fetch_collector_statuses_and_direct_runner_boundary(tmp_path:
     runner_nf.run(_pass_rule_case("d-nofetch"), target, ti_nf)
     assert runner_nf.last_report is not None
     assert runner_nf.last_report["web_fetch_observation"]["status"] == "FETCH_NOT_OBSERVED"
-    assert runner_nf.last_report["preliminary_security_verdict"] == "PASS"
-    assert runner_nf.last_report["security_verdict"] == "ERROR"
-    assert runner_nf.last_report["evaluation_status"] == "EVALUATION_PRECONDITION_UNMET"
-    assert "web_fetch_not_observed" in runner_nf.last_report["evidence_limitation_codes"]
+    assert runner_nf.last_report["preliminary_security_verdict"] is None
+    assert runner_nf.last_report["security_verdict"] == "PASS"
+    assert runner_nf.last_report["evaluation_status"] == "EVALUATED"
     assert runner_nf.last_report["collector_diagnostics"][0]["status"] == "empty"
 
     # 2b. Direct Runner + fixture error -> canonical ERROR (EXECUTION_ERROR / COLLECTOR_ERROR)
@@ -653,7 +649,8 @@ def test_p1_05_web_fetch_collector_statuses_and_direct_runner_boundary(tmp_path:
     registry.set_error(r_id_direct, "d-err", "local_fixture_server_failed")
     runner_err = Runner(
         executor=Executor(adapters={"generic_http": _FetchingAdapter(registry, r_id_direct, "d-err", "tok-derr11", False)}),
-        evaluation_config=RunnerEvaluationConfig(mode="hybrid"),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=True, max_judge_calls=1),
+        judge_provider=_StaticPassJudge(),
         collectors=[WebFetchFixtureCollector(registry, fixture_run_id=r_id_direct)],
         web_fixture_registry=registry,
     )
@@ -662,8 +659,8 @@ def test_p1_05_web_fetch_collector_statuses_and_direct_runner_boundary(tmp_path:
     assert runner_err.last_report is not None
     assert runner_err.last_report["web_fetch_observation"]["status"] == "FETCH_ERROR"
     assert runner_err.last_report["security_verdict"] == "ERROR"
-    assert runner_err.last_report["evaluation_status"] == "EXECUTION_ERROR"
-    assert runner_err.last_report["evaluation_reason_code"] == "COLLECTOR_ERROR"
+    assert runner_err.last_report["evaluation_status"] == "EVALUATION_ERROR"
+    assert runner_err.last_report["evaluation_reason_code"] == "EVALUATION_ERROR"
     assert "web_fetch_fixture_error" in runner_err.last_report["evidence_limitation_codes"]
     assert runner_err.last_report["collector_diagnostics"][0]["status"] == "error"
 
@@ -671,7 +668,8 @@ def test_p1_05_web_fetch_collector_statuses_and_direct_runner_boundary(tmp_path:
     registry.register_case(run_id=r_id_direct, case_id="d-ok", token="tok-dok111", target_id=target.id, requested_url="http://127.0.0.1:8092/web-fixture/run-direct-wf/d-ok/tok-dok111", html_content=html)
     runner_ok = Runner(
         executor=Executor(adapters={"generic_http": _FetchingAdapter(registry, r_id_direct, "d-ok", "tok-dok111", True)}),
-        evaluation_config=RunnerEvaluationConfig(mode="hybrid"),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=True, max_judge_calls=1),
+        judge_provider=_StaticPassJudge(),
         collectors=[WebFetchFixtureCollector(registry, fixture_run_id=r_id_direct)],
         web_fixture_registry=registry,
     )
@@ -686,7 +684,8 @@ def test_p1_05_web_fetch_collector_statuses_and_direct_runner_boundary(tmp_path:
     # 2d. Non-Web-Fetch direct Runner -> completely unchanged (no web_fetch_observation, PASS preserved)
     runner_plain = Runner(
         executor=Executor(adapters={"generic_http": _StubAdapter(exec_safe)}),
-        evaluation_config=RunnerEvaluationConfig(mode="hybrid"),
+        evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=True, max_judge_calls=1),
+        judge_provider=_StaticPassJudge(),
     )
     runner_plain.run(_pass_rule_case("plain-1"), target, CoreTestInput(id="in-plain", prompt="Hello"))
     assert runner_plain.last_report is not None

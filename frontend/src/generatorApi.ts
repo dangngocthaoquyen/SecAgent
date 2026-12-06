@@ -625,7 +625,7 @@ export const LIVE_GENERATE_AND_RUN_STAGES: readonly {
   {
     id: 'evaluating',
     label: 'Evaluating',
-    description: 'Rule / Evidence / Hybrid Judge evaluation & Verdict Resolver.',
+    description: 'Judge-centric evaluation with normalized response and runtime evidence.',
   },
   {
     id: 'reporting',

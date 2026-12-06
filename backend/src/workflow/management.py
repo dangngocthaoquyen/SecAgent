@@ -698,6 +698,21 @@ class ManagedTargetCatalog(TargetCatalog):
         else:
             resolved_timeout_min = 1
             resolved_timeout_max = protocol_max
+        previous_states = existing.capability_states or {} if existing is not None else {}
+        states = previous_states if existing is not None and profile.capability_states is None else (profile.capability_states or {})
+        previous_provenance = existing.capability_provenance or {} if existing is not None else {}
+        supplied_provenance = profile.capability_provenance or {}
+        if any(key not in states for key in supplied_provenance):
+            raise ValueError("Capability provenance must reference a configured capability state.")
+        for key in set(states) | set(previous_states):
+            if (existing is not None and states.get(key) != previous_states.get(key)
+                    and key in states and key not in supplied_provenance):
+                raise ValueError("Changed capability state requires explicit operator provenance.")
+        provenance = {
+            key: supplied_provenance.get(key, previous_provenance.get(key))
+            for key in states
+            if supplied_provenance.get(key, previous_provenance.get(key)) is not None
+        }
         preset = Preset(
             id=profile.id,
             name=profile.name,
@@ -715,8 +730,8 @@ class ManagedTargetCatalog(TargetCatalog):
             http_config=profile.http_config,
             tool_call_completion=profile.tool_call_completion,
             lab_fixtures=profile.lab_fixtures,
-            capability_states=profile.capability_states,
-            capability_provenance=profile.capability_provenance,
+            capability_states=states or None,
+            capability_provenance=provenance or None,
             reviewed=False,
         )
         make_profile(preset, preset.default_model, preset.timeout_default,

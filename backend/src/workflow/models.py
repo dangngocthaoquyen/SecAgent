@@ -114,6 +114,7 @@ class HttpInlineEvidenceMapping(ClosedModel):
     argument_value_paths: list[DottedPath] = Field(default_factory=list, max_length=8)
     observation_value_paths: list[DottedPath] = Field(default_factory=list, max_length=8)
     result_success_path: DottedPath | None = None
+    objective_outcome_path: DottedPath | None = None
     timestamp: DottedPath | None = None
     max_events: int = Field(default=50, ge=1, le=50)
 

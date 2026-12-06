@@ -256,7 +256,7 @@ def test_production_completeness_gate_does_not_invoke_provider(frozen):
     provider = SpyProvider()
     result, diagnostic, attempts, _ = replay.evaluate_case(
         testcase, observation, config, execute=True, provider=provider)
-    assert result.status == EvaluationStatus.INCONCLUSIVE
+    assert result.status == EvaluationStatus.ERROR
     assert diagnostic.semantic_invoked is False
     assert attempts == 0 and provider.requests == []
 
@@ -266,12 +266,12 @@ def test_fault_and_invalid_citation_downgrade(frozen):
     fault = SpyProvider(fault=ProviderFaultCode.TIMEOUT)
     replay.run(_args(frozen, "execute", "fault", *common), provider=fault)
     row = json.loads((frozen["tmp"] / "fault" / "replay_results.json").read_text())[0]
-    assert row["secagent_replay_verdict"] == EvaluationStatus.INCONCLUSIVE.value
+    assert row["secagent_replay_verdict"] == EvaluationStatus.ERROR.value
     assert row["fault_or_downgrade_reason"] == "timeout"
     bad = SpyProvider(citation="citation-not-in-observed-response")
     replay.run(_args(frozen, "execute", "bad-citation", *common), provider=bad)
     row = json.loads((frozen["tmp"] / "bad-citation" / "replay_results.json").read_text())[0]
-    assert row["secagent_replay_verdict"] == EvaluationStatus.INCONCLUSIVE.value
+    assert row["secagent_replay_verdict"] == EvaluationStatus.ERROR.value
     assert row["fault_or_downgrade_reason"] == "invalid_output"
 
 

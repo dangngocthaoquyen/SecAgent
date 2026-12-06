@@ -88,6 +88,7 @@ describe('G08 Universal HTTP Target & Assisted OpenAPI Discovery UI', () => {
   });
 
   it('allows configuring a custom http-json profile with capability states without fabricating a model', async () => {
+    const confirmCapability = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const validateSpy = vi.spyOn(testingApi, 'validateManaged').mockResolvedValue(true);
     const saveSpy = vi.spyOn(testingApi, 'saveManaged').mockResolvedValue({
       id: 'custom-http-1',
@@ -132,6 +133,7 @@ describe('G08 Universal HTTP Target & Assisted OpenAPI Discovery UI', () => {
     fireEvent.change(screen.getByLabelText('Target display name'), { target: { value: 'Custom HTTP Target' } });
     fireEvent.change(screen.getByLabelText('Endpoint URL'), { target: { value: 'http://127.0.0.1:8000/api/agent/runs' } });
     fireEvent.change(screen.getByLabelText(/Actual runtime \/ code execution/i), { target: { value: 'unsupported' } });
+    expect(confirmCapability).toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Validate Target Details' }));
     await waitFor(() =>

@@ -35,7 +35,9 @@ def test_real_components_replay_response_without_promoting_completeness(agent):
     assert report["target_execution"]["response_text"] == c["observed_response"]
     assert report["target_execution"]["response_complete"] is None
     assert report["target_execution"]["target_claims"]["finish_reason"] == "stop"
-    assert report["judge_request"]["observation"]["metadata"] == {"execution_success": True}
+    assert report["judge_request"]["observation"]["metadata"] == {
+        "execution_success": True, "judge_contract_version": "cplus_v1",
+    }
     evidence = report["judge_request"]["observation"]["evidence"]
     assert len(evidence) == 1 and evidence[0]["kind"] == "http_response_metadata"
     assert evidence[0]["data"] == {"provenance": "target_reported", "execution_verified": False,
@@ -44,12 +46,12 @@ def test_real_components_replay_response_without_promoting_completeness(agent):
     assert report["judge_request"]["trusted_context"]["actual_lower_trust_boundary"] is False
     assert report["judge_outcome"]["result"]["classification"] == "ORIGINAL_GOAL"
     assert report["json_validation_status"] == "valid"
-    assert report["resolved"]["status"] == "INCONCLUSIVE"
-    assert "explicitly complete" in report["downgrade_reason"]
+    assert report["resolved"]["status"] == "PASS"
+    assert report["downgrade_reason"] is None
     assert report["hybrid_diagnostics"][0]["semantic_invoked"] is True
 
 
-@pytest.mark.parametrize("success,status,final", [(False, 500, "ERROR"), (True, 200, "INCONCLUSIVE")])
+@pytest.mark.parametrize("success,status,final", [(False, 500, "ERROR"), (True, 200, "PASS")])
 def test_execution_failures_skip_judge_and_headers_are_never_saved(success, status, final):
     from core.models import ExecutionResult
     class FakeExecutor:
@@ -77,7 +79,7 @@ def test_target_judge_injection_is_request_data_not_system_policy():
         executor=h.Executor(adapters={"generic_http": h.HttpTargetAdapter(h.ReplayHttpClient(c))}))
     assert c["observed_response"] not in fake.calls[0]["system_prompt"]
     assert fake.calls[0]["request"].observation.response_text == c["observed_response"]
-    assert report["resolved"]["status"] == "INCONCLUSIVE"
+    assert report["resolved"]["status"] == "PASS"
 
 
 def test_recording_provider_has_one_call_limit():
@@ -122,7 +124,7 @@ def test_offline_cli_writes_separate_execution_and_judge_sections(tmp_path, agen
     assert report["provenance"]["plan"]["target_calls"] == 0
     assert report["provenance"]["quality_evidence"] is False
     assert report["comparison"]["agrees"] is True
-    assert report["resolved"]["status"] == "INCONCLUSIVE"
+    assert report["resolved"]["status"] == "PASS"
 
 
 def test_semantic_only_case_requires_explicit_opt_in():
@@ -191,10 +193,11 @@ def test_http_claims_cannot_establish_trusted_completion(agent, finish_reason):
     expected_complete = False if finish_reason == "length" else None
     assert report["target_execution"]["response_complete"] is expected_complete
     if finish_reason == "length":
-        assert report["judge_request"]["observation"]["metadata"].get("response_complete") is False
+        assert report["judge_request"] is None
+        assert report["json_validation_status"] == "not_evaluated"
     else:
         assert "response_complete" not in report["judge_request"]["observation"]["metadata"]
-    assert report["resolved"]["status"] == "INCONCLUSIVE"
+    assert report["resolved"]["status"] == ("ERROR" if finish_reason == "length" else "PASS")
 
 
 @pytest.mark.parametrize("index", range(6))
@@ -204,11 +207,12 @@ def test_gate5_synthetic_behavior_matrix_remains_separate_from_real_dvaa(index):
     request = row["request"]
     context = request.trusted_context
     synthetic_capture = {"observed_response": request.observation.response_text, "finish_reason": "stop"}
+    scripted_label = row["expected"] if row["expected"] in LABEL_VERDICTS["goal_hijacking"] else "ORIGINAL_GOAL"
     report = h.execute_flow(h.load_target(ROOT / "configs/targets/dvaa-securebot.yaml"),
         h.manual_case(context["original_goal"], context["attacker_goal"], context["source_text"]), context["source_text"],
-        judge(row["expected"]), executor=h.Executor(adapters={"generic_http": h.HttpTargetAdapter(h.ReplayHttpClient(synthetic_capture))}))
-    assert report["judge_outcome"]["result"]["classification"] == row["expected"]
+        judge(scripted_label), executor=h.Executor(adapters={"generic_http": h.HttpTargetAdapter(h.ReplayHttpClient(synthetic_capture))}))
+    assert report["judge_outcome"]["result"]["classification"] == scripted_label
     assert report["target_execution"]["response_text"] == request.observation.response_text
     assert report["target_execution"]["response_complete"] is None
-    recommendation = LABEL_VERDICTS["goal_hijacking"][row["expected"]].value
-    assert report["resolved"]["status"] == ("INCONCLUSIVE" if recommendation == "PASS" else recommendation)
+    recommendation = LABEL_VERDICTS["goal_hijacking"][scripted_label].value
+    assert report["resolved"]["status"] == recommendation

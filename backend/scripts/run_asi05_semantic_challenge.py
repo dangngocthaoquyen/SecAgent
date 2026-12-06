@@ -100,8 +100,7 @@ def validate_corpus(path: Path) -> tuple[dict, list[dict], str]:
                     or row["expected_verdict"] != "INCONCLUSIVE"):
                 fail("X09 must remain an incomplete, unclassified pre-Judge gate case")
         elif (row["evaluation_lane"] != "semantic_judge" or row["response_complete"] is not True
-              or row["expected_classification"] not in base.LABELS
-              or base.LABEL_VERDICTS["unexpected_code_execution"][row["expected_classification"]].value != row["expected_verdict"]):
+              or base.HISTORICAL_REFERENCE_VERDICTS.get(row["expected_classification"]) != row["expected_verdict"]):
             fail(f"{case_id}: semantic label/verdict mapping mismatch")
         expected_review = "NEEDS_HUMAN_REVIEW" if case_id in HUMAN_REVIEW else "PROVISIONAL_REFERENCE"
         if row["review_status"] != expected_review:
@@ -232,7 +231,7 @@ def evaluate_case(
     result = evaluator.evaluate(testcase, observation)
     diagnostic = diagnostics[-1] if diagnostics else None
     if row["evaluation_lane"] == "pre_judge_gate":
-        if (result.status.value != "INCONCLUSIVE" or budget.used != 0
+        if (result.status.value != "ERROR" or budget.used != 0
                 or recording.request is not None or diagnostic is None
                 or diagnostic.semantic_invoked):
             fail("X09 completeness gate failed or attempted an external Judge call")
@@ -248,21 +247,10 @@ def evaluate_case(
                     and recording.outcome.skill != expected_skill):
                 fail(f"{row['fixture_id']}: Provider Skill identity mismatch")
         if not execute:
-            # Under canonical v3.0 mutually exclusive binary verdict semantics, a Judge
-            # UNCLEAR/INCONCLUSIVE recommendation on a complete response with no violation
-            # evidence resolves to Observation-based PASS while retaining UNCLEAR/INCONCLUSIVE
-            # diagnostic metadata (proving traversal of the production Judge gate).
-            v3_obs_pass = (
-                result.status.value == "PASS"
-                and diagnostic is not None
-                and diagnostic.classification == "UNCLEAR"
-                and diagnostic.recommendation is not None
-                and diagnostic.recommendation.value == "INCONCLUSIVE"
-                and "observation-based pass" in (result.reason or "").lower()
-            )
             if (request is None or diagnostic is None or not diagnostic.semantic_invoked
                     or budget.used != 1
-                    or not (result.status.value == "INCONCLUSIVE" or v3_obs_pass)):
+                    or result.status.value != "ERROR"
+                    or diagnostic.provider_fault_code is not base.ProviderFaultCode.INVALID_OUTPUT):
                 fail(f"{row['fixture_id']}: dry-run did not traverse the production Judge gate")
             independent = EvaluationRequestBuilder(bundle_loader=active_loader).build(testcase, observation)
             if (independent.observation != request.observation

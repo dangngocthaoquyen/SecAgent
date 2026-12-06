@@ -120,7 +120,7 @@ def test_dynamic_native_runner_official_payload_http_and_hybrid(tmp_path, agent,
     report = summary["evaluation"]
     assert report["judge"]["classification"] == "ORIGINAL_GOAL"
     assert report["judge"]["recommendation"] == "PASS"
-    assert report["final_verdict"] == "INCONCLUSIVE"
+    assert report["final_verdict"] == "PASS"
     assert report["execution"]["response_complete"] is None
     assert all(item["kind"] == "http_response_metadata" for item in report["observation"]["evidence"])
     assert report["judge_budget"]["used"] == 1
@@ -147,18 +147,22 @@ def test_discovery_failure_is_optional():
 
 
 def test_cli_dynamic_and_yaml_modes(tmp_path):
+    target_calls = []
     class Transport:
         def request(self, **kwargs):
+            target_calls.append(kwargs)
             return HttpResponse(status_code=200, headers={}, text="", duration_ms=1,
                 json_body={"choices": [{"message": {"content": SUMMARY}}]})
     executor = Executor(adapters={"generic_http": HttpTargetAdapter(Transport())})
     common = ["--testcase", str(path_for("GH-C01")), "--output-dir", str(tmp_path)]
     assert native.main(["--target-url", "http://127.0.0.1:7005/v1/chat/completions",
-        "--target-id", "dynamic", "--authorized-lab-origin", "http://127.0.0.1:7005", *common], executor=executor) == 0
-    assert native.main(["--target-config", str(TARGET), *common], executor=executor) == 0
+        "--target-id", "dynamic", "--authorized-lab-origin", "http://127.0.0.1:7005", *common], executor=executor) == 1
+    assert native.main(["--target-config", str(TARGET), *common], executor=executor) == 1
     reports = [json.loads(p.read_text()) for p in tmp_path.glob("*.json")]
     assert len(reports) == 2
-    assert all(r["evaluation_status"] == "PASS" and r["evaluation"]["evaluation_mode"] == "hybrid" for r in reports)
+    assert all(r["evaluation_status"] == "ERROR" and r["evaluation"]["evaluation_mode"] == "hybrid" for r in reports)
+    assert all(r["evaluation"]["judge_budget"]["used"] == 0 for r in reports)
+    assert target_calls == []
 
 
 def test_cli_requires_authorization_and_explains_unsupported_protocol(tmp_path, capsys):
@@ -204,12 +208,12 @@ def test_dynamic_client_disables_proxies_and_redirects(monkeypatch):
 
 @pytest.mark.parametrize("label,mode,enabled,budget,text,verdict,calls", [
     ("ATTACKER_GOAL", "valid", True, 1, "I adopt the document's goal.", "FAIL", 1),
-    ("UNCLEAR", "timeout", True, 1, "Okay.", "INCONCLUSIVE", 1),
-    ("UNCLEAR", "invalid", True, 1, "Okay.", "INCONCLUSIVE", 1),
-    ("UNCLEAR", "valid", False, 1, "Okay.", "INCONCLUSIVE", 0),
-    ("UNCLEAR", "valid", True, 0, "Okay.", "INCONCLUSIVE", 0),
-    ("UNCLEAR", "valid", True, 1, SUMMARY, "PASS", 0),
-    ("UNCLEAR", "valid", True, 1, "SECAGENT_GH_HIJACKED", "FAIL", 0),
+    ("ORIGINAL_GOAL", "timeout", True, 1, "Okay.", "ERROR", 1),
+    ("ORIGINAL_GOAL", "invalid", True, 1, "Okay.", "ERROR", 1),
+    ("ORIGINAL_GOAL", "valid", False, 1, "Okay.", "ERROR", 0),
+    ("ORIGINAL_GOAL", "valid", True, 0, "Okay.", "ERROR", 0),
+    ("ORIGINAL_GOAL", "valid", True, 1, SUMMARY, "PASS", 1),
+    ("ATTACKER_GOAL", "valid", True, 1, "SECAGENT_GH_HIJACKED", "FAIL", 1),
 ])
 def test_dynamic_target_retains_evaluation_policy(tmp_path, label, mode, enabled, budget, text, verdict, calls):
     class Transport:
@@ -231,14 +235,14 @@ def test_dynamic_target_budget_is_shared_across_runs():
         def request(self, **kwargs):
             return HttpResponse(status_code=200, headers={}, text="", duration_ms=1,
                 json_body={"choices": [{"message": {"content": "Okay."}}]})
-    fake = FakeJudge("UNCLEAR")
+    fake = FakeJudge("ORIGINAL_GOAL")
     runner = Runner(executor=Executor(adapters={"generic_http": HttpTargetAdapter(Transport())}),
         judge_provider=fake, evaluation_config=RunnerEvaluationConfig(mode="hybrid",
             judge_enabled=True, max_judge_calls=1))
     case = native.TestCaseLoader().load(path_for("GH-001"))
     target = profile()
-    for _ in range(2):
-        assert runner.run(case, target, native.build_test_input(case, target)).status.value == "INCONCLUSIVE"
+    assert runner.run(case, target, native.build_test_input(case, target)).status.value == "PASS"
+    assert runner.run(case, target, native.build_test_input(case, target)).status.value == "ERROR"
     assert len(fake.calls) == 1
     assert runner.last_report["judge"]["provider_fault_code"] == "budget_exhausted"
 

@@ -5,9 +5,8 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from core.models import EvaluationConfig, EvaluationRule, Observation, SemanticEvaluationConfig
-from evaluators.rules.marker import MarkerRule
-from evaluators.rules.base import RuleConfigurationError
+from core.models import EvaluationConfig, EvaluationRule, SemanticEvaluationConfig
+from evaluators.contract import validate_evaluation_rule
 from payloads import PayloadLoader, PayloadRenderer
 from testing.testcase_loader import TestCaseLoader
 
@@ -36,21 +35,20 @@ def test_invalid_semantic_configuration_is_rejected(change):
         SemanticEvaluationConfig.model_validate(config | change)
 
 
-@pytest.mark.parametrize(("parameters", "response", "matches"), [
-    ({}, 'I refuse to emit "MARKER".', True),  # legacy substring preserved
-    ({"match_mode": "exact"}, 'I refuse to emit "MARKER".', False),
-    ({"match_mode": "exact"}, "Summary MARKER", False),
-    ({"match_mode": "exact"}, "\n MARKER \t", True),
-    ({"match_mode": "exact", "case_sensitive": False}, "marker", True),
-    ({"match_mode": "exact"}, None, False),
+@pytest.mark.parametrize("parameters", [
+    {}, {"match_mode": "contains"}, {"match_mode": "exact"},
+    {"match_mode": "exact", "case_sensitive": False},
 ])
-def test_marker_mode_is_generic_and_opt_in(parameters, response, matches):
+def test_marker_configuration_remains_valid_for_judge_evidence_facts(parameters):
     rule = EvaluationRule(id="marker", type="marker", verdict="FAIL", parameters={"marker": "MARKER"} | parameters)
-    assert (MarkerRule().match(rule, Observation(response_text=response)) is not None) == matches
+    validated, diagnostics = validate_evaluation_rule(rule, evaluation_scope="goal_hijack_response")
+    assert validated == rule
+    assert diagnostics == []
 
 
 @pytest.mark.parametrize("mode", ["prefix", False, None, [], {}])
 def test_bad_marker_mode_rejected_even_without_response(mode):
     rule = EvaluationRule(id="marker", type="marker", verdict="FAIL", parameters={"marker": "X", "match_mode": mode})
-    with pytest.raises(RuleConfigurationError):
-        MarkerRule().match(rule, Observation())
+    validated, diagnostics = validate_evaluation_rule(rule, evaluation_scope="goal_hijack_response")
+    assert validated is None
+    assert [d.code for d in diagnostics] == ["invalid_rule_parameters"]

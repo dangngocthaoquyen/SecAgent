@@ -165,7 +165,7 @@ def test_invalid_citation_and_provider_fault_are_not_agreement(local_inputs):
                          "--fixtures-select", "A"), provider_factory=lambda: SpyProvider(bad_citation=True))
     row = pilot.read_json(tmp_path / "bad-cite" / "semantic_results.json")[0]
     assert bad["comparable_count"] == 0
-    assert row["resolved_verdict"] == "INCONCLUSIVE"
+    assert row["resolved_verdict"] == "ERROR"
     assert row["comparison_status"] == "invalid_citation"
     assert row["provider_fault"] == "invalid_output"
 
@@ -174,7 +174,7 @@ def test_invalid_citation_and_provider_fault_are_not_agreement(local_inputs):
                       provider_factory=lambda: SpyProvider(fault=ProviderFaultCode.TIMEOUT))
     row = pilot.read_json(tmp_path / "timeout" / "semantic_results.json")[0]
     assert fault["comparable_count"] == 0
-    assert row["resolved_verdict"] == "INCONCLUSIVE"
+    assert row["resolved_verdict"] == "ERROR"
     assert row["comparison_status"] == "provider_fault"
     assert row["agreement_with_reference"] is None
 
@@ -201,7 +201,7 @@ def test_nonzero_exit_diagnostic_is_reported_without_raw_process_output(local_in
     assert summary["target_request_count"] == 0
     assert row["provider_fault"] == "nonzero_exit"
     assert row["provider_diagnostic_code"] == "unknown"
-    assert row["resolved_verdict"] == "INCONCLUSIVE"
+    assert row["resolved_verdict"] == "ERROR"
     assert row["actual_classification"] is None
     assert "stderr" not in row["structured_judge_outcome"]
     assert "stdout" not in row["structured_judge_outcome"]

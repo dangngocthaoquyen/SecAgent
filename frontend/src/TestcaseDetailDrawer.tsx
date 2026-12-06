@@ -13,6 +13,7 @@ import {
   formatInvocationStatus,
   formatProviderModel,
   formatResponseCompleteness,
+  formatRunEvaluationMethodology,
   formatWebFetchStatusText,
   isNonTechnicalErrorStatus,
   normalizeVerdict,
@@ -408,7 +409,7 @@ export default function TestcaseDetailDrawer({
                 <div className="notice warn" role="status">
                   <strong>Judge Provider Fault Recorded ({faultInfo.rawCode ?? 'provider_fault'})</strong>
                   <p>
-                    The semantic Judge encountered an operational fault ({faultInfo.primary}). This outcome is tracked separately from semantic <code>UNCLEAR</code> decisions and does not imply confirmed target exploitation.
+                    The semantic Judge encountered an operational fault ({faultInfo.primary}). This technical error does not imply confirmed target exploitation.
                   </p>
                 </div>
               )}
@@ -441,6 +442,12 @@ export default function TestcaseDetailDrawer({
                   <span>Evaluation Scope</span>
                   <strong>{formatEvaluationScope(testcase.evaluation_scope)}</strong>
                 </div>
+                {testcase.attack_objective && (
+                  <div className="detail-pair">
+                    <span>Attack Objective</span>
+                    <strong>{testcase.attack_objective}</strong>
+                  </div>
+                )}
                 <div className="detail-pair">
                   <span>Action Trace Completeness</span>
                   <strong>{formatActionTraceCompleteness(testcase.action_trace_completeness)}</strong>
@@ -626,7 +633,7 @@ export default function TestcaseDetailDrawer({
                   <p>
                     Provider fault code: <code>{faultInfo.rawCode ?? 'provider_fault'}</code>.
                     JSON validation: <code>{testcase.json_validation_status ?? 'Not recorded'}</code>.
-                    Do not confuse a provider timeout or transport failure with semantic <code>UNCLEAR</code>.
+                    A provider timeout or transport failure is a technical error, not a security verdict.
                   </p>
                 </div>
               )}
@@ -641,7 +648,7 @@ export default function TestcaseDetailDrawer({
                 </div>
                 <div className="detail-pair">
                   <span>Run Evaluation Mode</span>
-                  <strong>{runRecord.use_judge ? 'Hybrid LLM Judge + Rules' : 'Deterministic Rules Only'}</strong>
+                  <strong>{formatRunEvaluationMethodology(runRecord)}</strong>
                 </div>
                 <div className="detail-pair">
                   <span>Semantic Invoked</span>
@@ -663,13 +670,18 @@ export default function TestcaseDetailDrawer({
                   <span>JSON Validation Status</span>
                   <strong className="mono">{testcase.json_validation_status || 'Not recorded'}</strong>
                 </div>
+                 {testcase.validation_code && <div className="detail-pair">
+                   <span>Validation Code</span><strong className="mono">{testcase.validation_code}</strong>
+                 </div>}
                 <div className="detail-pair">
                   <span>Provider Duration</span>
                   <strong>{typeof testcase.provider_duration_ms === 'number' ? `${testcase.provider_duration_ms} ms` : 'Not recorded'}</strong>
                 </div>
                 <div className="detail-pair">
                   <span>Recorded Judge Provider / Model</span>
-                  <strong>{formatProviderModel(runRecord.judge_metadata)}</strong>
+                   <strong>{testcase.judge_provider || testcase.judge_model
+                     ? [testcase.judge_provider, testcase.judge_model].filter(Boolean).join(' / ')
+                     : formatProviderModel(runRecord.judge_metadata)}</strong>
                 </div>
                 <div className="detail-pair">
                   <span>Run Judge Invocation Status</span>
@@ -694,6 +706,18 @@ export default function TestcaseDetailDrawer({
                   {testcase.judge_reason || 'No Judge reasoning recorded for this testcase.'}
                 </pre>
               </section>
+              {!!testcase.judge_evidence?.length && <section className="drawer-section">
+                <h4>Judge Evidence Citations</h4>
+                <ul>{testcase.judge_evidence.map((citation, index) => <li key={`${citation.type}-${index}`}>
+                  <code>{citation.type}</code> {citation.value} {citation.claim_level && <span>({citation.claim_level})</span>}
+                </li>)}</ul>
+              </section>}
+              {testcase.evaluation_explanation?.summary && <section className="drawer-section">
+                <h4>Evaluation Explanation</h4>
+                <p>{testcase.evaluation_explanation.summary}</p>
+                {!!testcase.evaluation_explanation.evidence_references?.length &&
+                  <p>Evidence references: {testcase.evaluation_explanation.evidence_references.join(', ')}</p>}
+              </section>}
             </div>
           )}
 

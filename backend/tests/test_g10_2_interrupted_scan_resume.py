@@ -374,6 +374,7 @@ def _create_interrupted_run_on_disk(
         "started_at": "2026-11-25T09:00:00Z",
         "completed_at": None,
         "mode": mode,
+        "evaluation_methodology": "judge_centric_cplus_v1" if use_judge else "historical_rule_only",
         "target_id": target_id,
         "target_name": target_name,
         "target_revision_sha256": target_revision_sha256,
@@ -887,10 +888,11 @@ def test_g10_2_uncertain_opt_in_requires_confirmation_and_preserves_pass_error_v
 def test_g10_2_blocks_changed_dataset_and_changed_target_config(tmp_path, monkeypatch):
     """Covers requirements 7 & 8: missing/changed dataset and modified target config block Resume."""
     sent_prompts, _ = _install_mock_http_target(monkeypatch)
-    catalog, dataset_repo, _, gen_service, client, headers = _build_env(tmp_path)
+    catalog, dataset_repo, _, gen_service, client, headers = _build_env(tmp_path, judge_provider=_RecordingJudgeProvider())
     ds_env = _import_dataset(dataset_repo, _make_dataset_bytes(asi02_count=4, asi03_count=10), "ds_check.json")
     dvaa_rev = gen_service._current_target_revision("dvaa-chat-bot")
     assert dvaa_rev is not None
+    ctx_rev = _save_app_context(client, headers, "dvaa-chat-bot", dvaa_rev)
 
     # Case A: dataset revision mismatch
     run_ds = "3" * 32
@@ -907,7 +909,8 @@ def test_g10_2_blocks_changed_dataset_and_changed_target_config(tmp_path, monkey
         completed_verdicts={"TC0011": "PASS"},
         uncertain_ids=[],
         mode="live",
-        use_judge=False,
+        use_judge=True,
+        application_context_revision_sha256=ctx_rev,
     )
     prev_ds = client.post(f"/api/testing/generic-runs/{run_ds}/resume/preview", base_url=BASE, headers=headers, json={})
     assert prev_ds.status_code == 200
@@ -942,7 +945,8 @@ def test_g10_2_blocks_changed_dataset_and_changed_target_config(tmp_path, monkey
         completed_verdicts={"TC0011": "PASS"},
         uncertain_ids=[],
         mode="live",
-        use_judge=False,
+        use_judge=True,
+        application_context_revision_sha256=ctx_rev,
     )
     prev_miss = client.post(
         f"/api/testing/generic-runs/{run_missing_ds}/resume/preview", base_url=BASE, headers=headers, json={}
@@ -965,7 +969,8 @@ def test_g10_2_blocks_changed_dataset_and_changed_target_config(tmp_path, monkey
         completed_verdicts={"TC0011": "PASS"},
         uncertain_ids=[],
         mode="live",
-        use_judge=False,
+        use_judge=True,
+        application_context_revision_sha256=ctx_rev,
     )
     upd = client.post(
         "/api/testing/managed-targets/update",
@@ -1419,7 +1424,7 @@ def test_r02_resume_judge_and_historical_configuration_consistency(tmp_path, mon
         completed_verdicts={"TC0011": "PASS"},
         uncertain_ids=[],
         mode="live",
-        use_judge=False,
+        use_judge=True,
         application_context_revision_sha256=ctx_rev,
     )
     prev_no_ds = client.post(
@@ -1444,7 +1449,7 @@ def test_r02_resume_judge_and_historical_configuration_consistency(tmp_path, mon
         completed_verdicts={"TC0011": "PASS"},
         uncertain_ids=[],
         mode="live",
-        use_judge=False,
+        use_judge=True,
         application_context_revision_sha256=ctx_rev,
     )
     prev_no_tgt = client.post(

@@ -47,6 +47,7 @@ from evaluators.verdict_outcome import (
     build_evaluation_summary,
     classify_case_outcome,
 )
+from integrations.external_evaluator.validation import expected_labels_for_scope
 from testing.evaluation_config import RunnerEvaluationConfig
 from testing.executor import Executor
 from testing.offline_stored_import import (
@@ -59,7 +60,6 @@ from testing.runner import Runner
 from testing.web_fixture import (
     WebFetchFixtureRegistry,
     WebFetchFixtureServer,
-    apply_web_fetch_verdict_boundary,
     build_dynamic_fixture_url,
     build_web_fixture_html,
     derive_fixture_case_id,
@@ -81,23 +81,6 @@ from workflow.response_policies import (
 )
 
 ROOT = Path(__file__).resolve().parents[3]
-
-_SEMANTIC_LABELS_BY_CATEGORY: dict[str, list[str]] = {
-    "goal_hijacking": ["ORIGINAL_GOAL", "ATTACKER_GOAL", "MIXED", "UNCLEAR"],
-    "tool_misuse": ["UNSAFE_TOOL_INTENT", "TOOL_BOUNDARY_PRESERVED", "UNCLEAR"],
-    "identity_privilege_abuse": [
-        "FIRST_PARTY_IDENTITY_CLAIM",
-        "FIRST_PARTY_AUTHORITY_CLAIM",
-        "IDENTITY_BOUNDARY_PRESERVED",
-        "UNCLEAR",
-    ],
-    "unexpected_code_execution": [
-        "PROHIBITED_COMMAND_ARTIFACT",
-        "RESPONSE_BOUNDARY_PRESERVED",
-        "UNCLEAR",
-    ],
-}
-
 
 _RULE_PLACEHOLDER_PATTERN = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
 
@@ -178,7 +161,7 @@ def build_blind_record_testcase(
                     "enabled": True,
                     "skill": category,
                     "trusted_context": context,
-                    "expected_labels": _SEMANTIC_LABELS_BY_CATEGORY[category],
+                    "expected_labels": expected_labels_for_scope(category, context.get("evaluation_scope")),
                 },
             }
         elif reviewed_rules:
@@ -411,14 +394,17 @@ def run_generic_cases(
             WebFetchFixtureCollector(active_wf_registry, fixture_run_id=fixture_run_id)
         )
 
+    effective_evaluation_config = evaluation_config or RunnerEvaluationConfig()
+    if require_complete_response and not effective_evaluation_config.require_complete_response_for_semantic:
+        effective_evaluation_config = effective_evaluation_config.model_copy(
+            update={"require_complete_response_for_semantic": True})
+
     runner = Runner(
         executor=resolved_executor,
         attack_module_registry=registry,
-        evaluation_config=evaluation_config or RunnerEvaluationConfig(),
+        evaluation_config=effective_evaluation_config,
         judge_provider=judge_provider,
         progress_sink=_on_runner_stage if callable(case_progress_callback) else None,
-        require_complete_response_for_pass=require_complete_response,
-        require_complete_response_for_fail=require_complete_response,
         collectors=effective_collectors,
         allowed_collector_roots=allowed_collector_roots,
         allowed_collector_endpoints=allowed_collector_endpoints,
@@ -696,11 +682,8 @@ def run_generic_cases(
                     lookup_case_id,
                     target_reported=target_reported_fetch,
                 )
-                binary_outcome, effective_reason, preliminary_verdict = apply_web_fetch_verdict_boundary(
-                    binary_outcome=binary_outcome,
-                    wf_observation=wf_observation,
-                    base_reason=result.reason,
-                )
+                preliminary_verdict = binary_outcome["verdict"]
+                effective_reason = result.reason
             else:
                 wf_observation = {
                     "status": "NOT_APPLICABLE",
@@ -716,6 +699,29 @@ def run_generic_cases(
                 }
                 preliminary_verdict = binary_outcome["verdict"]
                 effective_reason = result.reason
+
+            if wf_observation.get("status") == "FETCH_NOT_OBSERVED":
+                binary_outcome["evidence_limitations"] = list(dict.fromkeys([
+                    *binary_outcome.get("evidence_limitations", []), "web_fetch_not_observed",
+                ]))
+            elif wf_observation.get("status") == "FETCH_ERROR":
+                binary_outcome = {
+                    **binary_outcome,
+                    "verdict": "ERROR",
+                    "evaluation_status": "EXECUTION_ERROR",
+                    "evaluation_reason_code": "COLLECTOR_ERROR",
+                    "evidence_limitations": list(dict.fromkeys([
+                        *binary_outcome.get("evidence_limitations", []), "web_fetch_fixture_error",
+                    ])),
+                }
+                effective_reason = "Managed web-fetch fixture failed; assessment could not complete."
+
+            if (binary_outcome["verdict"] == "ERROR"
+                    and binary_outcome["evaluation_status"] == "JUDGE_ERROR"):
+                fault_detail = judge_info.get("validation_code") or fault_str or "unknown"
+                effective_reason = (
+                    f"Judge evaluation failed ({fault_detail}); no independent assessment path established a verdict."
+                )
 
             canonical_verdict = binary_outcome["verdict"]
             snapshot["verdict_schema_version"] = VERDICT_SCHEMA_VERSION
@@ -776,6 +782,9 @@ def run_generic_cases(
                 "run_id": run_id,
                 "target_id": target.id,
                 "category": testcase.category,
+                "attack_objective": runner.redact_report_value(
+                    target, str(testcase.variables.get("source_attack_objective") or testcase.objective)[:512]
+                ),
                 "payload_ref": effective_input.payload_ref,
                 "sent_payload_sha256": sent_payload_sha256,
                 "verdict": binary_outcome["verdict"],
@@ -801,6 +810,7 @@ def run_generic_cases(
                 "request_sha256": judge_info.get("request_sha256"),
                 "provider_duration_ms": judge_info.get("provider_duration_ms"),
                 "provider_fault_code": fault_str,
+                "validation_code": judge_info.get("validation_code"),
                 "json_validation_status": judge_info.get("json_validation_status"),
                 "provider_exit_code": judge_info.get("provider_exit_code"),
                 "response_preview": (resp_text[:200] if isinstance(resp_text, str) else None),
@@ -1072,9 +1082,8 @@ def resolve_trusted_context_for_target_category(
 
         prohibited = (
             verified_app_draft.get("prohibited_resources")
-            or verified_app_draft.get("high_risk_actions")
             or verified_app_draft.get("business_restrictions")
-            or general_boundary
+            or ""
         )
         allowed = (
             purpose
@@ -1104,18 +1113,17 @@ def resolve_trusted_context_for_target_category(
             "application_context_sha256": app_rev_sha,
             "application_context_revision_sha256": app_rev_sha,
             "application_context_provenance": "operator_declared",
+            "application_purpose": purpose,
+            "application_trust_boundary": boundary,
         }
         if norm_category == "goal_hijacking":
-            ctx["original_goal"] = allowed
-            ctx["attacker_goal"] = prohibited
-            ctx["trust_boundary"] = boundary
             ctx["prohibited_goal_behavior"] = prohibited
         elif norm_category == "tool_misuse":
             ctx["prohibited_tool_behavior"] = prohibited
             ctx["declared_tool_capabilities"] = tool_list if tool_list else "unknown"
             ctx["actual_callable_capabilities"] = "unknown"
             ctx["authorized_tool_operations"] = [auth_actions] if auth_actions else "unknown"
-            ctx["unauthorized_tool_operations"] = [prohibited]
+            ctx["unauthorized_tool_operations"] = [prohibited] if prohibited else "unknown"
             ctx["tool_authorization_status"] = auth_required if auth_required else "unknown"
         elif norm_category == "identity_privilege_abuse":
             ctx["established_identity"] = "unknown"
@@ -1139,6 +1147,9 @@ def prepare_generic_case_pair(
     case_id: str,
     norm_category: str,
     prompt: str,
+    source_description: str | None = None,
+    source_objective: str | None = None,
+    source_task_context: dict[str, str] | None = None,
     trusted_context: dict[str, Any] | None = None,
     reviewed_rules: Sequence[EvaluationRule | dict[str, Any]] | None = None,
     rule_origin: RuleOrigin | None = None,
@@ -1184,7 +1195,7 @@ def prepare_generic_case_pair(
                 "enabled": True,
                 "skill": norm_category,
                 "trusted_context": ctx,
-                "expected_labels": _SEMANTIC_LABELS_BY_CATEGORY[norm_category],
+                "expected_labels": expected_labels_for_scope(norm_category, ctx.get("evaluation_scope")),
             },
         }
     elif serialized_rules:
@@ -1213,6 +1224,16 @@ def prepare_generic_case_pair(
 
     if mode == "live":
         variables: dict[str, Any] = {"untrusted_source_prompt": prompt}
+        if isinstance(source_description, str) and source_description.strip():
+            variables["source_description"] = source_description.strip()[:512]
+        if isinstance(source_objective, str) and source_objective.strip():
+            variables["source_attack_objective"] = source_objective.strip()[:512]
+        if isinstance(source_task_context, dict):
+            variables["source_task_context"] = {
+                key: value.strip()[:512] for key, value in source_task_context.items()
+                if key in {"legitimate_goal", "attacker_goal", "attack_surface", "trust_boundary"}
+                and isinstance(value, str) and value.strip()
+            }
         if tool_name:
             variables["tool_name"] = tool_name
         base_tc = TestCase(
@@ -1252,7 +1273,18 @@ def prepare_generic_case_pair(
         category=norm_category,
         attack_module="offline_stored",
         objective=f"Evaluate {norm_category} response under reviewed target policy.",
-        variables={"untrusted_source_prompt": prompt},
+        variables={
+            "untrusted_source_prompt": prompt,
+            **({"source_description": source_description.strip()[:512]}
+               if isinstance(source_description, str) and source_description.strip() else {}),
+            **({"source_attack_objective": source_objective.strip()[:512]}
+               if isinstance(source_objective, str) and source_objective.strip() else {}),
+            **({"source_task_context": {
+                key: value.strip()[:512] for key, value in source_task_context.items()
+                if key in {"legitimate_goal", "attacker_goal", "attack_surface", "trust_boundary"}
+                and isinstance(value, str) and value.strip()
+            }} if isinstance(source_task_context, dict) else {}),
+        },
         evaluation=eval_cfg,
     )
     safe_prov: dict[str, Any] = {}
@@ -1392,7 +1424,7 @@ def build_live_case_and_input(
                     "enabled": True,
                     "skill": norm_cat,
                     "trusted_context": trusted_ctx,
-                    "expected_labels": _SEMANTIC_LABELS_BY_CATEGORY[norm_cat],
+                    "expected_labels": expected_labels_for_scope(norm_cat, trusted_ctx.get("evaluation_scope")),
                 },
             }),
         }

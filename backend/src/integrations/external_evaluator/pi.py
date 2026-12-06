@@ -199,6 +199,14 @@ class PiEvaluatorProvider(ExternalEvaluatorProvider):
         self._process_runner = process_runner or BoundedSubprocessRunner()
         self._cancel_event = cancel_event
 
+    @property
+    def provider_name(self) -> str:
+        return self._config.provider
+
+    @property
+    def model_name(self) -> str:
+        return self._config.model
+
     def evaluate(self, request: EvaluationRequest) -> ExternalEvaluationOutcome:
         if self._cancel_event is not None and self._cancel_event.is_set():
             raise RunCancelledError("judge_cancelled_before_invocation")
@@ -207,10 +215,12 @@ class PiEvaluatorProvider(ExternalEvaluatorProvider):
         loaded_skill: SkillIdentity | None = None
 
         def fault(code: ProviderFaultCode, message: str, exit_code: int | None = None,
-                  diagnostic_code: ProcessDiagnosticCode | None = None):
+                   diagnostic_code: ProcessDiagnosticCode | None = None,
+                   validation_code: str | None = None):
             return ExternalEvaluationOutcome(
                 request_sha256=request_hash, skill=loaded_skill,
-                fault=ProviderFault(code=code, message=message, diagnostic_code=diagnostic_code),
+                fault=ProviderFault(code=code, message=message, diagnostic_code=diagnostic_code,
+                                    validation_code=validation_code),
                 duration_ms=(time.monotonic() - started) * 1000,
                 exit_code=exit_code,
             )
@@ -252,9 +262,15 @@ class PiEvaluatorProvider(ExternalEvaluatorProvider):
                 process.exit_code, _classify_nonzero_stderr(
                     process.stderr, self._config.provider, self._config.model))
         try:
-            result = parse_judge_response(process.stdout.decode("utf-8"), request)
-        except (UnicodeDecodeError, JudgeOutputError):
-            return fault(ProviderFaultCode.INVALID_OUTPUT, "Pi output failed Judge contract validation.", process.exit_code)
+            decoded = process.stdout.decode("utf-8")
+        except UnicodeDecodeError:
+            return fault(ProviderFaultCode.INVALID_OUTPUT, "Pi output failed Judge contract validation.",
+                         process.exit_code, validation_code="encoding_failure")
+        try:
+            result = parse_judge_response(decoded, request)
+        except JudgeOutputError as exc:
+            return fault(ProviderFaultCode.INVALID_OUTPUT, "Pi output failed Judge contract validation.",
+                         process.exit_code, validation_code=exc.code)
         return ExternalEvaluationOutcome(
             request_sha256=request_hash, skill=loaded_skill, result=result,
             duration_ms=(time.monotonic() - started) * 1000,

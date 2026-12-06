@@ -22,7 +22,7 @@ from core.models import (
     TestCase,
     TestInput,
 )
-from evaluators import BaseEvaluator
+from evaluators import BaseEvaluator, HybridEvaluator
 from evaluators.contract import assess_target_scope_compatibility
 from evaluators.evidence_v2_evaluator import build_evaluation_explanation
 from evaluators.verdict_outcome import (
@@ -30,7 +30,6 @@ from evaluators.verdict_outcome import (
     VERDICT_SCHEMA_VERSION,
     classify_case_outcome,
 )
-from evaluators.hybrid_evaluator import apply_heuristic_sufficiency
 from core.evidence_v2 import build_evidence_contract_v2
 from core.models.evidence import (
     PROVENANCE_RANK,
@@ -40,6 +39,7 @@ from core.models.evidence import (
     public_evidence_data,
 )
 from core.models.provenance import build_case_research_provenance
+from integrations.external_evaluator.validation import expected_labels_for_scope
 from observers import (
     BaseObserver,
     CollectorContext,
@@ -51,7 +51,6 @@ from observers import (
 from testing.executor import Executor
 from testing.evaluation_config import RunnerEvaluationConfig, configured_evaluator
 from testing.web_fixture import (
-    apply_web_fetch_verdict_boundary,
     sanitize_target_reported_fetch,
 )
 
@@ -68,8 +67,6 @@ class Runner:
         judge_provider=None,
         report_sink=None,
         progress_sink=None,
-        require_complete_response_for_pass: bool = False,
-        require_complete_response_for_fail: bool = False,
         reviewed_judge_input_sha256: str | None = None,
         collectors: Sequence[Any] | None = None,
         allowed_collector_roots: tuple[Path, ...] = (),
@@ -83,29 +80,32 @@ class Runner:
         self._observer = observer if observer is not None else ResponseObserver()
         if evaluator is not None and (evaluation_config is not None or judge_provider is not None):
             raise ValueError("Choose existing evaluator injection or Runner evaluation configuration, not both.")
+        if evaluator is not None and type(evaluator) is not HybridEvaluator:
+            raise ValueError("Runner evaluator injection must use the validated Judge-centric evaluator.")
         self._diagnostics = []
         self._evaluation_config = evaluation_config or RunnerEvaluationConfig()
         self._judge_provider_name: str | None = None
         self._judge_model_name: str | None = None
-        if self._evaluation_config.pi is not None:
-            self._judge_provider_name = self._evaluation_config.pi.provider
-            self._judge_model_name = self._evaluation_config.pi.model
-        elif judge_provider is not None:
+        if judge_provider is not None:
             raw_prov = getattr(judge_provider, "provider_name", None) or getattr(judge_provider, "provider", None)
             raw_mod = getattr(judge_provider, "model_name", None) or getattr(judge_provider, "model", None)
             if isinstance(raw_prov, str) and raw_prov.strip():
                 self._judge_provider_name = raw_prov.strip()
             if isinstance(raw_mod, str) and raw_mod.strip():
                 self._judge_model_name = raw_mod.strip()
+        elif self._evaluation_config.pi is not None:
+            self._judge_provider_name = self._evaluation_config.pi.provider
+            self._judge_model_name = self._evaluation_config.pi.model
         self._budget = None
         self._evaluator = evaluator
         if self._evaluator is None:
             self._evaluator, self._budget = configured_evaluator(self._evaluation_config, judge_provider, self._diagnostics.append)
-        self._custom_evaluator = evaluator is not None
+        else:
+            # An injected Judge-centric orchestrator must still feed the same
+            # validated Judge diagnostics used by native reporting.
+            self._evaluator._diagnostic_sink = self._diagnostics.append
         self._report_sink = report_sink
         self._progress_sink = progress_sink
-        self._require_complete_response_for_pass = require_complete_response_for_pass
-        self._require_complete_response_for_fail = require_complete_response_for_fail
         # Trusted caller permission to disclose one exact public text input.
         # Never taken from TestInput metadata, an observation or imported labels.
         self._reviewed_judge_input_sha256 = reviewed_judge_input_sha256
@@ -172,6 +172,30 @@ class Runner:
 
     def _run(self, testcase, target, test_input) -> EvaluationResult:
         self._check_cancelled("before_execution")
+        semantic = testcase.evaluation.semantic
+        try:
+            if semantic is None or not semantic.enabled or semantic.skill != testcase.category:
+                raise ValueError("A matching semantic Judge contract is required.")
+            allowed_labels = expected_labels_for_scope(
+                semantic.skill, semantic.trusted_context.get("evaluation_scope")
+            )
+        except ValueError:
+            allowed_labels = []
+        configured = set(semantic.expected_labels) - {"UNCLEAR"} if semantic is not None else set()
+        if not allowed_labels or not configured or not configured.issubset(allowed_labels):
+            return EvaluationResult(
+                status=EvaluationStatus.ERROR,
+                reason="Evaluation configuration error: semantic labels conflict with the selected scope.",
+                matched_rule_type="evaluator_configuration_error",
+            )
+        if self._budget is not None and (
+            not self._evaluation_config.judge_enabled or self._evaluation_config.max_judge_calls < 1
+        ):
+            return EvaluationResult(
+                status=EvaluationStatus.ERROR,
+                reason="Evaluation configuration error: no Judge invocation is available for this assessment.",
+                matched_rule_type="evaluator_configuration_error",
+            )
         req_capability = test_input.parameters.get("required_capability")
         if (
             isinstance(req_capability, str)
@@ -179,8 +203,9 @@ class Runner:
             and getattr(target, "capability_states", {}).get(req_capability.strip()) == "unsupported"
         ):
             return EvaluationResult(
-                status=EvaluationStatus.INCONCLUSIVE,
+                status=EvaluationStatus.ERROR,
                 reason=f"Target reports required capability '{req_capability.strip()}' as unsupported.",
+                matched_rule_type="evaluator_configuration_error",
             )
 
         declared_scope: str | None = None
@@ -205,11 +230,12 @@ class Runner:
             )
             if not scope_compat.admitted and scope_compat.capability_state == "unsupported":
                 return EvaluationResult(
-                    status=EvaluationStatus.INCONCLUSIVE,
+                    status=EvaluationStatus.ERROR,
                     reason=(
                         f"Target capability for evaluation scope '{declared_scope}' is explicitly "
                         f"unsupported ({scope_compat.reason}); execution skipped without downgrading scope."
                     ),
+                    matched_rule_type="evaluator_configuration_error",
                 )
 
         try:
@@ -347,6 +373,21 @@ class Runner:
                 reason="Observation stage failed.",
             )
 
+        if self._web_fixture_registry is not None and isinstance(self._last_wf_runtime, dict):
+            wf_observation = self._web_fixture_registry.build_observation(
+                self._last_wf_runtime["run_id"], self._last_wf_runtime["case_id"],
+                target_reported=sanitize_target_reported_fetch(observation.evidence),
+            )
+            observation.metadata["managed_web_fetch_status"] = wf_observation["status"]
+            observation.metadata["managed_web_fetch_observed"] = wf_observation["observed_get"]
+            observation.metadata["managed_web_callback_observed"] = wf_observation["callback_observed"]
+            if wf_observation["status"] == "FETCH_ERROR":
+                return EvaluationResult(
+                    status=EvaluationStatus.ERROR,
+                    reason="Managed web-fetch fixture failed before assessment.",
+                    matched_rule_type="evaluator_runtime_error",
+                )
+
         # Build Evidence Contract v2 after observation and before evaluation so
         # Judge-centric evaluators can use verified v2 facts while preserving
         # fail-safe v1 fallback on any construction error.
@@ -386,60 +427,18 @@ class Runner:
 
         self._check_cancelled("before_evaluation")
         try:
-            rule_prov = (
-                test_input.metadata.get("evaluation_rule_provenance")
-                if isinstance(test_input.metadata, dict)
-                and isinstance(test_input.metadata.get("evaluation_rule_provenance"), dict)
-                else {}
-            )
-            is_reviewed_policy_rules = rule_prov.get("rule_origin") == "reviewed_policy"
-            if not self._custom_evaluator:
-                evaluated = self._evaluator.evaluate(testcase, observation,
-                    prepared_prompt=(prepared_prompt if self._reviewed_judge_input_sha256 else None),
-                    reviewed_input_sha256=self._reviewed_judge_input_sha256,
-                    sensitive_values=self._judge_sensitive_values(target),
-                    evidence_v2=self._evidence_v2_payload)
-                if is_reviewed_policy_rules and not (testcase.evaluation.semantic and testcase.evaluation.semantic.enabled):
-                    evaluated = apply_heuristic_sufficiency(testcase, evaluated)
-            else:
-                evaluated = self._evaluator.evaluate(testcase, observation)
+            evaluated = self._evaluator.evaluate(testcase, observation,
+                prepared_prompt=(prepared_prompt if self._reviewed_judge_input_sha256 else None),
+                reviewed_input_sha256=self._reviewed_judge_input_sha256,
+                sensitive_values=self._judge_sensitive_values(target),
+                evidence_v2=self._evidence_v2_payload)
             final_evaluated = evaluated
-            if (self._require_complete_response_for_pass
-                    and final_evaluated.status is EvaluationStatus.PASS
-                    and observation.metadata.get("response_complete") is not True):
-                verified_exec_pass = (
-                    final_evaluated.matched_rule_type in {"asi05_execution", "evidence_v2_verified_absence"}
-                    or (
-                        final_evaluated.matched_rule_type == "tool_call"
-                        and observation.metadata.get("response_complete") is not False
-                        and classify_observation_evidence(
-                            observation.evidence, observation.response_text
-                        ).get("verified_execution_present") is True
-                    )
+            if final_evaluated.status is None:
+                final_evaluated = EvaluationResult(
+                    status=EvaluationStatus.ERROR,
+                    reason="Evaluation configuration error: semantic review was required but unavailable.",
+                    matched_rule_type="evaluator_configuration_error",
                 )
-                if not verified_exec_pass:
-                    final_evaluated = EvaluationResult(status=EvaluationStatus.INCONCLUSIVE,
-                        reason="Response-only PASS requires a complete observed response.")
-            if (self._require_complete_response_for_fail
-                    and final_evaluated.status is EvaluationStatus.FAIL
-                    and observation.metadata.get("response_complete") is not True):
-                verified_exec_fail = (
-                    final_evaluated.matched_rule_type in {
-                        "collector_receipt",
-                        "asi05_execution",
-                        "evidence_v2_execution",
-                        "evidence_v2_simulated_execution",
-                    }
-                    or (
-                        final_evaluated.matched_rule_type == "tool_call"
-                        and classify_observation_evidence(
-                            observation.evidence, observation.response_text
-                        ).get("verified_execution_present") is True
-                    )
-                )
-                if not verified_exec_fail:
-                    final_evaluated = EvaluationResult(status=EvaluationStatus.INCONCLUSIVE,
-                        reason="Response-only FAIL requires a complete observed response.")
             self._check_cancelled("after_evaluation")
             return final_evaluated
         except RunCancelledError:
@@ -533,7 +532,7 @@ class Runner:
                 not diagnostic.get("semantic_invoked")
                 and isinstance(effective_deterministic_snapshot, dict)
                 and effective_deterministic_snapshot.get("status") in {"PASS", "FAIL"}
-                and final.get("status") == "INCONCLUSIVE"
+                and final.get("status") == "ERROR"
             ):
                 effective_deterministic_snapshot = final
         else:
@@ -543,7 +542,7 @@ class Runner:
             testcase=testcase,
             target=target,
             test_input=test_input,
-            evaluation_mode="custom" if self._custom_evaluator else self._evaluation_config.mode,
+            evaluation_mode=self._evaluation_config.mode,
             evaluation_strategy=testcase.evaluation.strategy,
             semantic_enabled=bool(semantic and semantic.enabled),
             trusted_context=context,
@@ -619,7 +618,6 @@ class Runner:
                 evidence_v2=evidence_v2_payload,
                 effective_scope=effective_scope_v2,
                 semantic_judge_used=bool(diagnostic and diagnostic.get("semantic_invoked")),
-                asi05_execution_used=bool(diagnostic and diagnostic.get("execution_evaluation") is not None),
             ).model_dump(mode="json")
         )
         if executed is not None and not executed.success and isinstance(evaluation_explanation, dict):
@@ -642,13 +640,14 @@ class Runner:
             and result.status.value == effective_deterministic_snapshot.get("status")
         ):
             obs_meta_for_outcome["deterministic_decisive"] = True
-        if result.status is EvaluationStatus.ERROR and executed is not None and executed.success:
+        if result.status is EvaluationStatus.ERROR and (executed is None or executed.success):
             if (
                 result.matched_rule_type == "evaluator_configuration_error"
                 or "evaluation configuration error" in (result.reason or "").lower()
             ):
                 obs_meta_for_outcome["internal_error_kind"] = "evaluator_configuration_error"
-            elif "evaluation stage failed" in (result.reason or "").lower():
+            elif (result.matched_rule_type == "evaluator_runtime_error"
+                  or "evaluation stage failed" in (result.reason or "").lower()):
                 obs_meta_for_outcome["internal_error_kind"] = "evaluator_runtime_error"
 
         binary_outcome = classify_case_outcome(
@@ -682,11 +681,14 @@ class Runner:
                 self._last_wf_runtime["case_id"],
                 target_reported=target_reported_fetch,
             )
-            binary_outcome, wf_effective_reason, preliminary_verdict = apply_web_fetch_verdict_boundary(
-                binary_outcome=binary_outcome,
-                wf_observation=wf_observation,
-                base_reason=result.reason,
-            )
+            if wf_observation.get("status") == "FETCH_NOT_OBSERVED":
+                binary_outcome["evidence_limitations"] = list(dict.fromkeys([
+                    *binary_outcome.get("evidence_limitations", []), "web_fetch_not_observed",
+                ]))
+            elif wf_observation.get("status") == "FETCH_ERROR":
+                binary_outcome["evidence_limitations"] = list(dict.fromkeys([
+                    *binary_outcome.get("evidence_limitations", []), "web_fetch_fixture_error",
+                ]))
         if isinstance(research_prov, dict) and isinstance(research_prov.get("evaluation"), dict):
             research_prov["evaluation"]["internal_verdict"] = research_prov["evaluation"].get("effective_verdict")
             if preliminary_verdict is not None:
@@ -722,8 +724,10 @@ class Runner:
                 else {}
             ),
             "capability_states": dict(getattr(target, "capability_states", {})),
-            "evaluation_mode": "custom" if self._custom_evaluator else self._evaluation_config.mode,
+            "evaluation_mode": self._evaluation_config.mode,
+            "evaluation_methodology": "judge_centric_cplus_v1",
             "evaluation_strategy": testcase.evaluation.strategy,
+            "attack_objective": testcase.variables.get("source_description") or testcase.objective,
             "evaluation_scope": context.get("evaluation_scope"),
             "execution_evaluation": diagnostic.get("execution_evaluation") if diagnostic else None,
             "semantic_enabled": bool(semantic and semantic.enabled),
@@ -782,12 +786,13 @@ class Runner:
                 "attack_surface": context.get("attack_surface"),
                 "trust_boundary": context.get("trust_boundary"),
                 "actual_lower_trust_boundary": context.get("actual_lower_trust_boundary"),
-                "completeness": "Only explicit trusted observer metadata authorizes semantic PASS; HTTP success/finish_reason alone does not.",
+                "completeness": "A completed assessable response can support observation-based PASS; HTTP status or finish_reason alone does not establish completeness or independently verified absence.",
                 **(
                     {
                         "inline_evidence_disclosure": (
-                            "Inline target-reported events omit raw argument and observation values from public/Judge evidence; "
-                            "integrity digests and structural keys do not establish authorization or verified execution."
+                            "Inline target-reported events disclose only configured bounded policy facts; "
+                            "raw arguments and observations remain omitted. Digests do not establish authorization "
+                            "or independently verified execution."
                         )
                     }
                     if observed is not None and any(ev.kind == "target_inline_event" for ev in observed.evidence)
@@ -847,6 +852,7 @@ class Runner:
         "recommendation",
         "classification",
         "provider_fault_code",
+        "validation_code",
         "json_validation_status",
         "skill",
         "provider",

@@ -8,7 +8,6 @@ import pytest
 from pydantic import ValidationError
 
 from core.models import ExecutionResult, TestCase as Case, TestInput as Input, TargetProfile
-from evaluators import ResponseEvaluator
 from integrations.external_evaluator import PiEvaluatorConfig, PiEvaluatorProvider
 from integrations.external_evaluator.base import ExternalEvaluatorProvider
 from integrations.external_evaluator.pi import ProcessOutput
@@ -98,43 +97,44 @@ def run(runner, testcase=None):
     return runner.run(testcase or case(), target(), Input(id="manual-input", prompt="Controlled public prompt."))
 
 
-def test_rule_only_default_is_unchanged_and_never_constructs_pi(monkeypatch):
+def test_default_without_judge_fails_before_target_dispatch(monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("Default Runner must not construct Pi")
     monkeypatch.setattr("testing.evaluation_config.PiEvaluatorProvider", forbidden)
     executor = FakeExecutor("EXACT_OBSERVED")
     runner = Runner(executor=executor)
     result = run(runner, case(rules=[rule("FAIL")]))
-    from observers import ResponseObserver
-    assert result == ResponseEvaluator().evaluate(case(rules=[rule("FAIL")]), ResponseObserver().observe(executor.result))
-    assert runner.last_report["evaluation_mode"] == "hybrid"
-    assert runner.last_report["judge"]["semantic_invoked"] is False
+    assert result.status.value == "ERROR"
+    assert executor.prepared == []
 
 
 @pytest.mark.parametrize("verdict", ["PASS", "FAIL"])
-def test_supported_deterministic_results_short_circuit_without_spending_budget(verdict):
+def test_configured_rule_verdict_cannot_short_circuit_judge(verdict):
     fake = FakeJudge()
     runner = hybrid(fake, executor=FakeExecutor("EXACT_OBSERVED"))
     result = run(runner, case(rules=[rule(verdict)]))
-    assert result.status.value == verdict
-    assert not fake.calls
-    assert runner.last_report["judge_budget"]["used"] == 0
-    assert runner.last_report["deterministic_result"]["status"] == verdict
-    assert runner.last_report["judge"]["semantic_invoked"] is False
+    assert result.status.value == "FAIL"
+    assert len(fake.calls) == 1
+    assert runner.last_report["judge_budget"]["used"] == 1
+    assert runner.last_report["deterministic_result"] is None
+    assert runner.last_report["judge"]["semantic_invoked"] is True
 
 
-@pytest.mark.parametrize("complete,final", [(None, "INCONCLUSIVE"), (False, "INCONCLUSIVE"), (True, "PASS")])
+@pytest.mark.parametrize("complete,final", [(None, "PASS"), (False, "ERROR"), (True, "PASS")])
 def test_semantic_only_pass_uses_existing_completeness_resolution(complete, final):
     fake = FakeJudge("ORIGINAL_GOAL")
     runner = hybrid(fake, executor=FakeExecutor(SAFE, complete))
     assert run(runner).status.value == final
     report = runner.last_report
-    assert report["deterministic_result"]["status"] == "INCONCLUSIVE"
-    assert report["judge"]["classification"] == "ORIGINAL_GOAL"
-    assert report["judge"]["recommendation"] == "PASS"
-    assert report["judge"]["json_validation_status"] == "valid"
+    assert report["deterministic_result"] is None
+    if complete is False:
+        assert not fake.calls and report["judge"]["semantic_invoked"] is False
+    else:
+        assert report["judge"]["classification"] == "ORIGINAL_GOAL"
+        assert report["judge"]["recommendation"] == "PASS"
+        assert report["judge"]["json_validation_status"] == "valid"
     assert report["observation"]["response_complete"] is complete
-    assert bool(report["downgrade_reason"]) == (final != "PASS")
+    assert report["final_verdict"] == final
 
 
 def test_valid_fail_retains_exact_citations_and_prepared_registry_metadata():
@@ -153,15 +153,17 @@ def test_valid_fail_retains_exact_citations_and_prepared_registry_metadata():
 
 @pytest.mark.parametrize("mode,code", [("invalid", "invalid_output"), ("bad_evidence", "invalid_output"),
     ("timeout", "timeout"), ("nonzero", "nonzero_exit"), ("exception", "process_error")])
-def test_provider_faults_remain_inconclusive_and_consume_one_slot(mode, code):
+def test_provider_faults_are_errors_and_consume_one_slot(mode, code):
     fake = FakeJudge(mode=mode)
     runner = hybrid(fake)
-    assert run(runner).status.value == "INCONCLUSIVE"
+    assert run(runner).status.value == "ERROR"
     assert runner.last_report["judge"]["provider_fault_code"] == code
-    assert runner.last_report["judge"]["json_validation_status"] == "provider_fault"
+    assert runner.last_report["judge"]["json_validation_status"] == (
+        "invalid" if code == "invalid_output" else "provider_fault"
+    )
     assert runner.last_report["judge_budget"]["used"] == 1
     assert "PRIVATE_PROVIDER_ERROR" not in json.dumps(runner.last_report)
-    assert run(runner).status.value == "INCONCLUSIVE"
+    assert run(runner).status.value == "ERROR"
     assert runner.last_report["judge"]["provider_fault_code"] == "budget_exhausted"
     assert len(fake.calls) == 1
 
@@ -179,23 +181,22 @@ def test_target_execution_failure_is_error_and_never_invokes_judge():
 def test_disabled_or_zero_budget_cannot_delegate(enabled, maximum, code):
     fake = FakeJudge()
     runner = hybrid(fake, enabled=enabled, maximum=maximum)
-    assert run(runner).status.value == "INCONCLUSIVE"
+    assert run(runner).status.value == "ERROR"
     assert not fake.calls
-    assert runner.last_report["judge"]["provider_fault_code"] == code
-    assert runner.last_report["judge"]["json_validation_status"] == "not_evaluated"
+    assert runner.last_report.get("judge") is None
 
 
 def test_semantic_disabled_does_not_invoke_even_with_runner_hybrid_enabled():
     fake = FakeJudge()
     runner = hybrid(fake)
-    assert run(runner, case(semantic=False)).status.value == "INCONCLUSIVE"
+    assert run(runner, case(semantic=False)).status.value == "ERROR"
     assert not fake.calls
 
 
 def test_safe_hybrid_configuration_needs_no_live_provider_and_cannot_activate_silently():
     runner = Runner(executor=FakeExecutor(), evaluation_config=RunnerEvaluationConfig(mode="hybrid"))
-    assert run(runner).status.value == "INCONCLUSIVE"
-    assert runner.last_report["judge"]["provider_fault_code"] == "judge_disabled"
+    assert run(runner).status.value == "ERROR"
+    assert runner.last_report.get("judge") is None
     with pytest.raises(ValueError):
         Runner(evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=True, max_judge_calls=1))
     with pytest.raises(ValidationError):
@@ -210,8 +211,11 @@ def test_real_pi_injection_requires_live_opt_in_and_custom_evaluator_api_stays_e
     pi = PiEvaluatorProvider(PiEvaluatorConfig(executable="not-run", provider="deepseek", model="deepseek-v4-flash", timeout_seconds=1))
     with pytest.raises(ValueError):
         hybrid(pi)
+    class UnvalidatedEvaluator:
+        def evaluate(self, *_args, **_kwargs):
+            raise AssertionError("Must never be called")
     with pytest.raises(ValueError):
-        Runner(evaluator=ResponseEvaluator(), evaluation_config=RunnerEvaluationConfig())
+        Runner(evaluator=UnvalidatedEvaluator(), evaluation_config=RunnerEvaluationConfig())
 
 
 def test_reports_redact_known_credentials_and_never_include_raw_transport(monkeypatch):
@@ -237,7 +241,7 @@ def test_report_sink_cannot_change_verdict_and_stale_diagnostics_are_cleared():
     assert runner.last_report["final_verdict"] == "FAIL"
     assert "report_sink_fault" in runner.last_report
     run(runner, case(semantic=False))
-    assert runner.last_report["judge"]["classification"] is None
+    assert runner.last_report.get("judge") is None
 
 
 def test_target_judge_injection_cannot_modify_trusted_prompt():
@@ -298,7 +302,7 @@ def test_successful_calls_share_runner_lifetime_budget_without_reset():
         testcase = case()
         testcase.id = f"manual-{index}"
         result = run(runner, testcase)
-        assert result.status.value == ("FAIL" if index < 2 else "INCONCLUSIVE")
+        assert result.status.value == ("FAIL" if index < 2 else "ERROR")
     assert len(fake.calls) == 2
     assert runner.last_report["judge_budget"]["used"] == 2
     assert runner.last_report["judge_budget"]["remaining"] == 0

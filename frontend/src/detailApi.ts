@@ -10,10 +10,11 @@ export type Judge = {
   model: string | null;
   reported_json_validation_status: string | null;
   provider_fault_code: string | null;
+  validation_code?: string | null;
   downgrade_reason: string | null;
   provider_exit_code: number | null;
   provider_duration_ms: number | null;
-  citations: { type: string; value_preview: string }[];
+  citations: { type: string; value_preview: string; claim_level?: string | null }[];
 };
 export type Evidence = {
   id: string;
@@ -183,6 +184,7 @@ function judge(v: unknown) {
     "downgrade_reason",
   ])
     nullable(j[k]);
+  if ("validation_code" in j) nullable(j.validation_code);
   state(j.invocation_state, [
     "not_requested",
     "skipped_decisive",
@@ -196,6 +198,7 @@ function judge(v: unknown) {
   array(j.citations, (c) => {
     str(obj(c).type);
     str(obj(c).value_preview);
+    if ("claim_level" in obj(c)) nullable(obj(c).claim_level);
   });
 }
 function evidence(v: unknown) {

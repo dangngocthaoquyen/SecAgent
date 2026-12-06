@@ -20,7 +20,7 @@ from workflow.models import CatalogConfig, Preset
 # Those two algorithms were unchanged by the three-fix commit; only the nested
 # HttpInlineEvidenceMapping model acquired three new fields.
 LEGACY_INLINE_REVISION = "746434f59a52233665bb17caed1326d56dbb288d5658ff382670ca310ed05ca6"
-NEW_MAPPING_DEFAULTS = ("argument_value_paths", "observation_value_paths", "result_success_path")
+NEW_MAPPING_DEFAULTS = ("argument_value_paths", "observation_value_paths", "result_success_path", "objective_outcome_path")
 
 
 def _preset(*, inline: bool = True) -> Preset:

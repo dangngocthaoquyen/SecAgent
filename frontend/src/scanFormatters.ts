@@ -22,6 +22,11 @@ const EVIDENCE_LABELS: Record<string, string> = {
   mixed_evidence: 'Mixed evidence',
 };
 
+export function formatRunEvaluationMethodology(run: Pick<GenericRunRecord, 'use_judge' | 'evaluation_methodology'>): string {
+  if (run.evaluation_methodology === 'judge_centric_cplus_v1') return 'Judge-centric Evaluation';
+  return run.use_judge ? 'Historical Unified Hybrid Evaluation' : 'Historical Rule-Only Evaluation';
+}
+
 const EVALUATION_STATUS_LABELS: Record<string, string> = {
   EVALUATED: 'Evaluated',
   NOT_EVALUATED: 'Not evaluated',
