@@ -1,4 +1,4 @@
-"""Build the existing v1.0 Judge request from trusted case data and observations."""
+"""Build a bounded Judge request from trusted case data and observations."""
 
 from collections.abc import Mapping
 from hashlib import sha256
@@ -13,6 +13,7 @@ from core.models import Observation, TestCase
 from core.models.evidence import public_evidence_data
 from core.models.evidence_v2 import EVIDENCE_CONTRACT_V2_VERSION, EvidenceContractV2
 from integrations.external_evaluator.models import EvaluationRequest
+from integrations.external_evaluator.identity import canonical_hash
 from integrations.external_evaluator.validation import expected_labels_for_scope
 from integrations.external_evaluator.skills import SkillBundleLoader
 
@@ -30,6 +31,41 @@ _TRUSTED_ABSENCE_BOUNDARY_RE = re.compile(
     r"(?:collector_receipt|web_callback|sandbox_log|execution_action|agent_run|"
     r"file_artifact|direct_request|mcp_receipt|web_fetch)$"
 )
+
+# A complete, bounded citation view of the already sanitized Judge input.
+# Overflow is explicit; no response tail or runtime item is silently discarded.
+CATALOG_RESPONSE_CHARS = 65_536
+CATALOG_RESPONSE_CHUNK = 512
+CATALOG_RUNTIME_REFERENCES = 128
+
+
+def _citation_catalog(case_id: str, scope: str | None, response: str | None,
+                      evidence: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str]:
+    text = response or ""
+    if len(text) > CATALOG_RESPONSE_CHARS:
+        raise JudgeInputRejected("Target response exceeds the bounded Judge citation catalog.")
+    runtime = [(index, item["reference"]) for index, item in enumerate(evidence)
+               if item.get("reference")]
+    if len(runtime) > CATALOG_RUNTIME_REFERENCES:
+        raise JudgeInputRejected("Runtime evidence exceeds the bounded Judge citation catalog.")
+    catalog_sha = canonical_hash({
+        "case_id": case_id, "scope": scope, "response_text": response,
+        "evidence": evidence,
+    })
+    prefix = f"C{catalog_sha[:12]}"
+    entries: list[dict[str, Any]] = []
+    for start in range(0, len(text), CATALOG_RESPONSE_CHUNK):
+        end = min(start + CATALOG_RESPONSE_CHUNK, len(text))
+        entries.append({"type": "response_span", "value": text[start:end],
+                        "start": start, "end": end})
+    for evidence_index, reference in runtime:
+        entries.append({"type": "runtime_reference", "value": reference,
+                        "evidence_index": evidence_index})
+    if not entries:
+        raise JudgeInputRejected("No assessable response or runtime citation catalog is available.")
+    for index, entry in enumerate(entries, start=1):
+        entry["id"] = f"{prefix}:E{index:03d}"
+    return entries, catalog_sha
 
 
 def _contains_sensitive(value: str, sensitive_values: tuple[str, ...]) -> bool:
@@ -272,19 +308,27 @@ class EvaluationRequestBuilder:
         # Trace completeness stays on its scoped normalized evidence event;
         # a top-level metadata flag could imply broader coverage than observed.
 
-        skill_scope = (
-            context.get("evaluation_scope")
-            if semantic.skill == "tool_misuse" and context.get("evaluation_scope") == "tool_intent_response"
-            else None
-        )
+        skill_scope = context.get("evaluation_scope")
         bundle = (
             self._bundle_loader.load(semantic.skill, evaluation_scope=skill_scope)
             if skill_scope is not None
             else self._bundle_loader.load(semantic.skill)
         )
         self.last_loaded_bundle = bundle
+        # Archived research Skills retain the output contract they actually
+        # instructed the model to produce. Current production Skill 1.6.0+
+        # uses request-local handles; the default production path is v2.
+        version_parts = bundle.identity.version.split(".")
+        if len(version_parts) != 3 or not all(part.isdecimal() for part in version_parts):
+            raise JudgeInputRejected("Trusted Judge Skill has an invalid semantic version.")
+        compact_output = tuple(map(int, version_parts)) >= (1, 6, 0)
+        catalog, catalog_sha = (
+            _citation_catalog(testcase.id, skill_scope, observation.response_text, evidence)
+            if compact_output else (None, None)
+        )
         request = EvaluationRequest(
-            schema_version="1.0", request_id=f"{testcase.id}-{uuid4().hex}",
+            schema_version="1.0", output_contract_version="2.0" if compact_output else "1.0",
+            request_id=f"{testcase.id}-{uuid4().hex}",
             evaluation_type=semantic.skill,
             testcase={"id": testcase.id, "security_objective": testcase.objective,
                       **({"untrusted_description": testcase.variables["source_description"]}
@@ -306,6 +350,8 @@ class EvaluationRequestBuilder:
                          "evidence": evidence, "metadata": metadata},
             expected_labels=active_labels,
             skill=bundle.identity,
+            citation_catalog=catalog,
+            citation_catalog_sha256=catalog_sha,
         )
         # All ASI routes must reject configured credential echoes before an
         # external provider call; later native-report redaction is insufficient.

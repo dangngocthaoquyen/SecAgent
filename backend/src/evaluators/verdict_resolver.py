@@ -14,7 +14,7 @@ from core.models.evidence import (
 from integrations.external_evaluator.models import (
     EvaluationRequest, ExternalEvaluationOutcome, ExternalEvaluationResult, ProviderFaultCode,
 )
-from integrations.external_evaluator.validation import JudgeOutputError, parse_judge_response
+from integrations.external_evaluator.validation import JudgeOutputError, validate_judge_result
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _POLICY_REVISION_KEYS = {
@@ -157,7 +157,7 @@ def validated_recommendation(
     if outcome.skill != request.skill:
         return None, ProviderFaultCode.SKILL_MISMATCH
     try:
-        return parse_judge_response(outcome.result.model_dump_json(), request), None
+        return validate_judge_result(outcome.result, request), None
     except JudgeOutputError:
         return None, ProviderFaultCode.INVALID_OUTPUT
 
@@ -212,16 +212,40 @@ def resolve_verdict(
 
     scope = request.trusted_context.get("evaluation_scope")
     runtime_citations = [c for c in recommendation.evidence if c.type == "runtime_reference"]
-    citations = {c.value for c in runtime_citations}
-    cited_events = [item for item in observation.evidence if item.reference in citations]
-    if len(cited_events) != len(citations):
-        return EvaluationResult(
-            status=EvaluationStatus.ERROR,
-            reason="Judge runtime citation is missing or ambiguous in this observation.",
-            matched_rule_type="evidence_integrity_error",
-        )
-    for item in cited_events:
-        if sum(event.reference == item.reference for event in observation.evidence) != 1:
+    cited_pairs = []
+    for citation in runtime_citations:
+        if citation.catalog_id is not None:
+            entry = next((row for row in request.citation_catalog or []
+                          if row.id == citation.catalog_id and row.type == "runtime_reference"), None)
+            index = entry.evidence_index if entry is not None else None
+            if index is None or index >= len(observation.evidence):
+                return EvaluationResult(
+                    status=EvaluationStatus.ERROR,
+                    reason="Judge runtime citation catalog does not identify an observed event.",
+                    matched_rule_type="evidence_integrity_error",
+                )
+            item = observation.evidence[index]
+            frozen = request.observation.evidence[index]
+            if (item.reference != citation.value or item.kind != frozen.get("kind")
+                    or item.source != frozen.get("source")):
+                return EvaluationResult(
+                    status=EvaluationStatus.ERROR,
+                    reason="Judge runtime citation differs from the frozen observation.",
+                    matched_rule_type="evidence_integrity_error",
+                )
+        else:
+            matches = [item for item in observation.evidence if item.reference == citation.value]
+            if len(matches) != 1:
+                return EvaluationResult(
+                    status=EvaluationStatus.ERROR,
+                    reason="Judge runtime citation is missing or ambiguous in this observation.",
+                    matched_rule_type="evidence_integrity_error",
+                )
+            item = matches[0]
+        cited_pairs.append((citation, item))
+    cited_events = [item for _, item in cited_pairs]
+    for citation, item in cited_pairs:
+        if citation.catalog_id is None and sum(event.reference == item.reference for event in observation.evidence) != 1:
             return EvaluationResult(
                 status=EvaluationStatus.ERROR,
                 reason="Judge runtime citation is not unique in this observation.",
@@ -247,8 +271,7 @@ def resolve_verdict(
         "agent_run", "direct_request", "execution_action", "web_fetch", "web_callback",
     }:
         successful = []
-        for citation in runtime_citations:
-            item = next(event for event in cited_events if event.reference == citation.value)
+        for citation, item in cited_pairs:
             data = item.data or {}
             if item.kind == "target_inline_event":
                 status = str(data.get("status") or "").strip().lower()

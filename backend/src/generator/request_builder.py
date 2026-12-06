@@ -296,6 +296,7 @@ def build_sanitized_generation_request(
         "language": language,
         "target_surface": snapshot.target_protocol,
         "effective_scope": assessment.effective_scope,
+        "objective_kind": assessment.objective_kind,
         "scope_capability_state": assessment.scope_capability_state,
         "evidence_availability": list(snapshot.evidence_availability),
         "capability_states": dict(sorted(snapshot.capability_states.items())),

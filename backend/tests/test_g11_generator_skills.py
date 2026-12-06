@@ -33,7 +33,7 @@ from generator import (
 from generator.constants import FORBIDDEN_EVALUATOR_SKILLS_DIR, REPO_ROOT
 from generator.skills import _validate_relative_posix_path
 
-EXPECTED_SKILL_VERSION = "1.0.1"
+EXPECTED_SKILL_VERSION = "1.0.2"
 
 
 def _copy_skill_tree(dst: Path) -> Path:

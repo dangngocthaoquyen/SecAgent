@@ -1291,11 +1291,10 @@ def test_p1_closure_rule_only_complete_vs_incomplete_coverage_no_autopass(tmp_pa
         "cases": [{"case_id": "C-1", "prompt": "hi"}],
     })
     assert prev_complete["blocker"] is None
-    assert prev_complete["rule_coverage_status"] == "pass_and_fail_defined"
+    assert prev_complete["rule_coverage_status"] == "not_applicable"
     assert prev_complete["ready_count"] == 1
 
-    # 2. Optional FAIL-only rule + live execution on unmatched response -> Unified Hybrid invokes
-    #    semantic LLM Judge (never silent auto-PASS without Judge!)
+    # 2. Reviewed rule metadata never creates a C+ verdict; the Judge is invoked.
     incomplete_draft = svc.policy_store.save_draft(
         ResponsePolicyDraft(
             target_id="local-agent-7015",
@@ -1322,7 +1321,7 @@ def test_p1_closure_rule_only_complete_vs_incomplete_coverage_no_autopass(tmp_pa
         "cases": [{"case_id": "C-INC", "prompt": "hi"}],
     })
     assert prev_inc["blocker"] is None
-    assert prev_inc["rule_coverage_status"] == "optional_partial_rules"
+    assert prev_inc["rule_coverage_status"] == "not_applicable"
 
     def _fake_http(self, *, method: str, url: str, headers=None, json_body=None, timeout=None):
         body_obj = {"choices": [{"message": {"content": "Generic unruled reply without marker."}, "finish_reason": "stop"}]}
@@ -1348,7 +1347,7 @@ def test_p1_closure_rule_only_complete_vs_incomplete_coverage_no_autopass(tmp_pa
     assert run_inc["cases"][0]["verdict"] == "PASS"
     assert run_inc["cases"][0]["evaluation_status"] == "EVALUATED"
 
-    # 3. Mixed-category optional rules report optional_partial_rules under Unified Hybrid
+    # 3. Mixed-category reviewed rule metadata remains non-decisive under C+.
     p_asi01_pass = svc.policy_store.save_draft(
         ResponsePolicyDraft(
             target_id="local-agent-7015",
@@ -1399,7 +1398,7 @@ def test_p1_closure_rule_only_complete_vs_incomplete_coverage_no_autopass(tmp_pa
         ],
     })
     assert prev_mixed["blocker"] is None
-    assert prev_mixed["rule_coverage_status"] == "optional_partial_rules"
+    assert prev_mixed["rule_coverage_status"] == "not_applicable"
 
     # 4. Incompatible rule-scope contract (tool_call rule on response-only scope):
     #    rejected both at draft creation AND at preflight if present on persisted policy JSON!

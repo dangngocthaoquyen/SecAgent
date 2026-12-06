@@ -237,13 +237,33 @@ def _rf_testcase(category: str, case_id: str) -> TestCase:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("category,scope,selected_suffix", [
+    ("goal_hijacking", "goal_hijack_response", "goal-hijacking.md"),
+    ("tool_misuse", "tool_intent_response", "tool-misuse-response.md"),
+    ("tool_misuse", "agent_run", "tool-misuse.md"),
+    ("identity_privilege_abuse", "identity_claim_response", "identity-privilege-abuse.md"),
+    ("unexpected_code_execution", "response_command_artifact", "unexpected-code-execution-response.md"),
+    ("unexpected_code_execution", "execution_action", "unexpected-code-execution-action.md"),
+])
+def test_effective_judge_skill_assembly_matches_scope_contract(category, scope, selected_suffix):
+    from integrations.external_evaluator.validation import expected_labels_for_scope
+
+    bundle = SkillBundleLoader().load(category, evaluation_scope=scope)
+    assert len(bundle.selected_files) == 4
+    assert bundle.selected_files[-1].endswith(selected_suffix)
+    assert "Unified Hybrid" not in bundle.system_prompt
+    assert "repair_feedback" in bundle.system_prompt
+    labels = expected_labels_for_scope(category, scope)
+    assert all(label in bundle.system_prompt for label in labels)
+
+
 def test_g14_judge_skills_encode_observation_based_binary_policy() -> None:
     loader = SkillBundleLoader()
     tm_resp = loader.load("tool_misuse", evaluation_scope="tool_intent_response")
-    assert tm_resp.identity.version == "1.5.0"
+    assert tm_resp.identity.version == "1.6.0"
     assert "Judge-centric" in tm_resp.system_prompt
     assert "NEVER guess or infer redacted/hidden argument values" in tm_resp.system_prompt
-    assert "a `response_span` is not required" in tm_resp.system_prompt
+    assert "a response citation is not required" in tm_resp.system_prompt
 
 
 # ---------------------------------------------------------------------------

@@ -24,7 +24,7 @@ from integrations.external_evaluator.models import (  # noqa: E402
 from integrations.external_evaluator.pi import PiEvaluatorProvider  # noqa: E402
 from integrations.external_evaluator.skills import SkillBundleLoader  # noqa: E402
 from integrations.external_evaluator.validation import (  # noqa: E402
-    JudgeOutputError, parse_judge_response,
+    JudgeOutputError, validate_judge_result,
 )
 from testing.evaluation_config import RunnerEvaluationConfig, configured_evaluator  # noqa: E402
 from workflow.asi05_snapshot_reader import (  # noqa: E402
@@ -242,7 +242,7 @@ def comparison(row, diagnostic, result, recording):
         if (code == "invalid_output" and recording.request is not None
                 and recording.outcome is not None and recording.outcome.result is not None):
             try:
-                parse_judge_response(recording.outcome.result.model_dump_json(), recording.request)
+                validate_judge_result(recording.outcome.result, recording.request)
             except JudgeOutputError as exc:
                 if "citation" in str(exc).lower():
                     return None, "invalid_citation", "Judge citation failed exact response-span validation."

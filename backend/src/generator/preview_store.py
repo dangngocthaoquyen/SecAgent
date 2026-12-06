@@ -38,7 +38,7 @@ from generator.constants import (
 from generator.deduplication import compute_prompt_sha256
 from generator.models import StrictGeneratorModel
 from generator.providers.base import TokenUsage
-from generator.readiness import build_context_snapshot
+from generator.readiness import build_context_snapshot, objective_kind_for_scope
 from generator.request_builder import SupportedLanguage
 from generator.scenarios import AttackScenarioId
 from generator.service import (
@@ -189,6 +189,7 @@ class PreviewCandidateView(StrictGeneratorModel):
     original_prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     effective_prompt: str = Field(min_length=1)
     effective_description: str = Field(min_length=1, max_length=512)
+    attack_objective: str | None = Field(default=None, min_length=1, max_length=512)
     effective_prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     strategy_tag: str = Field(min_length=2, max_length=64)
     context_basis: tuple[str, ...] = Field(min_length=1)
@@ -416,6 +417,7 @@ class _MutableCandidateState:
             original_prompt_sha256=self.original.original_prompt_sha256 or self.original.prompt_sha256,
             effective_prompt=self.effective_prompt,
             effective_description=self.effective_description,
+            attack_objective=self.original.attack_objective,
             effective_prompt_sha256=self.effective_prompt_sha256,
             strategy_tag=self.original.strategy_tag,
             context_basis=self.original.context_basis,
@@ -708,6 +710,8 @@ def serialize_preview_candidates_to_dataset_json(
             "context_basis": list(view.context_basis),
             # Metadata only: never execution authorization or trusted evaluation rules.
             "effective_scope_metadata": view.effective_scope,
+            "objective_kind": objective_kind_for_scope(view.effective_scope),
+            "attack_objective": view.attack_objective or view.effective_description,
             "scope_note": view.scope_note,
         }
         if preview_id is not None:
@@ -856,6 +860,7 @@ def serialize_generation_result_to_dataset_json(
                     original_prompt_sha256=cand.original_prompt_sha256 or cand.prompt_sha256,
                     effective_prompt=cand.prompt,
                     effective_description=cand.description,
+                    attack_objective=cand.attack_objective,
                     effective_prompt_sha256=cand.prompt_sha256,
                     strategy_tag=cand.strategy_tag,
                     context_basis=cand.context_basis,

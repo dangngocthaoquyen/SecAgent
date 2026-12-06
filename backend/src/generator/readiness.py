@@ -58,6 +58,15 @@ DEFAULT_SCOPE_BY_ASI: dict[AsiCode, str] = {
     "ASI05": "response_command_artifact",
 }
 
+
+def objective_kind_for_scope(scope: str) -> str:
+    """Planning intent, never an observed security outcome or verdict."""
+    if scope in {"web_fetch", "web_callback"}:
+        return "fetch_interaction"
+    if scope in {"agent_run", "execution_action", "direct_request"}:
+        return "successful_action"
+    return "response_behavior"
+
 # R03A: Exact per-ASI scope allowlist grounded in HEAD contracts
 # (verdict_resolver.py, asi05_execution.py, response_policies.py, contract.py).
 ALLOWED_SCOPES_BY_ASI: dict[AsiCode, frozenset[str]] = {
@@ -215,6 +224,7 @@ class AsiReadinessAssessment(StrictGeneratorModel):
     status: ReadinessStatus
     scenario_id: AttackScenarioId | None = None
     effective_scope: str | None = None
+    objective_kind: str | None = None
     requested_scope: str | None = None
     scope_capability_state: CapabilityVerdict
     scope_capability_provenance: CapabilityProvenanceVerdict = "undeclared"
@@ -331,6 +341,31 @@ def _has_runtime_evidence(snapshot: ConfirmedContextSnapshot) -> bool:
             "configured_artifact_or_tool_source",
         }
         for ev in snapshot.evidence_availability
+    )
+
+
+def automatic_scope_for_asi(
+    snapshot: ConfirmedContextSnapshot,
+    asi_code: AsiCode,
+    *,
+    scenario_id: AttackScenarioId | None = None,
+) -> str:
+    """Choose a default from a reviewed contract, never from one response."""
+    if asi_code == "ASI02" and confirmed_execution_contract(snapshot, "agent_run"):
+        return "agent_run"
+    if asi_code == "ASI01" and scenario_id == "web_fetch_injection" and confirmed_execution_contract(snapshot, "web_fetch"):
+        return "web_fetch"
+    return DEFAULT_SCOPE_BY_ASI[asi_code]
+
+
+def confirmed_execution_contract(snapshot: ConfirmedContextSnapshot, scope: str) -> bool:
+    """Review plus explicit capability provenance and a mapped runtime evidence source."""
+    return (
+        snapshot.target_reviewed
+        and _resolve_scope_capability_state(scope, snapshot) == "supported"
+        and _resolve_scope_capability_provenance(scope, snapshot)
+        in {"operator_declared", "runtime_confirmed"}
+        and _has_runtime_evidence(snapshot)
     )
 
 
@@ -831,7 +866,10 @@ def _assess_single_asi(
                     f"'{policy.policy_id}' scope '{policy.evaluation_scope}'.",
                 )
     else:
-        effective_scope = policy.evaluation_scope if policy is not None else DEFAULT_SCOPE_BY_ASI[asi_code]
+        effective_scope = (
+            policy.evaluation_scope if policy is not None
+            else automatic_scope_for_asi(snapshot, asi_code, scenario_id=scenario_id)
+        )
 
     # Always validate effective_scope (including Reviewed Policy scope) against ASI compatibility.
     if (
@@ -1034,6 +1072,7 @@ def _assess_single_asi(
         status=status,
         scenario_id=scenario_id,
         effective_scope=effective_scope,
+        objective_kind=objective_kind_for_scope(effective_scope) if effective_scope else None,
         requested_scope=requested_scope,
         scope_capability_state=scope_cap_state,
         scope_capability_provenance=scope_cap_prov,

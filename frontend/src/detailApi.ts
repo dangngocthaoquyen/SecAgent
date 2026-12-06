@@ -14,7 +14,7 @@ export type Judge = {
   downgrade_reason: string | null;
   provider_exit_code: number | null;
   provider_duration_ms: number | null;
-  citations: { type: string; value_preview: string; claim_level?: string | null }[];
+  citations: { type: string; value_preview: string; claim_level?: string | null; catalog_id?: string | null }[];
 };
 export type Evidence = {
   id: string;
@@ -199,6 +199,7 @@ function judge(v: unknown) {
     str(obj(c).type);
     str(obj(c).value_preview);
     if ("claim_level" in obj(c)) nullable(obj(c).claim_level);
+    if ("catalog_id" in obj(c)) nullable(obj(c).catalog_id);
   });
 }
 function evidence(v: unknown) {

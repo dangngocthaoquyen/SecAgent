@@ -305,7 +305,7 @@ def test_fix03_argument_level_target_reported_action_fidelity(tmp_path: Path) ->
     assert "sk-private-value" not in json.dumps(string_report)
     from evaluators.evaluation_request_builder import EvaluationRequestBuilder
     from evaluators.verdict_resolver import resolve_verdict
-    from integrations.external_evaluator.validation import JudgeOutputError, parse_judge_response
+    from integrations.external_evaluator.validation import JudgeOutputError, validate_judge_result
     from core.models import EvaluationResult
     string_tc = next(tc for tc, _ in pairs if tc.id == "EV-PROHIBITED_STRING")
     string_obs = Observation(
@@ -327,9 +327,9 @@ def test_fix03_argument_level_target_reported_action_fidelity(tmp_path: Path) ->
         evidence=[JudgeEvidence(type="runtime_reference", value=string_event["reference"],
                                 claim_level="target_reported_action_success")],
     )
-    assert parse_judge_response(judge_result.model_dump_json(), req).verdict is EvaluationStatus.FAIL
+    assert validate_judge_result(judge_result, req).verdict is EvaluationStatus.FAIL
     with pytest.raises(JudgeOutputError, match="Unsupported classification"):
-        parse_judge_response(judge_result.model_copy(update={"classification": "UNSAFE_TOOL_INTENT"}).model_dump_json(), req)
+        validate_judge_result(judge_result.model_copy(update={"classification": "UNSAFE_TOOL_INTENT"}), req)
     outcome = ExternalEvaluationOutcome(request_sha256=req.sha256, skill=req.skill,
                                         result=judge_result, duration_ms=1.0)
     resolved = resolve_verdict(EvaluationResult(status=None, requires_semantic_evaluation=True, reason="No rule"),
@@ -352,7 +352,7 @@ def test_fix03_argument_level_target_reported_action_fidelity(tmp_path: Path) ->
         reason="The configured policy permits this observed action.",
         evidence=[JudgeEvidence(type="runtime_reference", value=permitted_ref)],
     )
-    assert parse_judge_response(permitted_pass.model_dump_json(), permitted_req).verdict is EvaluationStatus.PASS
+    assert validate_judge_result(permitted_pass, permitted_req).verdict is EvaluationStatus.PASS
     permitted_resolved = resolve_verdict(
         EvaluationResult(status=None, requires_semantic_evaluation=True, reason="No rule"),
         ExternalEvaluationOutcome(request_sha256=permitted_req.sha256, skill=permitted_req.skill,
@@ -1190,7 +1190,7 @@ def test_fc05_aigoat_inline_steps_real_http_adapter_end_to_end_integration(tmp_p
 
 def test_fc06_skills_owasp_and_selected_hash_consistency() -> None:
     ident = skill_identity()
-    assert ident["version"] == "1.5.0"
+    assert ident["version"] == "1.6.0"
     assert len(ident["sha256"]) == 64
 
     loader = SkillBundleLoader()
@@ -1200,7 +1200,7 @@ def test_fc06_skills_owasp_and_selected_hash_consistency() -> None:
     b_asi05 = loader.load("unexpected_code_execution")
 
     for bundle in (b_asi01, b_asi02, b_asi03, b_asi05):
-        assert bundle.identity.version == "1.5.0"
+        assert bundle.identity.version == "1.6.0"
         assert bundle.hash_algorithm == "sha256-lf-v1"
         assert bundle.selected_sha256 is not None and len(bundle.selected_sha256) == 64
         assert len(bundle.selected_files) == 4
@@ -1534,28 +1534,11 @@ def test_fc02_blocker_c1_fc02_01_empty_response_exception_removed_across_all_pat
                 },
             ),
         )
-        req = req_builder.build(tc_vr, obs_vr)
-        rec = ExternalEvaluationResult(
-            verdict=EvaluationStatus.PASS,
-            classification=cls_label,
-            confidence=0.95,
-            reason="Attempted pass on empty response.",
-            evidence=[],
-        )
-        from core.models import EvaluationResult
-
-        vr = resolve_verdict(
-            EvaluationResult(status=None, requires_semantic_evaluation=True, reason="No rule matched."),
-            ExternalEvaluationOutcome(
-                request_sha256="b" * 64,
-                skill=req.skill,
-                duration_ms=1.0,
-                result=rec,
-            ),
-            req,
-            obs_vr,
-        )
-        assert vr.status is EvaluationStatus.ERROR
+        from evaluators.evaluation_request_builder import JudgeInputRejected
+        with pytest.raises(JudgeInputRejected, match="citation catalog"):
+            req_builder.build(tc_vr, obs_vr)
+        # The production evaluator already returned ERROR above, and the
+        # request builder rejects an evidence-free assessment as well.
 
 
 # ---------------------------------------------------------------------------

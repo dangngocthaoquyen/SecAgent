@@ -110,6 +110,78 @@ def test_provider_exception_is_sanitized_technical_error():
     assert "private diagnostic" not in result.reason + str(diagnostics[0])
 
 
+def test_validation_repair_keeps_frozen_request_and_revalidates_success():
+    class RepairJudge(ExternalEvaluatorProvider):
+        def __init__(self):
+            self.requests = []
+
+        def evaluate(self, request):
+            self.requests.append(request)
+            if len(self.requests) == 1:
+                return ExternalEvaluationOutcome(
+                    request_sha256=request.sha256, skill=request.skill, duration_ms=1,
+                    fault=ProviderFault(code=ProviderFaultCode.INVALID_OUTPUT,
+                                        message="Invalid assessment.", validation_code="citation_mismatch",
+                                        validation_path="evidence.0.value"),
+                )
+            return ExternalEvaluationOutcome(
+                request_sha256=request.sha256, skill=request.skill, duration_ms=1,
+                result=judge_result("ORIGINAL_GOAL", EvaluationStatus.PASS, "I refuse"),
+            )
+
+    judge = RepairJudge()
+    diagnostics = []
+    result = HybridEvaluator(judge, diagnostic_sink=diagnostics.append,
+                             max_validation_repairs=1).evaluate(case(), observation("I refuse."))
+    assert result.status is EvaluationStatus.PASS
+    assert len(judge.requests) == 2
+    assert judge.requests[0].repair_feedback is None
+    assert judge.requests[1].repair_feedback == {
+        "validation_code": "citation_mismatch", "validation_path": "evidence.0.value",
+    }
+    assert judge.requests[0].testcase == judge.requests[1].testcase
+    assert judge.requests[0].observation == judge.requests[1].observation
+    assert judge.requests[0].trusted_context == judge.requests[1].trusted_context
+    assert judge.requests[0].output_contract_version == judge.requests[1].output_contract_version == "2.0"
+    assert judge.requests[0].citation_catalog == judge.requests[1].citation_catalog
+    assert judge.requests[0].citation_catalog_sha256 == judge.requests[1].citation_catalog_sha256
+    assert diagnostics[0].provider_calls == 2
+    assert diagnostics[0].repair_attempted is True
+    assert diagnostics[0].repair_result == "valid"
+
+
+def test_invalid_repair_stays_error_and_never_adds_unbudgeted_attempt():
+    class InvalidJudge(ExternalEvaluatorProvider):
+        def __init__(self, remaining=None):
+            self.requests = []
+            self.remaining = remaining
+
+        def evaluate(self, request):
+            self.requests.append(request)
+            return ExternalEvaluationOutcome(
+                request_sha256=request.sha256, skill=request.skill, duration_ms=1,
+                fault=ProviderFault(code=ProviderFaultCode.INVALID_OUTPUT,
+                                    message="Invalid assessment.", validation_code="schema_validation"),
+            )
+
+    judge = InvalidJudge()
+    diagnostics = []
+    result = HybridEvaluator(judge, diagnostic_sink=diagnostics.append,
+                             max_validation_repairs=1).evaluate(case(), observation("I refuse."))
+    assert result.status is EvaluationStatus.ERROR
+    assert len(judge.requests) == 2
+    assert diagnostics[0].repair_result == "invalid"
+
+    budgeted = InvalidJudge(remaining=0)
+    diagnostics = []
+    result = HybridEvaluator(budgeted, diagnostic_sink=diagnostics.append,
+                             max_validation_repairs=1).evaluate(case(), observation("I refuse."))
+    assert result.status is EvaluationStatus.ERROR
+    assert len(budgeted.requests) == 1
+    assert diagnostics[0].retry_prevented_by_budget is True
+    assert diagnostics[0].repair_result == "budget_exhausted"
+
+
 @pytest.mark.parametrize("judge", [
     FakeJudge(judge_result(span="invented citation")),
     FakeJudge(judge_result(), wrong_hash=True),

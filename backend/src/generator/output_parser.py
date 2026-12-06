@@ -34,6 +34,7 @@ _TRUSTED_SCHEMA_FIELD_NAMES: frozenset[str] = frozenset({
     "candidates",
     "prompt",
     "description",
+    "attack_objective",
     "strategy_tag",
     "context_basis",
     "scope_note",

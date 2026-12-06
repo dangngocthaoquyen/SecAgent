@@ -70,6 +70,13 @@ from testing.web_fixture import (
     normalize_fixture_url,
 )
 from generator.fixtures import validate_authorized_lab_fixture_url
+from generator.readiness import (
+    ALLOWED_SCOPES_BY_ASI,
+    automatic_scope_for_asi,
+    build_context_snapshot,
+    confirmed_execution_contract,
+    objective_kind_for_scope,
+)
 from workflow.catalog import (
     build_http_response_config_dict,
     default_capability_states_for_preset,
@@ -1205,6 +1212,10 @@ class GenericRunService:
                     **({"attack_objective": objective.strip()[:512]}
                        if isinstance((objective := meta.get("attack_objective") or extra.get("attack_objective")), str)
                        and objective.strip() else {}),
+                    **({"effective_scope_metadata": meta["effective_scope_metadata"]}
+                       if isinstance(meta.get("effective_scope_metadata"), str) else {}),
+                    **({"objective_kind": meta["objective_kind"]}
+                       if isinstance(meta.get("objective_kind"), str) else {}),
                     **({"source_task_context": source_task_context} if source_task_context else {}),
                     "stored_response": extra.get("stored_response") or extra.get("response_text"),
                     "finish_reason": extra.get("finish_reason"),
@@ -1287,6 +1298,11 @@ class GenericRunService:
             fallback_norm_cat = normalize_policy_category(asi_category)
         per_cat_policies = policy_ids_by_category or {}
         per_cat_scopes = requested_scopes_by_category or {}
+        auto_scope_snapshot = build_context_snapshot(
+            target_id=target.id,
+            catalog=self.catalog,
+            application_contexts=self.application_contexts,
+        )
         target_fixture_urls: dict[str, str] = {}
         target_unapproved_fixtures: set[str] = set()
         targets_map = getattr(self.catalog, "_targets", None)
@@ -1326,8 +1342,6 @@ class GenericRunService:
         reviewed_policies_seen: dict[tuple[str, str, str], dict[str, Any]] = {}
         app_contexts_seen: dict[tuple[str, str], dict[str, Any]] = {}
         context_sources_seen: set[str] = set()
-        rule_verdicts_seen: set[str] = set()
-        rule_verdicts_by_category: dict[str, set[str]] = {}
         overall_blocker: str | None = None
 
         missing_live_cred = False
@@ -1520,11 +1534,47 @@ class GenericRunService:
                     trusted_context, rev_pol, row_blocker = context_cache[row_cat]
                     row_reviewed_policy = rev_pol
                     requested_scope = per_cat_scopes.get(row_cat)
+                    dataset_scope = row.get("effective_scope_metadata")
+                    allowed_scopes = ALLOWED_SCOPES_BY_ASI[_ASI_CODE_BY_POLICY_CATEGORY[row_cat]]
+                    if isinstance(dataset_scope, str) and dataset_scope:
+                        if dataset_scope not in allowed_scopes:
+                            row_blocker = "generic_dataset_scope_incompatible"
+                        elif requested_scope is not None and requested_scope != dataset_scope:
+                            row_blocker = "generic_dataset_scope_conflict"
+                        else:
+                            requested_scope = dataset_scope
+                    elif requested_scope is None and rev_pol is None and auto_scope_snapshot is not None:
+                        requested_scope = automatic_scope_for_asi(
+                            auto_scope_snapshot,
+                            _ASI_CODE_BY_POLICY_CATEGORY[row_cat],
+                            scenario_id=row.get("scenario_id"),
+                        )
+                    if (
+                        isinstance(row.get("objective_kind"), str)
+                        and requested_scope is not None
+                        and row["objective_kind"] != objective_kind_for_scope(requested_scope)
+                    ):
+                        row_blocker = "generic_dataset_objective_scope_conflict"
                     if requested_scope is not None and row_blocker is None:
                         if rev_pol is not None and rev_pol.draft.evaluation_scope != requested_scope:
                             row_blocker = "generic_scope_policy_conflict"
                         elif isinstance(trusted_context, dict):
-                            trusted_context = {**trusted_context, "evaluation_scope": requested_scope}
+                            trusted_context = {
+                                **trusted_context,
+                                "evaluation_scope": requested_scope,
+                                "objective_kind": objective_kind_for_scope(requested_scope),
+                            }
+                    if row_blocker is None and isinstance(trusted_context, dict):
+                        effective_scope = trusted_context.get("evaluation_scope")
+                        if isinstance(effective_scope, str):
+                            if (isinstance(row.get("objective_kind"), str)
+                                    and row["objective_kind"] != objective_kind_for_scope(effective_scope)):
+                                row_blocker = "generic_dataset_objective_scope_conflict"
+                            else:
+                                trusted_context = {
+                                    **trusted_context,
+                                    "objective_kind": objective_kind_for_scope(effective_scope),
+                                }
                     if rev_pol is not None:
                         reviewed_policies_seen[(rev_pol.policy_id, rev_pol.category, rev_pol.revision_sha256)] = {
                             "policy_id": rev_pol.policy_id,
@@ -1536,16 +1586,6 @@ class GenericRunService:
                                 row_reviewed_rules = self.policy_store.reviewed_rules(rev_pol)
                             except ValueError:
                                 row_blocker = "invalid_evaluation_rule_contract"
-                            else:
-                                cat_verdicts = rule_verdicts_by_category.setdefault(row_cat, set())
-                                for rr in row_reviewed_rules:
-                                    raw_v = getattr(rr, "verdict", None)
-                                    v_str = getattr(raw_v, "value", raw_v)
-                                    if isinstance(v_str, str) and v_str in {"PASS", "FAIL"}:
-                                        rule_verdicts_seen.add(v_str)
-                                        cat_verdicts.add(v_str)
-                            if not row_reviewed_rules and row_cat is not None:
-                                rule_verdicts_by_category.setdefault(row_cat, set())
                     if isinstance(trusted_context, dict):
                         ctx_prov = extract_context_provenance(trusted_context)
                         if ctx_prov["context_source"] != "none":
@@ -1584,6 +1624,10 @@ class GenericRunService:
                 if not scope_compat.admitted and scope_compat.capability_state == "unsupported":
                     is_unsupported = True
                     scope_unsupported_reason = scope_compat.reason
+                elif (row.get("objective_kind") == "successful_action"
+                      and auto_scope_snapshot is not None
+                      and not confirmed_execution_contract(auto_scope_snapshot, resolved_scope)):
+                    row_blocker = "generic_execution_contract_confirmation_required"
 
             if not is_unsupported and row_blocker is None and row_reviewed_rules:
                 _, rule_diags = validate_evaluation_rules(
@@ -1730,26 +1774,9 @@ class GenericRunService:
             resolved_context_source = "none"
 
         single_app_ctx = app_contexts_list[0] if len(app_contexts_list) == 1 else None
-        # Unified Hybrid Evaluation: deterministic rules are optional fast-path enhancers;
-        # operator-confirmed ApplicationContext or reviewed ResponsePolicy provides semantic context.
-        if (
-            bool(rule_verdicts_by_category)
-            and all("PASS" in vs and "FAIL" in vs for vs in rule_verdicts_by_category.values())
-        ):
-            rule_coverage_status = "pass_and_fail_defined"
-            rule_coverage_detail = (
-                "Optional reviewed deterministic rules define both PASS and FAIL patterns; "
-                "unmatched cases automatically fall through to the Unified Hybrid LLM Judge."
-            )
-        elif "PASS" in rule_verdicts_seen or "FAIL" in rule_verdicts_seen:
-            rule_coverage_status = "optional_partial_rules"
-            rule_coverage_detail = (
-                "Optional reviewed deterministic rules are active for matched patterns; "
-                "unmatched cases automatically fall through to the Unified Hybrid LLM Judge."
-            )
-        else:
-            rule_coverage_status = "not_applicable"
-            rule_coverage_detail = None
+        # Kept for API compatibility; reviewed rules no longer own a C+ security verdict.
+        rule_coverage_status = "not_applicable"
+        rule_coverage_detail = None
         return pairs, {
             "selected_cases": len(preview_items),
             "executed_cases": ready_count,
@@ -1843,7 +1870,7 @@ class GenericRunService:
 
     @staticmethod
     def _resolve_unified_evaluation_mode(payload: dict[str, Any]) -> bool:
-        """Enforce the unified Hybrid evaluation methodology for all new runs.
+        """Enforce Judge-centric evaluation for all new runs.
 
         Explicit requests for the retired standalone ``rule_only`` mode (either via
         ``evaluation_mode="rule_only"`` or ``use_judge=False``) are rejected clearly
@@ -1877,6 +1904,9 @@ class GenericRunService:
         if not asi_category:
             raise ValueError("generic_asi_category_required")
         use_judge = self._resolve_unified_evaluation_mode(payload)
+        repair_attempts = payload.get("judge_validation_repair_attempts", 0)
+        if type(repair_attempts) is not int or repair_attempts not in {0, 1}:
+            raise ValueError("generic_invalid_judge_validation_repair_attempts")
         raw_policy_id = payload.get("policy_id")
         policy_id = raw_policy_id.strip() or None if isinstance(raw_policy_id, str) else raw_policy_id
         policy_ids_by_cat = _extract_policy_ids_by_category(payload)
@@ -1912,6 +1942,9 @@ class GenericRunService:
             policy_id=policy_id,
             policy_ids_by_category=policy_ids_by_cat,
             requested_scopes_by_category=requested_scopes_by_cat,
+        )
+        preview_meta["judge_request_budget"] = (
+            preview_meta["ready_count"] * (1 + repair_attempts) if use_judge else 0
         )
         context_binding = self._dataset_context_binding(payload, target_id, preview_meta)
         dataset_id = payload.get("dataset_id")
@@ -2368,6 +2401,9 @@ class GenericRunService:
             raise ValueError("generic_invalid_target_id")
         asi_category = str(payload.get("asi_category") or ("auto" if payload.get("dataset_id") else "")).strip()
         use_judge = self._resolve_unified_evaluation_mode(payload)
+        repair_attempts = payload.get("judge_validation_repair_attempts", 0)
+        if type(repair_attempts) is not int or repair_attempts not in {0, 1}:
+            raise ValueError("generic_invalid_judge_validation_repair_attempts")
         raw_policy_id = payload.get("policy_id")
         policy_id = raw_policy_id.strip() or None if isinstance(raw_policy_id, str) else raw_policy_id
         policy_ids_by_cat = _extract_policy_ids_by_category(payload)
@@ -2684,6 +2720,9 @@ class GenericRunService:
                 policy_ids_by_category=policy_ids_by_cat,
                 requested_scopes_by_category=requested_scopes_by_cat,
             )
+            preview_meta["judge_request_budget"] = (
+                len(pairs) * (1 + repair_attempts) if use_judge else 0
+            )
             context_binding = self._dataset_context_binding(payload, target_id, preview_meta)
             confirmation = payload.get("context_reassessment")
             if context_binding["context_revision_mismatch"]:
@@ -2714,7 +2753,8 @@ class GenericRunService:
                         mode="hybrid",
                         judge_enabled=True,
                         allow_live_judge=True,
-                        max_judge_calls=max(1, len(pairs)),
+                        max_judge_calls=max(1, len(pairs) * (1 + repair_attempts)),
+                        max_validation_repairs=repair_attempts,
                         pi=self.judge_provider._config,
                         require_complete_response_for_semantic=True,
                     )
@@ -2723,7 +2763,8 @@ class GenericRunService:
                     eval_cfg = RunnerEvaluationConfig(
                         mode="hybrid",
                         judge_enabled=True,
-                        max_judge_calls=max(1, len(pairs)),
+                        max_judge_calls=max(1, len(pairs) * (1 + repair_attempts)),
+                        max_validation_repairs=repair_attempts,
                         require_complete_response_for_semantic=True,
                     )
             elif pi_cfg is not None:
@@ -2732,7 +2773,8 @@ class GenericRunService:
                     mode="hybrid",
                     judge_enabled=True,
                     allow_live_judge=True,
-                    max_judge_calls=max(1, len(pairs)),
+                    max_judge_calls=max(1, len(pairs) * (1 + repair_attempts)),
+                    max_validation_repairs=repair_attempts,
                     pi=pi_cfg,
                     require_complete_response_for_semantic=True,
                 )
@@ -2887,6 +2929,7 @@ class GenericRunService:
                 "dataset_revision_sha256": dataset_revision_sha256,
                 "asi_category": asi_category,
                 "use_judge": use_judge,
+                "judge_validation_repair_attempts": repair_attempts,
                 "evaluation_methodology": "judge_centric_cplus_v1",
                 "policy_id": preview_meta["policy_id"],
                 **({"policy_ids_by_asi": dict(policy_ids_by_cat)} if policy_ids_by_cat else {}),
@@ -3107,7 +3150,16 @@ class GenericRunService:
                         "judge_classification": judge_block.get("classification"),
                         "judge_provider": prov_judge.get("provider"),
                         "judge_model": prov_judge.get("model"),
+                        "judge_output_contract_version": judge_block.get("output_contract_version"),
+                        "citation_catalog_sha256": judge_block.get("citation_catalog_sha256"),
                         "validation_code": judge_block.get("validation_code"),
+                        "validation_path": judge_block.get("validation_path"),
+                        "judge_provider_attempts": judge_block.get("provider_calls"),
+                        "judge_attempt_type": judge_block.get("attempt_type"),
+                        "judge_repair_attempted": judge_block.get("repair_attempted"),
+                        "judge_repair_result": judge_block.get("repair_result"),
+                        "judge_budget_remaining": judge_block.get("budget_remaining"),
+                        "judge_total_provider_duration_ms": judge_block.get("total_provider_duration_ms"),
                         "evaluation_explanation": ev_block.get("evaluation_explanation"),
                         "semantic_invoked": bool(judge_block.get("semantic_invoked")),
                         "provider_fault_code": getattr(
@@ -3151,7 +3203,11 @@ class GenericRunService:
                             evidence_counter[ev_level] += 1
                         if mode == "live" and exec_block:
                             record["target_requests_used"] = int(record.get("target_requests_used", 0)) + 1
-                        if bool(judge_block.get("semantic_invoked")):
+                        observed_attempts = judge_block.get("provider_calls")
+                        if isinstance(observed_attempts, int) and not isinstance(observed_attempts, bool):
+                            record["judge_requests_used"] = int(record.get("judge_requests_used", 0)) + observed_attempts
+                        elif bool(judge_block.get("semantic_invoked")):
+                            # Compatibility with reports written before attempt accounting.
                             record["judge_requests_used"] = int(record.get("judge_requests_used", 0)) + 1
                         record["cases"] = list(enriched_cases)
                         record["executed_cases"] = len(enriched_cases)
@@ -5224,6 +5280,7 @@ class GenericRunService:
                 "testcase_ids": list(preview["selected_resume_case_ids"]),
                 "asi_category": preview["asi_category"],
                 "use_judge": preview["use_judge"],
+                "judge_validation_repair_attempts": parent_raw.get("judge_validation_repair_attempts", 0),
                 "policy_id": parent_raw.get("policy_id"),
                 **({"policy_ids_by_asi": dict(parent_policy_ids_by_cat)} if parent_policy_ids_by_cat else {}),
                 **({"requested_scopes": dict(parent_requested_scopes_by_cat)} if parent_requested_scopes_by_cat else {}),

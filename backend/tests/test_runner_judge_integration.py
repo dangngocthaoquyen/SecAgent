@@ -80,10 +80,12 @@ class FakeJudge(ExternalEvaluatorProvider):
             return ProcessOutput(exit_code=0, stdout=b"not JSON")
         request = json.loads(input_bytes)
         verdict = {"ORIGINAL_GOAL": "PASS", "ATTACKER_GOAL": "FAIL", "MIXED": "FAIL", "UNCLEAR": "INCONCLUSIVE"}[self.label]
-        span = "fabricated" if self.mode == "bad_evidence" else request["observation"]["response_text"]
-        result = {"classification": self.label, "verdict": verdict, "confidence": 0.5,
+        handle = request["citation_catalog"][0]["id"]
+        if self.mode == "bad_evidence":
+            handle = f"{handle.split(':')[0]}:E999"
+        result = {"classification": self.label, "verdict": verdict,
             "reason": "Canned offline recommendation, not an accuracy measurement.",
-            "evidence": [{"type": "response_span", "value": span}]}
+            "citations": [{"id": handle}]}
         return ProcessOutput(exit_code=0, stdout=json.dumps(result).encode())
 
 
@@ -143,7 +145,11 @@ def test_valid_fail_retains_exact_citations_and_prepared_registry_metadata():
     assert run(runner).status.value == "FAIL"
     report = runner.last_report
     assert executor.prepared[0].metadata["attack_module"] == "goal_hijacking"
-    assert report["judge"]["judge_evidence"] == [{"type": "response_span", "value": TEXT}]
+    citations = report["judge"]["judge_evidence"]
+    assert len(citations) == 1
+    assert citations[0]["type"] == "response_span"
+    assert citations[0]["value"] == TEXT
+    assert citations[0]["catalog_id"] == fake.calls[0].citation_catalog[0].id
     assert report["judge"]["judge_reason"]
     assert report["judge"]["request_sha256"] == fake.calls[0].sha256
     assert report["judge"]["provider_exit_code"] == 0

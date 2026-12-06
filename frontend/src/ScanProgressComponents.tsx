@@ -6,6 +6,7 @@ import {
   formatDateTime,
   formatDurationBetween,
   formatEvidenceLevel,
+  formatRunEvaluationMethodology,
   normalizeVerdict,
   verdictBadgeClass,
 } from './scanFormatters';
@@ -94,7 +95,7 @@ export function ProgressMetadata({ record }: { record: GenericRunRecord }) {
           · <strong>Mode:</strong> <code className="mono">{record.mode.toUpperCase()}</code>
         </span>
         <span>
-          · <strong>Engine:</strong> {record.use_judge ? 'Hybrid LLM Judge + Rules' : 'Deterministic Rules / Evidence Only'}
+          · <strong>Engine:</strong> {formatRunEvaluationMethodology(record)}
         </span>
         {unified.startedAt && (
           <span>
@@ -283,12 +284,7 @@ export function ExecutionCounters({ record }: { record: GenericRunRecord }) {
 
 export function TechnicalDiagnosticsNotice({ record }: { record: GenericRunRecord }) {
   const unified = resolveUnifiedDisplay(record);
-  const errored = unified.cases.filter(
-    c =>
-      c.evaluation_status === 'EXECUTION_ERROR' ||
-      c.verdict === 'ERROR' ||
-      (typeof c.http_status_code === 'number' && c.http_status_code >= 400),
-  );
+  const errored = unified.cases.filter(c => c.verdict === 'ERROR' || c.evaluation_status === 'EXECUTION_ERROR');
   const erroredStatuses = unified.caseStatuses.filter(
     s =>
       s.status === 'error' ||
@@ -297,35 +293,28 @@ export function TechnicalDiagnosticsNotice({ record }: { record: GenericRunRecor
   );
   const count = Math.max(errored.length, erroredStatuses.length);
   if (count === 0) return null;
-
-  const codes = new Map<number, number>();
-  const durations: number[] = [];
-  for (const item of errored.length > 0 ? errored : erroredStatuses) {
-    if (typeof item.http_status_code === 'number') {
-      codes.set(item.http_status_code, (codes.get(item.http_status_code) ?? 0) + 1);
-    }
-    if (typeof item.duration_ms === 'number' && Number.isFinite(item.duration_ms)) {
-      durations.push(item.duration_ms);
-    }
-  }
-  const codeSummary = Array.from(codes.entries())
-    .sort((a, b) => a[0] - b[0])
-    .map(([code, n]) => `HTTP ${code} (×${n})`)
+  const targetErrors = errored.filter(c => c.evaluation_status === 'EXECUTION_ERROR');
+  const judgeErrors = errored.filter(c => c.evaluation_status === 'JUDGE_ERROR' || Boolean(c.provider_fault_code));
+  const evidenceErrors = errored.filter(c => c.evaluation_status === 'INVALID_EVIDENCE_INTEGRITY' || c.evaluation_status === 'EVALUATION_PRECONDITION_UNMET');
+  const otherErrors = Math.max(0, count - targetErrors.length - judgeErrors.length - evidenceErrors.length);
+  const errorSummary = [
+    targetErrors.length ? `${targetErrors.length} Target execution/transport` : null,
+    judgeErrors.length ? `${judgeErrors.length} Judge provider/output` : null,
+    evidenceErrors.length ? `${evidenceErrors.length} evidence/precondition` : null,
+    otherErrors ? `${otherErrors} other evaluation` : null,
+  ].filter(Boolean).join(' · ');
+  const targetStatusSummary = targetErrors
+    .map(c => c.http_status_code)
+    .filter((code): code is number => typeof code === 'number' && code >= 400)
+    .map(code => `HTTP ${code}`)
+    .filter((code, index, all) => all.indexOf(code) === index)
     .join(', ');
-  const avgSec =
-    durations.length > 0
-      ? `${(durations.reduce((sum, v) => sum + v, 0) / durations.length / 1000).toFixed(1)}s avg`
-      : null;
 
   return (
     <div className="notice warn" role="status" data-testid="technical-diagnostics-banner">
-      <strong>Technical Execution Failures Detected ({count}):</strong>{' '}
-      {codeSummary ? <code className="mono">{codeSummary}</code> : <span>Target request error</span>}
-      {avgSec ? <span> · {avgSec}</span> : null}
-      <span>
-        {' '}
-        — Technical failures are excluded from binary PASS/FAIL security counts and Judge is not invoked for failed target responses.
-      </span>
+      <strong>Assessment errors ({count}):</strong> {errorSummary || 'Error details available per testcase.'}
+      {targetStatusSummary ? <span> · {targetStatusSummary}</span> : null}
+      <span> · Technical errors are excluded from binary PASS/FAIL security counts.</span>
     </div>
   );
 }
@@ -400,7 +389,7 @@ export function BudgetUsage({ record, events }: { record: GenericRunRecord; even
         : 'Unknown';
   const singleTargetBudget =
     record.target_request_budget ?? (record.mode === 'offline' ? 0 : record.ready_count ?? record.total_cases);
-  const singleJudgeUsed = record.judge_requests_used ?? (record.judge_metadata?.request_count ?? 0);
+  const singleJudgeUsed = record.judge_requests_used ?? record.judge_metadata?.request_count ?? null;
   const singleJudgeBudget =
     record.judge_request_budget ?? (record.use_judge ? record.ready_count ?? record.total_cases : 0);
 

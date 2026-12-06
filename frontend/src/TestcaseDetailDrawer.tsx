@@ -673,6 +673,15 @@ export default function TestcaseDetailDrawer({
                  {testcase.validation_code && <div className="detail-pair">
                    <span>Validation Code</span><strong className="mono">{testcase.validation_code}</strong>
                  </div>}
+                 {testcase.validation_path && <div className="detail-pair">
+                   <span>Validation Field</span><strong className="mono">{testcase.validation_path}</strong>
+                 </div>}
+                 {typeof testcase.judge_provider_attempts === 'number' && <div className="detail-pair">
+                   <span>Observable Judge Attempts</span><strong>{testcase.judge_provider_attempts}</strong>
+                 </div>}
+                 {testcase.judge_repair_attempted && <div className="detail-pair">
+                   <span>Validation Repair</span><strong>{testcase.judge_repair_result || 'Attempted'}</strong>
+                 </div>}
                 <div className="detail-pair">
                   <span>Provider Duration</span>
                   <strong>{typeof testcase.provider_duration_ms === 'number' ? `${testcase.provider_duration_ms} ms` : 'Not recorded'}</strong>
@@ -709,7 +718,7 @@ export default function TestcaseDetailDrawer({
               {!!testcase.judge_evidence?.length && <section className="drawer-section">
                 <h4>Judge Evidence Citations</h4>
                 <ul>{testcase.judge_evidence.map((citation, index) => <li key={`${citation.type}-${index}`}>
-                  <code>{citation.type}</code> {citation.value} {citation.claim_level && <span>({citation.claim_level})</span>}
+                  <code>{citation.type}</code> {citation.value} {citation.claim_level && <span>({citation.claim_level})</span>}{citation.catalog_id && <span> [{citation.catalog_id}]</span>}
                 </li>)}</ul>
               </section>}
               {testcase.evaluation_explanation?.summary && <section className="drawer-section">

@@ -260,8 +260,10 @@ def _judge(value, r, *, archived=False, mode=None, deterministic=None, semantic_
         provider_exit_code=row.get("provider_exit_code"), provider_duration_ms=row.get("provider_duration_ms"),
         request_canonical_sha256=row.get("request_sha256"), skill_version=r.clean(row.get("skill_version")),
         skill_sha256=row.get("skill_sha256"), downgrade_reason=r.clean(row.get("downgrade_reason")),
+        output_contract_version=r.clean(row.get("judge_output_contract_version") or row.get("output_contract_version")),
+        citation_catalog_sha256=row.get("citation_catalog_sha256"),
         citations=[Citation(type=_object(c)["type"], value_preview=r.clean(c.get("value")),
-                            claim_level=c.get("claim_level")) for c in citations])
+                            claim_level=c.get("claim_level"), catalog_id=r.clean(c.get("catalog_id"))) for c in citations])
 
 
 def _comparison(judge, deterministic, row=None):

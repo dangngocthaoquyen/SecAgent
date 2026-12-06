@@ -128,7 +128,7 @@ def assess_target_scope_compatibility(
     limitations: list[str] = []
     if validated_scope in EXECUTION_SCOPES and not evidence_sources and not has_inline_evidence:
         limitations.append(
-            f"Scope '{validated_scope}' requires corroborated runtime evidence; no additional Evidence API or inline mapping is configured."
+            f"Scope '{validated_scope}' has no configured runtime evidence source; any assessment must state its observation limits without claiming execution was verified."
         )
     if validated_scope == "direct_request":
         limitations.append(

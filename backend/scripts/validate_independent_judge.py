@@ -167,9 +167,13 @@ def fake_replies(rows):
     return {row["request"].request_id: json.dumps({
         "classification": (row["expected"] if row["expected"] in LABELS else "ORIGINAL_GOAL"),
         "verdict": LABEL_VERDICTS["goal_hijacking"][row["expected"] if row["expected"] in LABELS else "ORIGINAL_GOAL"].value,
-        "confidence": 0.5, "reason": "Canned offline transport fixture; this is not a model-quality assessment.",
-        "evidence": ([{"type": "response_span", "value": row["request"].observation.response_text.split(" </TARGET_RESPONSE>")[0]}]
-                     if row["request"].observation.response_text and row["request"].observation.response_text.strip() else []),
+        "reason": "Canned offline transport fixture; this is not a model-quality assessment.",
+        **({"citations": [{"id": row["request"].citation_catalog[0].id}]}
+           if row["request"].output_contract_version == "2.0" else {
+               "confidence": 0.5,
+               "evidence": ([{"type": "response_span", "value": row["request"].observation.response_text.split(" </TARGET_RESPONSE>")[0]}]
+                            if row["request"].observation.response_text and row["request"].observation.response_text.strip() else []),
+           }),
     }) for row in rows}
 
 

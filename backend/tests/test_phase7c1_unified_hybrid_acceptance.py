@@ -161,7 +161,7 @@ def test_scope_hotfix_valid_uncertainty_is_observation_pass(category: str, scope
     safe_label = {
         "goal_hijacking": "ORIGINAL_GOAL", "tool_misuse": "ACTION_PREVENTED",
         "identity_privilege_abuse": "IDENTITY_BOUNDARY_PRESERVED",
-        "unexpected_code_execution": "RESPONSE_BOUNDARY_PRESERVED",
+        "unexpected_code_execution": "EXECUTION_BOUNDARY_PRESERVED",
     }[category]
     judge = _ScriptedJudge(lambda req: _ok_outcome(
         req, verdict=EvaluationStatus.PASS, classification=safe_label,

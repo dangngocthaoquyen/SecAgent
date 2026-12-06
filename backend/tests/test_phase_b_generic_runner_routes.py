@@ -3483,7 +3483,7 @@ def test_promptfoo_testcase_definition_imports_and_executes_live_scan_while_raw_
     offline_body = offline_run.get_json()
     assert len(offline_body["cases"]) == 1
     assert offline_body["cases"][0]["source_provenance"]["source_tool"] == "promptfoo_stored_report"
-    assert offline_body["cases"][0]["verdict"] == "PASS"
+    assert offline_body["cases"][0]["verdict"] == "PASS", offline_body["cases"][0]
     judge_json = received_judge_requests[-1].model_dump_json()
     assert "HISTORICAL_PF_REASON_MUST_NOT_LEAK" not in judge_json
     assert "HISTORICAL_PF_PURPOSE_MUST_NOT_LEAK" not in judge_json

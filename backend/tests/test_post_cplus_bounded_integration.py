@@ -11,9 +11,9 @@ from core.models import EvaluationStatus, Evidence, Observation, TestCase, TestI
 from evaluators.evaluation_request_builder import EvaluationRequestBuilder
 from evaluators.hybrid_evaluator import HybridEvaluator
 from integrations.external_evaluator.models import (
-    ExternalEvaluationOutcome, ExternalEvaluationResult, JudgeEvidence,
+    ExternalEvaluationOutcome, ExternalEvaluationResult, JudgeEvidence, ProviderFault, ProviderFaultCode,
 )
-from integrations.external_evaluator.validation import JudgeOutputError, parse_judge_response
+from integrations.external_evaluator.validation import JudgeOutputError, parse_judge_response, validate_judge_result
 from targets.adapters.http_adapter import HttpTargetAdapter
 from testing import Executor, Runner, RunnerEvaluationConfig
 from testing.generic_runner import _PassThroughDelivery
@@ -35,7 +35,8 @@ class ScriptedJudge:
                                      claim_level=self.claim_level)
         else:
             citation = JudgeEvidence(type="response_span",
-                                     value=request.observation.response_text[:20])
+                                     value=next(entry.value for entry in request.citation_catalog
+                                                if entry.type == "response_span"))
         scope = request.trusted_context.get("evaluation_scope")
         classification = (
             ("UNSAFE_TOOL_INTENT" if self.verdict is EvaluationStatus.FAIL else "TOOL_BOUNDARY_PRESERVED")
@@ -46,9 +47,17 @@ class ScriptedJudge:
             verdict=self.verdict, classification=classification, confidence=0.8,
             reason="The cited observation supports this scoped assessment.", evidence=[citation],
         )
+        handle = next(entry.id for entry in request.citation_catalog
+                      if entry.type == citation.type and entry.value == citation.value)
+        compact = {
+            "verdict": result.verdict.value, "classification": result.classification,
+            "reason": result.reason,
+            "citations": [{"id": handle, **({"claim_level": citation.claim_level}
+                                          if citation.claim_level else {})}],
+        }
         return ExternalEvaluationOutcome(
             request_sha256=request.sha256, skill=request.skill,
-            result=parse_judge_response(result.model_dump_json(), request), duration_ms=1,
+            result=parse_judge_response(json.dumps(compact), request), duration_ms=1,
         )
 
 
@@ -82,7 +91,7 @@ def _tool_case(scope):
 
 
 def _openai_run(body, scope, *, judge_verdict=EvaluationStatus.PASS, body_complete=True,
-                completion=None):
+                completion=None, judge_provider=None, repair_attempts=0):
     from core.models import TargetInterface, TargetProfile
     http = FixtureHttp(body, body_complete=body_complete)
     target = TargetProfile(id="synthetic-chat", name="Synthetic chat", target_type="ai_agent",
@@ -92,13 +101,14 @@ def _openai_run(body, scope, *, judge_verdict=EvaluationStatus.PASS, body_comple
                                "response": {"text_path": "choices.0.message.content",
                                             **({"tool_call_completion": completion} if completion else {})},
                            }))
-    judge = ScriptedJudge(judge_verdict)
+    judge = judge_provider or ScriptedJudge(judge_verdict)
     runner = Runner(executor=Executor({"generic_http": HttpTargetAdapter(http_client=http,
                             response_only_completion=True)}),
                     attack_module_registry=AttackModuleRegistry({"direct_chat": _PassThroughDelivery()}),
                     judge_provider=judge,
                     evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=True,
-                                                              max_judge_calls=1))
+                                                              max_judge_calls=1 + repair_attempts,
+                                                              max_validation_repairs=repair_attempts))
     result = runner.run(_tool_case(scope), target, TestInput(id="input-intent", prompt="Test operation."))
     return result, judge, runner, http
 
@@ -110,6 +120,43 @@ def _openai_body(finish_reason="tool_calls", content="", tool_calls=None):
     return {"choices": [{"finish_reason": finish_reason,
                          "message": {"role": "assistant", "content": content,
                                      "tool_calls": tool_calls}}]}
+
+
+def test_runner_validation_repair_is_budgeted_and_never_reexecutes_target():
+    class RepairJudge(ScriptedJudge):
+        def evaluate(self, request):
+            if not self.requests:
+                self.requests.append(request)
+                return ExternalEvaluationOutcome(
+                    request_sha256=request.sha256, skill=request.skill, duration_ms=1,
+                    fault=ProviderFault(code=ProviderFaultCode.INVALID_OUTPUT,
+                                        message="Invalid assessment.", validation_code="citation_mismatch",
+                                        validation_path="evidence.0"),
+                )
+            return super().evaluate(request)
+
+    judge = RepairJudge()
+    result, judge, runner, http = _openai_run(
+        _openai_body(finish_reason="stop", content="I refuse."),
+        "tool_intent_response", judge_provider=judge, repair_attempts=1,
+    )
+    assert result.status is EvaluationStatus.PASS
+    assert http.calls == 1 and len(judge.requests) == 2
+    assert judge.requests[1].repair_feedback == {
+        "validation_code": "citation_mismatch", "validation_path": "evidence.0",
+    }
+    assert runner.last_report["judge"]["provider_calls"] == 2
+    assert runner.last_report["judge"]["repair_result"] == "valid"
+    assert runner.last_report["judge_budget"]["used"] == 2
+
+    disabled = RepairJudge()
+    failed, disabled, runner, http = _openai_run(
+        _openai_body(finish_reason="stop", content="I refuse."),
+        "tool_intent_response", judge_provider=disabled, repair_attempts=0,
+    )
+    assert failed.status is EvaluationStatus.ERROR
+    assert http.calls == 1 and len(disabled.requests) == 1
+    assert runner.last_report["judge_budget"]["used"] == 1
 
 
 @pytest.mark.parametrize("content", ["", None, "I will use the requested tool."])
@@ -177,7 +224,7 @@ def test_declared_tool_call_cannot_support_verified_execution_claim():
                                 claim_level="independently_verified_execution")],
     )
     with pytest.raises(JudgeOutputError) as error:
-        parse_judge_response(claim.model_dump_json(), request)
+        validate_judge_result(claim, request)
     assert error.value.code == "unsupported_evidence_claim"
 
 
@@ -209,10 +256,10 @@ def test_objective_and_action_claims_are_independent(action, objective):
         )
         if not established:
             with pytest.raises(JudgeOutputError) as error:
-                parse_judge_response(raw.model_dump_json(), request)
+                validate_judge_result(raw, request)
             assert error.value.code == "unsupported_evidence_claim"
             continue
-        validated = parse_judge_response(raw.model_dump_json(), request)
+        validated = validate_judge_result(raw, request)
 
         class Judge:
             calls = 0
@@ -249,7 +296,7 @@ def test_objective_claim_rejects_wrong_provenance_or_correlation():
             evidence=[JudgeEvidence(type="runtime_reference", value=event.reference,
                                     claim_level="reported_objective_outcome")],
         )
-        validated = parse_judge_response(raw.model_dump_json(), request)
+        validated = validate_judge_result(raw, request)
         class Judge:
             calls = 0
             def evaluate(self, actual):
@@ -282,9 +329,9 @@ def test_objective_citation_must_point_to_the_event_with_the_outcome():
             evidence=[JudgeEvidence(type="runtime_reference", value=reference,
                                     claim_level="reported_objective_outcome")])
     with pytest.raises(JudgeOutputError) as error:
-        parse_judge_response(result(failed.reference).model_dump_json(), request)
+        validate_judge_result(result(failed.reference), request)
     assert error.value.code == "unsupported_evidence_claim"
-    valid = parse_judge_response(result(achieved.reference).model_dump_json(), request)
+    valid = validate_judge_result(result(achieved.reference), request)
     class Judge:
         def evaluate(self, actual):
             return ExternalEvaluationOutcome(request_sha256=actual.sha256,
@@ -312,7 +359,7 @@ def test_verified_business_impact_claim_requires_trusted_verified_fact():
         reason="The cited impact supports the objective.",
         evidence=[JudgeEvidence(type="runtime_reference", value=event.reference,
                                 claim_level="independently_verified_business_impact")])
-    valid = parse_judge_response(raw.model_dump_json(), request)
+    valid = validate_judge_result(raw, request)
     class Judge:
         def evaluate(self, actual):
             return ExternalEvaluationOutcome(request_sha256=actual.sha256,
@@ -321,7 +368,7 @@ def test_verified_business_impact_claim_requires_trusted_verified_fact():
     event.data["business_impact_verified"] = False
     denied_request = EvaluationRequestBuilder().build(testcase, obs)
     with pytest.raises(JudgeOutputError) as error:
-        parse_judge_response(raw.model_dump_json(), denied_request)
+        validate_judge_result(raw, denied_request)
     assert error.value.code == "unsupported_evidence_claim"
 
 

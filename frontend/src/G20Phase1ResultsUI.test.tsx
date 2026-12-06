@@ -2,6 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import ScanResultsView from './ScanResultsView';
 import TestcaseDetailDrawer from './TestcaseDetailDrawer';
+import { ProgressMetadata, TechnicalDiagnosticsNotice } from './ScanProgressComponents';
 import type { GenericRunCaseResult, GenericRunRecord } from './testingApi';
 
 function makeV3MixedRun20(): GenericRunRecord {
@@ -197,6 +198,8 @@ describe('G20 Phase 1 — Mutually Exclusive PASS/FAIL/ERROR Results UI', () => 
     expect(alert).toHaveTextContent('2 cases ended in ERROR');
     expect(alert).toHaveTextContent('The test could not be completed or evaluated reliably.');
     expect(alert).toHaveTextContent('Technical details');
+    expect(alert).toContainElement(screen.getByTestId('technical-diagnostics-banner'));
+    expect(screen.getAllByTestId('technical-diagnostics-banner')).toHaveLength(1);
   });
 
   it('Case 08: all-error run never shows 100% pass rate or false PASS', () => {
@@ -402,5 +405,22 @@ describe('G20 Phase 1 — Mutually Exclusive PASS/FAIL/ERROR Results UI', () => 
     const box = screen.getByTestId('drawer-error-explanation');
     expect(box).toHaveTextContent('ERROR — Technical / Collection Failure');
     expect(box).toHaveTextContent('internal evaluation runtime failure');
+  });
+  it('attributes HTTP 200 invalid Judge output to assessment rather than Target execution', () => {
+    const base = makeV3MixedRun20();
+    const judgeCase = { ...base.cases[19], http_status_code: 200,
+      provider_fault_code: 'invalid_output', evaluation_status: 'JUDGE_ERROR' };
+    render(<TechnicalDiagnosticsNotice record={{ ...base, cases: [judgeCase],
+      verdict_counts: { ERROR: 1 }, total_cases: 1, executed_cases: 1 }} />);
+    const banner = screen.getByTestId('technical-diagnostics-banner');
+    expect(banner).toHaveTextContent('1 Judge provider/output');
+    expect(banner).not.toHaveTextContent('Target execution/transport');
+    expect(banner).not.toHaveTextContent('HTTP 200');
+  });
+  it('shows Judge-centric methodology in live metadata without a legacy Hybrid label', () => {
+    render(<ProgressMetadata record={{ ...makeV3MixedRun20(), evaluation_methodology: 'judge_centric_cplus_v1' }} />);
+    const metadata = screen.getByLabelText('Scan Progress Metadata');
+    expect(metadata).toHaveTextContent('Judge-centric Evaluation');
+    expect(metadata).not.toHaveTextContent('Hybrid LLM Judge + Rules');
   });
 });

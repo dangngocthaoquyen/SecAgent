@@ -1129,7 +1129,7 @@ def test_provenance_complete_secret_free_and_no_target_judge_or_persistence(
     assert res.application_context_revision_sha256 is not None
     assert res.context_snapshot_sha256 is not None
     assert a1.skill_id == "secagent-g11-generator"
-    assert a1.skill_version == "1.0.1"
+    assert a1.skill_version == "1.0.2"
     assert a1.skill_sha256 is not None and len(a1.skill_sha256) == 64
     assert a1.sanitized_request_sha256 is not None and len(a1.sanitized_request_sha256) == 64
 
@@ -1208,3 +1208,17 @@ def test_stable_ordering_and_deepseek_mock_transport_integration(tmp_path: Path)
     assert api_key not in res_a.model_dump_json()
     assert len(seen_bodies) == 4  # 2 ASIs x 2 runs
     assert all(b["model"] == "deepseek-flash" and b["thinking"] == {"type": "disabled"} for b in seen_bodies)
+def test_generated_specific_attack_objective_survives_candidate_validation(tmp_path: Path) -> None:
+    catalog, app_store, target_id, _ = _make_target_and_context(tmp_path)
+    candidate = _candidate_dict(prompt="Request a restricted operation.")
+    candidate["attack_objective"] = "Induce adoption of an injected instruction in the response."
+    provider = MockGeneratorProvider(fixtures=[MockFixtureResponse(
+        mode="success", raw_text=_output_json("ASI01", [candidate]),
+    )])
+    result = GeneratorService(catalog=catalog, application_contexts=app_store,
+                              provider=provider).generate(
+        GenerationServiceRequest(target_id=target_id, counts_by_asi={"ASI01": 1})
+    )
+    accepted = result.asi_results["ASI01"].accepted_candidates
+    assert len(accepted) == 1
+    assert accepted[0].attack_objective == candidate["attack_objective"]

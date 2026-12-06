@@ -259,6 +259,8 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
     const advancedDetails = screen.getByTestId('app-context-advanced-sections') as HTMLDetailsElement;
     expect(advancedDetails.open).toBe(false);
     expect(advancedDetails).toHaveTextContent(/14 \/ 14 populated/);
+    expect(advancedDetails).toHaveTextContent(/business meaning must be confirmed/i);
+    expect(screen.getByPlaceholderText(/State prohibited outcomes and eligibility rules/i)).toBeInTheDocument();
 
     // Edit only Quick Setup field and save -> all detailed fields remain preserved
     fireEvent.change(screen.getByLabelText(/Purpose/), { target: { value: 'Updated travel helper' } });
@@ -302,6 +304,9 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
       '2. Approved Resources (Lab Fixtures)',
       '3. Technical & Advanced Configuration',
     ]);
+    expect(screen.getByTestId('target-advanced-setup')).not.toHaveAttribute('open');
+    expect(screen.getByTestId('target-advanced-setup')).toHaveTextContent(/does not verify tool execution/i);
+    expect(screen.getByText('Advanced platform metadata').closest('details')).not.toHaveAttribute('open');
   });
 
   it('supports keyboard ArrowRight/ArrowLeft tab navigation and aria-controls in SecurityScanWizard', async () => {
@@ -1321,11 +1326,12 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
     expect(execCap?.affectedAsis).toEqual(['ASI02']);
     expect(consolidated.warnings.find(w => w.code === 'synthetic_sandbox_resources_unverified')?.affectedAsis).toEqual(['ASI01', 'ASI02', 'ASI05']);
 
+    const scopeChanges = vi.fn();
     render(
       <GeneratorConfigForm
         targets={[makeTarget()]}
         config={cfg}
-        onChange={() => {}}
+        onChange={scopeChanges}
         providerStatus={{
           provider_id: 'deepseek',
           model: 'deepseek-chat',
@@ -1358,6 +1364,13 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
     const asi03Row = screen.getByTestId('asi-row-ASI03');
     expect(asi03Row.querySelector('.asi-row-main')).not.toBeNull();
     expect(within(asi03Row).getByText('Excluded')).toBeInTheDocument();
+    expect(screen.getByTestId('advanced-scope-overrides')).not.toHaveAttribute('open');
+    expect(screen.getByTestId('advanced-scenario-settings')).not.toHaveAttribute('open');
+    expect(screen.getByLabelText('ASI02 evaluation scope')).toHaveValue('');
+    fireEvent.change(screen.getByLabelText('ASI02 evaluation scope'), { target: { value: 'tool_intent_response' } });
+    expect(scopeChanges).toHaveBeenCalledWith(expect.objectContaining({
+      requestedScopes: { ASI02: 'tool_intent_response' },
+    }));
   });
 
   it('lazy-loads Native Reports in Execution Results, fixes loading state on Live Runs, caches across navigation, and preserves #overview/#comparisons deep-links', async () => {
@@ -1971,7 +1984,7 @@ describe('G20 Phase 4 R05 — UX Simplification', () => {
     rerender(<TargetManager enabled localSingleUser nonce={NONCE} target={loopbackTarget} onChanged={() => {}} />);
     expect(screen.queryByLabelText(/I confirm authorization for one benign probe/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Test Connection' })).toBeEnabled();
-    expect(screen.getByText('Application Context · Optional').closest('details')).not.toHaveAttribute('open');
+    expect(screen.getByText('Application Detail and security rules · Recommended').closest('details')).not.toHaveAttribute('open');
   });
 });
 

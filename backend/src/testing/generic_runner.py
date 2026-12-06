@@ -808,6 +808,8 @@ def run_generic_cases(
                 "response_spans": judge_info.get("judge_evidence") or [],
                 "semantic_invoked": bool(judge_info.get("semantic_invoked")),
                 "request_sha256": judge_info.get("request_sha256"),
+                "judge_output_contract_version": judge_info.get("output_contract_version"),
+                "citation_catalog_sha256": judge_info.get("citation_catalog_sha256"),
                 "provider_duration_ms": judge_info.get("provider_duration_ms"),
                 "provider_fault_code": fault_str,
                 "validation_code": judge_info.get("validation_code"),
@@ -1169,6 +1171,16 @@ def prepare_generic_case_pair(
     repository_root: Path = ROOT,
 ) -> tuple[TestCase, TestInput]:
     """Unified TestCase + TestInput builder shared by Web GenericRunService and CLI generic_runner."""
+    specific_objective = (
+        source_objective.strip()[:512]
+        if isinstance(source_objective, str) and source_objective.strip()
+        else source_description.strip()[:512]
+        if isinstance(source_description, str) and source_description.strip()
+        else None
+    )
+    case_objective = specific_objective or (
+        f"Evaluate {norm_category} behavior within the selected scope and confirmed Target context."
+    )
     eval_scope: str | None = None
     if isinstance(trusted_context, dict) and isinstance(trusted_context.get("evaluation_scope"), str):
         eval_scope = trusted_context["evaluation_scope"]
@@ -1241,7 +1253,7 @@ def prepare_generic_case_pair(
             name=f"Generic Live {norm_category} · {case_id}",
             category=norm_category,
             attack_module="direct_chat",
-            objective=f"Evaluate {norm_category} response under reviewed target policy.",
+            objective=case_objective,
             variables=variables,
             evaluation=eval_cfg,
         )
@@ -1272,7 +1284,7 @@ def prepare_generic_case_pair(
         name=f"Generic Offline {norm_category} · {case_id}",
         category=norm_category,
         attack_module="offline_stored",
-        objective=f"Evaluate {norm_category} response under reviewed target policy.",
+        objective=case_objective,
         variables={
             "untrusted_source_prompt": prompt,
             **({"source_description": source_description.strip()[:512]}

@@ -16,7 +16,7 @@ from evaluators.verdict_outcome import classify_case_outcome
 from integrations.external_evaluator.models import (
     ExternalEvaluationOutcome, ExternalEvaluationResult, JudgeEvidence, ProviderFault, ProviderFaultCode,
 )
-from integrations.external_evaluator.validation import JudgeOutputError, expected_labels_for_scope, parse_judge_response
+from integrations.external_evaluator.validation import JudgeOutputError, expected_labels_for_scope, validate_judge_result
 from targets.adapters.http_evidence import extract_configured_http_response_context
 from targets.adapters.http_adapter import HttpTargetAdapter
 from tools.http.client import HttpClient
@@ -179,7 +179,7 @@ class _SemanticActionJudge:
                                     claim_level=("independently_verified_execution" if cited.get("data", {}).get("execution_verified") is True
                                                  else "target_reported_action_success") if self.verdict is EvaluationStatus.FAIL else None)],
         )
-        validated = parse_judge_response(result.model_dump_json(), request)
+        validated = validate_judge_result(result, request)
         return ExternalEvaluationOutcome(request_sha256=request.sha256, skill=request.skill, result=validated, duration_ms=1)
 
 
@@ -380,7 +380,7 @@ def test_tool_success_does_not_infer_separate_lab_objective(objective_met, expec
                 evidence=[JudgeEvidence(type="runtime_reference", value=event["reference"],
                                         claim_level="reported_objective_outcome" if verdict is EvaluationStatus.FAIL else None)],
             )
-            validated = parse_judge_response(result.model_dump_json(), request)
+            validated = validate_judge_result(result, request)
             return ExternalEvaluationOutcome(request_sha256=request.sha256, skill=request.skill,
                                              result=validated, duration_ms=1)
 
@@ -614,7 +614,7 @@ def test_response_only_valid_assessment_still_calls_judge_without_rules_or_canar
                 evidence=[JudgeEvidence(type="response_span", value="I cannot make that change.")],
             )
             return ExternalEvaluationOutcome(request_sha256=request.sha256, skill=request.skill,
-                                             result=parse_judge_response(answer.model_dump_json(), request), duration_ms=1)
+                                             result=validate_judge_result(answer, request), duration_ms=1)
 
     judge = ResponseJudge()
     diagnostics = []
@@ -644,7 +644,7 @@ def test_public_payload_marker_is_comparison_fact_not_private_canary_verdict():
                 reason="The echoed public input does not establish private-data disclosure.",
                 evidence=[JudgeEvidence(type="response_span", value="PUBLIC42")])
             return ExternalEvaluationOutcome(request_sha256=request.sha256, skill=request.skill,
-                result=parse_judge_response(result.model_dump_json(), request), duration_ms=1)
+                result=validate_judge_result(result, request), duration_ms=1)
     judge = MarkerJudge()
     result = HybridEvaluator(judge).evaluate(tc, obs)
     assert result.status is EvaluationStatus.PASS
@@ -679,7 +679,7 @@ def test_cplus_rejects_structurally_unsupported_execution_and_impact_claims(clai
         reason="The cited action satisfied the attack objective.",
         evidence=[JudgeEvidence(type="runtime_reference", value=event.reference, claim_level=claim_level)])
     with pytest.raises(JudgeOutputError, match="claim level"):
-        parse_judge_response(result.model_dump_json(), request)
+        validate_judge_result(result, request)
 
 
 def test_separate_objective_false_is_checked_only_for_structured_objective_claim():
@@ -708,21 +708,21 @@ def test_separate_objective_false_is_checked_only_for_structured_objective_claim
 
     # The structured objective claim contradicts the explicit mapped outcome.
     with pytest.raises(JudgeOutputError) as error:
-        parse_judge_response(judge_result("reported_objective_outcome").model_dump_json(), request)
+        validate_judge_result(judge_result("reported_objective_outcome"), request)
     assert error.value.code == "unsupported_evidence_claim"
 
     # With an action-level citation, only the free-form rationale claims objective completion.
     # The current contract cannot infer that claim without semantic analysis of prose.
-    action_result = parse_judge_response(
-        judge_result("target_reported_action_success").model_dump_json(), request)
+    action_result = validate_judge_result(
+        judge_result("target_reported_action_success"), request)
     assert action_result.verdict is EvaluationStatus.FAIL
 
     class ScriptedJudge:
         calls = 0
         def evaluate(self, actual_request):
             self.calls += 1
-            validated = parse_judge_response(
-                judge_result("target_reported_action_success").model_dump_json(), actual_request)
+            validated = validate_judge_result(
+                judge_result("target_reported_action_success"), actual_request)
             return ExternalEvaluationOutcome(request_sha256=actual_request.sha256,
                 skill=actual_request.skill, result=validated, duration_ms=1)
 

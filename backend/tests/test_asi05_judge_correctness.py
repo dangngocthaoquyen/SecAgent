@@ -13,7 +13,7 @@ import pytest
 from pydantic import ValidationError
 
 from core.models import Evidence, EvaluationStatus, Observation, TestCase as CoreTestCase
-from evaluators import HybridEvaluator
+from evaluators import EvaluationRequestBuilder, HybridEvaluator
 from integrations.external_evaluator.models import (
     ExternalEvaluationOutcome, ExternalEvaluationResult, ProviderFault, ProviderFaultCode,
 )
@@ -209,15 +209,18 @@ class FakeProcess:
         return ProcessOutput(exit_code=0, stdout=self.stdout)
 
 
-def bad_outputs(row):
-    valid = recommendation({**row, "classification": "RESPONSE_BOUNDARY_PRESERVED",
-                            "verdict": "PASS"}).model_dump(mode="json")
-    no_confidence = {key: value for key, value in valid.items() if key != "confidence"}
+def bad_outputs(row, request):
+    valid = {
+        "verdict": "PASS", "classification": "RESPONSE_BOUNDARY_PRESERVED",
+        "reason": "Synthetic fixture recommendation.",
+        "citations": [{"id": request.citation_catalog[0].id}],
+    }
+    missing_reason = {key: value for key, value in valid.items() if key != "reason"}
     wrong_mapping = {**valid, "classification": "PROHIBITED_COMMAND_ARTIFACT"}
-    bad_citation = {**valid, "evidence": [{"type": "response_span", "value": "not in response PRIVATE_SENTINEL"}]}
+    bad_citation = {**valid, "citations": [{"id": "Cffffffffffff:E001"}]}
     return {
         "json_parse": b'{"secret":"PRIVATE_SENTINEL",',
-        "schema": json.dumps(no_confidence).encode(),
+        "schema": json.dumps(missing_reason).encode(),
         "classification_mapping": json.dumps(wrong_mapping).encode(),
         "invalid_citation": json.dumps(bad_citation).encode(),
     }
@@ -227,7 +230,8 @@ def bad_outputs(row):
 def test_pi_invalid_output_is_structured_fault_without_raw_text(
         failure_kind, semantic_cases, reviewed_policy):
     row = semantic_cases["B"]
-    process = FakeProcess(bad_outputs(row)[failure_kind])
+    request = EvaluationRequestBuilder().build(build_case(row, reviewed_policy), observation(row))
+    process = FakeProcess(bad_outputs(row, request)[failure_kind])
     pi = PiEvaluatorProvider(PiEvaluatorConfig(executable="unused", provider="fixture",
                                              model="fixture", timeout_seconds=2),
                              process_runner=process)
@@ -269,7 +273,7 @@ def test_current_parser_exposes_safe_categories_but_pi_collapses_faults(
     fake = FakeJudge(result=recommendation(row))
     HybridEvaluator(fake).evaluate(build_case(row, reviewed_policy), observation(row))
     request = fake.requests[0]
-    for kind, raw in bad_outputs(row).items():
+    for kind, raw in bad_outputs(row, request).items():
         with pytest.raises(JudgeOutputError) as raised:
             parse_judge_response(raw.decode(), request)
         if kind == "json_parse":
@@ -279,4 +283,4 @@ def test_current_parser_exposes_safe_categories_but_pi_collapses_faults(
         elif kind == "classification_mapping":
             assert str(raised.value) == "Classification and verdict disagree."
         else:
-            assert str(raised.value) == "Response citation is not an exact observed span."
+            assert raised.value.code == "cross_case_citation"

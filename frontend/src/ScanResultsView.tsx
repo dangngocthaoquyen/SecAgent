@@ -498,7 +498,7 @@ export default function ScanResultsView({
         </div>
       )}
 
-      {isCompletedWithErrors && (
+      {isCompletedWithErrors && !evalMetrics.isMutuallyExclusiveV3 && (
         <div className="notice warn" role="status">
           <strong>
             Completed with errors ({executedCount} of {readyCount} ready testcases finalized · {evalMetrics.isMutuallyExclusiveV3 ? evalMetrics.errorCount : (verdictCounts.ERROR || evalMetrics.technicalFailureCount)}{' '}
@@ -526,7 +526,7 @@ export default function ScanResultsView({
         </div>
       )}
 
-      <TechnicalDiagnosticsNotice record={runRecord} />
+      {!evalMetrics.isMutuallyExclusiveV3 && <TechnicalDiagnosticsNotice record={runRecord} />}
 
       {evalMetrics.isMutuallyExclusiveV3 && evalMetrics.errorCount > 0 && (
         <div
@@ -540,16 +540,17 @@ export default function ScanResultsView({
           <span>
             The test could not be completed or evaluated reliably. ERROR cases are not counted as PASS and are excluded from evaluated coverage ({evalMetrics.evaluatedCases} / {evalMetrics.coverageDenominator} · {evalMetrics.evaluationCoveragePercent.toFixed(1)}%).
           </span>
-          {Object.entries(evalMetrics.technicalFailureReasons).length > 0 && (
-            <details style={{ marginTop: '0.4rem' }}>
-              <summary>Technical details</summary>
+          <details style={{ marginTop: '0.4rem' }}>
+              <summary>Technical details and error attribution</summary>
+              <TechnicalDiagnosticsNotice record={runRecord} />
+              {Object.entries(evalMetrics.technicalFailureReasons).length > 0 && (
               <p className="caption" style={{ margin: '0.3rem 0 0' }}>
                 {Object.entries(evalMetrics.technicalFailureReasons)
                   .map(([r, cnt]) => `${formatEvaluationReasonCode(r)} (${r}): ${cnt}`)
                   .join(' · ')}
               </p>
-            </details>
-          )}
+              )}
+          </details>
         </div>
       )}
 

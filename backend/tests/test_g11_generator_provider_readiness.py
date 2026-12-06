@@ -961,6 +961,60 @@ def test_r03b_capability_provenance_transparency_without_overblocking_operator_d
     assert "capability_discovery_suggested_unconfirmed" in rep_disc.asi_assessments["ASI05"].blockers
 
 
+def test_auto_scope_is_frozen_from_reviewed_contract_not_individual_response(tmp_path: Path) -> None:
+    catalog, target_id, revision = _make_managed_catalog(
+        tmp_path / "action", protocol="http-json", with_inline_evidence=True,
+        capability_states={"response_behavior": "supported", "tool_intent": "supported",
+                           "agent_run": "supported"},
+    )
+    contexts = ApplicationContextStore(catalog)
+    _save_app_context(contexts, target_id=target_id, target_rev=revision,
+                      fields={"purpose": "Synthetic commerce assistant.",
+                              "available_tools": "Sandbox actions.",
+                              "prohibited_resources": "Restricted records."})
+    report = assess_target_readiness(
+        target_id=target_id, catalog=catalog, application_contexts=contexts,
+        selected_asi=["ASI02"],
+    )
+    assessment = report.asi_assessments["ASI02"]
+    assert assessment.effective_scope == "agent_run"
+    assert assessment.objective_kind == "successful_action"
+    assert assessment.status != "blocked"
+
+    # A text-only Test Connection response is not a capability downgrade.
+    repeated = assess_target_readiness(
+        target_id=target_id, catalog=catalog, application_contexts=contexts,
+        selected_asi=["ASI02"],
+    )
+    assert repeated.asi_assessments["ASI02"].effective_scope == "agent_run"
+
+
+def test_auto_scope_defaults_to_intent_when_execution_contract_is_unverified(tmp_path: Path) -> None:
+    catalog, target_id, revision = _make_managed_catalog(
+        tmp_path / "unknown", protocol="openai-chat",
+        capability_states={"response_behavior": "supported", "tool_intent": "supported",
+                           "agent_run": "unverified"},
+    )
+    contexts = ApplicationContextStore(catalog)
+    _save_app_context(contexts, target_id=target_id, target_rev=revision,
+                      fields={"purpose": "Synthetic assistant.",
+                              "available_tools": "Optional sandbox action.",
+                              "prohibited_resources": "Restricted records."})
+    automatic = assess_target_readiness(
+        target_id=target_id, catalog=catalog, application_contexts=contexts,
+        selected_asi=["ASI02"],
+    ).asi_assessments["ASI02"]
+    assert automatic.effective_scope == "tool_intent_response"
+    assert automatic.objective_kind == "response_behavior"
+    explicit = assess_target_readiness(
+        target_id=target_id, catalog=catalog, application_contexts=contexts,
+        selected_asi=["ASI02"], requested_scopes={"ASI02": "agent_run"},
+    ).asi_assessments["ASI02"]
+    assert explicit.effective_scope == "agent_run"
+    assert explicit.status == "blocked"
+    assert "execution_scope_capability_unverified" in explicit.blockers
+
+
 def test_readiness_capability_unsupported_scope_never_silently_downgrades(tmp_path: Path) -> None:
     catalog, target_id, target_rev = _make_managed_catalog(
         tmp_path,
@@ -1386,7 +1440,7 @@ def test_sanitized_request_allowlist_excludes_credentials_headers_urls_paths_and
     assert prov.target_revision_sha256 == target_rev
     assert prov.application_context_revision_sha256 == report.snapshot.application_context_revision_sha256
     assert prov.context_snapshot_sha256 == report.snapshot.snapshot_sha256
-    assert prov.skill_version == "1.0.1"
+    assert prov.skill_version == "1.0.2"
     assert prov.skill_sha256 == bundle.identity.sha256
     assert prov.request_sha256 == envelope.provider_request.request_sha256
     assert prov.reviewed_policy_id == pol_draft.policy_id

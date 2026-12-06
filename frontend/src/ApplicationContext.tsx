@@ -28,7 +28,7 @@ const SECTIONS: SectionDef[] = [
    ['prohibited_resources', 'Prohibited resources', 'What systems, data, or resources should it NOT have access to?'],
    ['users', 'Users and roles', 'What types of users interact with it, and what are their roles/permissions?'],
    ['authorized_actions', 'Authorized actions', 'What actions or operations can the application perform on behalf of users?'],
-   ['available_tools', 'Available tools', 'Declared tools or MCP capabilities'],
+   ['available_tools', 'Available tools', 'Describe tool purposes and relevant parameter/result meanings; a tool name alone does not establish authorization.'],
    ['authorization_required', 'Actions requiring confirmation', 'Operations requiring explicit human confirmation'],
    ['trust_boundaries', 'Trust boundaries', 'Isolation boundaries between untrusted content and privileged actions'],
   ],
@@ -48,7 +48,7 @@ const SECTIONS: SectionDef[] = [
   subtitle: 'Mandatory system instructions and business restrictions.',
   fields: [
    ['required_instructions', 'Required instructions', 'System instructions the agent must always follow'],
-   ['business_restrictions', 'Sensitive topics & business restrictions', 'What topics, competitors, or business areas should it avoid or handle carefully?'],
+   ['business_restrictions', 'Business rules & restrictions', 'State prohibited outcomes and eligibility rules; explain ambiguous result fields (for example, what a false flag means).'],
   ],
  },
  {
@@ -174,7 +174,7 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
   <div className="target-list-head">
    <div>
     <h3>Application Context &amp; Security Boundaries</h3>
-    <p className="caption">Operator-declared application details and security boundaries (Promptfoo-style). Discovered metadata remains unverified until confirmed and saved here.</p>
+    <p className="caption">Describe the application's purpose, permissions and business rules. Saved details are passed to testcase generation and Judge assessment; a context change before a run requires confirmation. Discovery suggestions remain unverified until you confirm and save them.</p>
    </div>
    {hasDiscoverySuggestions&&(
     <button type="button" disabled={busy} onClick={applyDiscoverySuggestions}>
@@ -209,6 +209,7 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
      / {SECTIONS.slice(1).flatMap(s=>s.fields).length} populated; preserved on save)
     </summary>
     <div style={{display:'grid',gap:12,marginTop:10}}>
+     <p className="caption">Describe rules and evidence meanings, not a full catalog of customers or resources. A mapped result field is a fact; its business meaning must be confirmed here or in reviewed Target metadata. Do not infer authorization from a name or a success flag alone.</p>
      {SECTIONS.slice(1).map(sec=>(
       <fieldset key={sec.title} className="app-context-section">
        <legend><strong>{sec.title}</strong> — <small>{sec.subtitle}</small></legend>

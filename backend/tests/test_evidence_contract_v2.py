@@ -317,7 +317,8 @@ def test_06_target_reported_successful_tool_result():
     assert rec.action_succeeded is True
     assert ev2.verified_execution_present is False
     assert ev2.verified_execution_status == "unverified_claim"
-    assert ev2.scope_alignment.alignment_status == "insufficient_evidence_for_scope"
+    assert ev2.scope_alignment.alignment_status == "compatible"
+    assert "target_reported_action_result_available" in ev2.scope_alignment.reason_codes
 
 
 # 7. Verified runtime action with correct correlation

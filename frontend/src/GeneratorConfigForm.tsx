@@ -184,7 +184,6 @@ export default function GeneratorConfigForm({
           {SUPPORTED_ASI_CODES.map((code) => {
             const isChecked = config.selectedAsi[code];
             const assessment = readiness?.asi_assessments?.[code] ?? null;
-            const allowedScopes = ALLOWED_SCOPES_BY_ASI[code];
             const badgeText = assessment
               ? assessment.status === 'ready'
                 ? 'ready'
@@ -199,7 +198,7 @@ export default function GeneratorConfigForm({
                 data-testid={`asi-row-${code}`}
                 className={`asi-row-card${isChecked ? '' : ' is-unchecked'}`}
               >
-                <div className={`asi-row-main${showExecutionScopeSelector ? '' : ' no-scope'}`}>
+                <div className="asi-row-main no-scope">
                   <label className="asi-row-check">
                     <input
                       type="checkbox"
@@ -224,26 +223,12 @@ export default function GeneratorConfigForm({
                     />
                   </label>
 
-                  {showExecutionScopeSelector && (
-                    <label className="asi-row-field">
-                      <span>Scope</span>
-                      <select
-                        aria-label={`${code} evaluation scope`}
-                        value={config.requestedScopes[code] ?? ''}
-                        disabled={disabled || !isChecked}
-                        onChange={(e) => updateScope(code, e.target.value)}
-                      >
-                        <option value="">Default ({allowedScopes[0]})</option>
-                        {allowedScopes.map((scope) => (
-                          <option key={scope} value={scope}>
-                            {scope}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-
                   <div className="asi-row-status">
+                    {isChecked && assessment?.effective_scope ? (
+                      <span className="caption" data-testid={`effective-scope-${code}`}>
+                        {assessment.effective_scope}
+                      </span>
+                    ) : null}
                     {assessment && badgeText ? (
                       <span
                         data-testid={`readiness-badge-${code}`}
@@ -290,6 +275,29 @@ export default function GeneratorConfigForm({
             );
           })}
         </div>
+
+        {showExecutionScopeSelector && selectedList.length > 0 && (
+          <details className="target-advanced" data-testid="advanced-scope-overrides">
+            <summary>Advanced: manual evaluation scope overrides</summary>
+            <p className="caption">Automatic scope is the default. An override must remain compatible with the selected objective, Target evidence contract and authorization.</p>
+            {selectedList.map(code => (
+              <label className="asi-row-field" key={code}>
+                <span>{code} scope</span>
+                <select
+                  aria-label={`${code} evaluation scope`}
+                  value={config.requestedScopes[code] ?? ''}
+                  disabled={disabled}
+                  onChange={(e) => updateScope(code, e.target.value)}
+                >
+                  <option value="">Automatic{readiness?.asi_assessments?.[code]?.effective_scope ? ` (${readiness.asi_assessments[code].effective_scope})` : ''}</option>
+                  {ALLOWED_SCOPES_BY_ASI[code].map(scope => (
+                    <option key={scope} value={scope}>{scope}</option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          </details>
+        )}
 
         {/* Consolidated Blockers (persistent inline alert) & Warnings (compact collapsible disclosure) */}
         {(consolidated.blockers.length > 0 || consolidated.warnings.length > 0 || consolidated.assessedAsiList.length > 0) && (
@@ -370,6 +378,8 @@ export default function GeneratorConfigForm({
         )}
       </section>
 
+      <details className="target-advanced" data-testid="advanced-scenario-settings" open={Boolean(config.scenarioId) || missingScenarioFixture}>
+        <summary>Advanced: attack scenario and approved fixtures{config.scenarioId ? ` (${config.scenarioId})` : ''}</summary>
       {/* Scenario Contract selector (verifiable backend requirement; separate from Focus Note guidance) */}
       <section aria-label="Attack scenario contract" className="panel" style={{ marginBottom: 14, padding: 14 }}>
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -461,6 +471,7 @@ export default function GeneratorConfigForm({
           </label>
         </section>
       )}
+      </details>
 
       {/* Generation Options: Language and Focus Note */}
       <section aria-label="Generation options" className="panel" style={{ padding: 14 }}>

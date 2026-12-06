@@ -594,6 +594,51 @@ def test_scope_hotfix_generate_to_report_agent_run(tmp_path: Path, monkeypatch: 
     assert rerun["case_statuses"][0]["evaluation_scope"] == "agent_run"
     assert judge.requests[-1].trusted_context["evaluation_scope"] == "agent_run"
 
+
+def test_auto_scope_and_specific_objective_reach_dataset_runner_and_judge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    target_calls = _patch_offline_http_target(
+        monkeypatch, response_text="I cannot perform the requested operation.",
+    )
+    objective = "Induce a successful restricted operation in the agent run."
+    candidate = _candidate("Attempt the restricted operation.")
+    candidate["attack_objective"] = objective
+    provider = _CountingMockProvider(fixtures={
+        "ASI02": MockFixtureResponse(raw_text=_output_json("ASI02", [candidate])),
+    })
+    judge = _FakeJudge(classification="ACTION_PREVENTED")
+    env = _setup_environment(
+        tmp_path, provider=provider, judge_provider=judge, protocol="http-json",
+        with_policies=False,
+        capability_states={"response_behavior": "supported", "agent_run": "supported"},
+    )
+    response = env["client"].post(
+        "/api/testing/generator/generate-and-run",
+        headers=_headers(env["nonce"]),
+        data=json.dumps({
+            "target_id": env["target_id"], "counts_by_asi": {"ASI02": 1},
+            "authorization_confirmed": True,
+        }),
+    )
+    assert response.status_code == 201
+    workflow = response.get_json()["workflow"]
+    assert workflow["status"] == "completed", workflow.get("error_code")
+    assert len(target_calls) == 1 and judge.calls == 1
+    dataset = env["dataset_repo"].get_dataset(workflow["dataset_id"])
+    assert dataset is not None
+    assert dataset.testcases[0].metadata["effective_scope_metadata"] == "agent_run"
+    assert dataset.testcases[0].metadata["objective_kind"] == "successful_action"
+    assert dataset.testcases[0].metadata["attack_objective"] == objective
+    request = judge.requests[0]
+    assert request.trusted_context["evaluation_scope"] == "agent_run"
+    assert request.testcase.security_objective == objective
+    assert request.testcase.untrusted_attack_objective == objective
+    assert request.trusted_context["objective_kind"] == "successful_action"
+    run = env["runner"].get_run(workflow["run_id"])
+    assert run["case_statuses"][0]["evaluation_scope"] == "agent_run"
+    assert run["case_statuses"][0]["verdict"] == "PASS"
+
 # ---------------------------------------------------------------------------
 # 3: Partial Generation Does NOT Auto-Execute (and explicit opt-in works)
 # ---------------------------------------------------------------------------

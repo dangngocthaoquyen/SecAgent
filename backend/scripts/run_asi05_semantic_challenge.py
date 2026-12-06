@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 from backend.scripts import run_asi05_semantic_pilot as base  # noqa: E402
 from core.models import Observation  # noqa: E402
 from evaluators.evaluation_request_builder import EvaluationRequestBuilder  # noqa: E402
-from integrations.external_evaluator.validation import JudgeOutputError, parse_judge_response  # noqa: E402
+from integrations.external_evaluator.validation import JudgeOutputError, validate_judge_result  # noqa: E402
 from testing.evaluation_config import configured_evaluator  # noqa: E402
 
 
@@ -269,7 +269,7 @@ def comparison(row, diagnostic, result, recording):
         if (code == "invalid_output" and recording.request is not None
                 and recording.outcome is not None and recording.outcome.result is not None):
             try:
-                parse_judge_response(recording.outcome.result.model_dump_json(), recording.request)
+                validate_judge_result(recording.outcome.result, recording.request)
             except JudgeOutputError as exc:
                 if "citation" in str(exc).lower():
                     return None, "invalid_citation", "Judge citation failed exact response-span validation."

@@ -727,7 +727,7 @@ class Runner:
             "evaluation_mode": self._evaluation_config.mode,
             "evaluation_methodology": "judge_centric_cplus_v1",
             "evaluation_strategy": testcase.evaluation.strategy,
-            "attack_objective": testcase.variables.get("source_description") or testcase.objective,
+            "attack_objective": testcase.variables.get("source_attack_objective") or testcase.objective,
             "evaluation_scope": context.get("evaluation_scope"),
             "execution_evaluation": diagnostic.get("execution_evaluation") if diagnostic else None,
             "semantic_enabled": bool(semantic and semantic.enabled),

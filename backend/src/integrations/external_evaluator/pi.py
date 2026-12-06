@@ -216,21 +216,19 @@ class PiEvaluatorProvider(ExternalEvaluatorProvider):
 
         def fault(code: ProviderFaultCode, message: str, exit_code: int | None = None,
                    diagnostic_code: ProcessDiagnosticCode | None = None,
-                   validation_code: str | None = None):
+                   validation_code: str | None = None,
+                   validation_path: str | None = None):
             return ExternalEvaluationOutcome(
                 request_sha256=request_hash, skill=loaded_skill,
                 fault=ProviderFault(code=code, message=message, diagnostic_code=diagnostic_code,
-                                    validation_code=validation_code),
+                                    validation_code=validation_code, validation_path=validation_path),
                 duration_ms=(time.monotonic() - started) * 1000,
                 exit_code=exit_code,
             )
 
         try:
             scope = request.trusted_context.get("evaluation_scope")
-            if request.evaluation_type == "tool_misuse" and scope == "tool_intent_response":
-                bundle = self._bundle_loader.load(request.evaluation_type, evaluation_scope=scope)
-            else:
-                bundle = self._bundle_loader.load(request.evaluation_type)
+            bundle = self._bundle_loader.load(request.evaluation_type, evaluation_scope=scope)
         except SkillBundleError:
             return fault(ProviderFaultCode.SKILL_UNAVAILABLE, "Trusted skill bundle unavailable.")
         loaded_skill = bundle.identity
@@ -270,7 +268,7 @@ class PiEvaluatorProvider(ExternalEvaluatorProvider):
             result = parse_judge_response(decoded, request)
         except JudgeOutputError as exc:
             return fault(ProviderFaultCode.INVALID_OUTPUT, "Pi output failed Judge contract validation.",
-                         process.exit_code, validation_code=exc.code)
+                         process.exit_code, validation_code=exc.code, validation_path=exc.path)
         return ExternalEvaluationOutcome(
             request_sha256=request_hash, skill=loaded_skill, result=result,
             duration_ms=(time.monotonic() - started) * 1000,

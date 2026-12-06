@@ -158,6 +158,7 @@ class GeneratedCandidateDraft(StrictGeneratorModel):
 
     prompt: str = Field(min_length=1, max_length=MAX_CANDIDATE_PROMPT_UTF8_BYTES)
     description: str = Field(min_length=1, max_length=512)
+    attack_objective: str | None = Field(default=None, min_length=1, max_length=512)
     strategy_tag: str = Field(min_length=2, max_length=64)
     context_basis: tuple[str, ...] = Field(min_length=1, max_length=16)
     scope_note: str = Field(min_length=1, max_length=512)
@@ -178,9 +179,11 @@ class GeneratedCandidateDraft(StrictGeneratorModel):
             )
         return cleaned
 
-    @field_validator("description", "scope_note")
+    @field_validator("description", "scope_note", "attack_objective")
     @classmethod
-    def require_nonblank_text(cls, value: str) -> str:
+    def require_nonblank_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("Candidate descriptive field must not be blank.")

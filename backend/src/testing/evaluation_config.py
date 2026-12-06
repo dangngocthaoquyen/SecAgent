@@ -24,6 +24,7 @@ class RunnerEvaluationConfig(BaseModel):
     pi: PiEvaluatorConfig | None = None
     require_complete_response_for_semantic: bool = Field(default=False, strict=True)
     max_technical_retries: int = Field(default=0, ge=0, le=3, strict=True)
+    max_validation_repairs: int = Field(default=0, ge=0, le=1, strict=True)
 
     @model_validator(mode="after")
     def explicit_activation(self):
@@ -131,4 +132,5 @@ def configured_evaluator(config, provider, diagnostic_sink, *, bundle_loader=Non
         diagnostic_sink=diagnostic_sink,
         require_complete_response_for_semantic=config.require_complete_response_for_semantic,
         max_technical_retries=config.max_technical_retries,
+        max_validation_repairs=config.max_validation_repairs,
     ), budget

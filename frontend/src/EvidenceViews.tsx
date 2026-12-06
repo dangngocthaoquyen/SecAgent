@@ -107,6 +107,7 @@ export function JudgePanel({
             <li key={i}>
               <b>{value(c.type)}</b>
               {c.claim_level && <span className="caption">Claim: {c.claim_level}</span>}
+              {c.catalog_id && <span className="caption">Citation: {c.catalog_id}</span>}
               <Text text={c.value_preview} />
             </li>
           ))}

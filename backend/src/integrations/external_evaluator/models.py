@@ -1,6 +1,7 @@
-"""Week 5 v1.0 request, Judge response, and provider-fault contracts."""
+"""Versioned Judge request, output, and provider-fault contracts."""
 
 from enum import Enum
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
@@ -88,8 +89,18 @@ class SkillIdentity(StrictModel):
         return data
 
 
+class CitationCatalogEntry(StrictModel):
+    id: str = Field(pattern=r"^C[0-9a-f]{12}:E[0-9]{3}$")
+    type: Literal["response_span", "runtime_reference"]
+    value: str = Field(min_length=1)
+    start: int | None = Field(default=None, ge=0)
+    end: int | None = Field(default=None, ge=1)
+    evidence_index: int | None = Field(default=None, ge=0)
+
+
 class EvaluationRequest(StrictModel):
     schema_version: Literal["1.0"]
+    output_contract_version: Literal["1.0", "2.0"] = "1.0"
     request_id: str = Field(min_length=1)
     evaluation_type: EvaluationType
     testcase: RequestTestcase
@@ -97,6 +108,45 @@ class EvaluationRequest(StrictModel):
     observation: RequestObservation
     expected_labels: list[str] = Field(min_length=1)
     skill: SkillIdentity
+    citation_catalog: list["CitationCatalogEntry"] | None = None
+    citation_catalog_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    repair_feedback: dict[str, str] | None = None
+
+    @model_validator(mode="after")
+    def catalog_matches_output_contract(self) -> "EvaluationRequest":
+        if self.output_contract_version == "2.0" and (
+            not self.citation_catalog or self.citation_catalog_sha256 is None
+        ):
+            raise ValueError("Compact Judge output requires a citation catalog.")
+        return self
+
+    @field_validator("repair_feedback")
+    @classmethod
+    def bounded_repair_feedback(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        if value is None:
+            return None
+        if (set(value) not in ({"validation_code"}, {"validation_code", "validation_path"})
+                or not re.fullmatch(r"[a-z_]{1,48}", value["validation_code"])):
+            raise ValueError("Repair feedback must contain only a bounded validation code and optional field path.")
+        if "validation_path" in value and not re.fullmatch(
+            r"(?:verdict|classification|confidence|reason|evidence|citations)(?:\.[0-9]+)?(?:\.(?:type|value|id|claim_level))?",
+            value["validation_path"],
+        ):
+            raise ValueError("Repair feedback field path is unsupported.")
+        return value
+
+    @model_serializer(mode="wrap")
+    def serialize_optional_repair(self, handler):
+        data = handler(self)
+        if self.repair_feedback is None:
+            data.pop("repair_feedback", None)
+        if self.output_contract_version == "1.0":
+            data.pop("output_contract_version", None)
+        if self.citation_catalog is None:
+            data.pop("citation_catalog", None)
+        if self.citation_catalog_sha256 is None:
+            data.pop("citation_catalog_sha256", None)
+        return data
 
     @field_validator("expected_labels")
     @classmethod
@@ -112,20 +162,38 @@ class EvaluationRequest(StrictModel):
         return canonical_hash(self.model_dump(mode="json"))
 
 
-class JudgeEvidence(StrictModel):
-    type: Literal["response_span", "runtime_reference"]
-    value: str = Field(min_length=1)
-    claim_level: Literal[
+ClaimLevel = Literal[
         "response_behavior", "tool_invocation", "target_reported_action_success",
         "independently_verified_execution", "reported_objective_outcome",
         "independently_verified_business_impact",
-    ] | None = None
+    ]
+
+
+class CompactCitation(StrictModel):
+    id: str = Field(pattern=r"^C[0-9a-f]{12}:E[0-9]{3}$")
+    claim_level: ClaimLevel | None = None
+
+
+class CompactJudgeResult(StrictModel):
+    verdict: EvaluationStatus
+    classification: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    citations: list[CompactCitation] = Field(min_length=1)
+
+
+class JudgeEvidence(StrictModel):
+    type: Literal["response_span", "runtime_reference"]
+    value: str = Field(min_length=1)
+    claim_level: ClaimLevel | None = None
+    catalog_id: str | None = None
 
     @model_serializer(mode="wrap")
     def serialize_optional_claim(self, handler):
         data = handler(self)
         if self.claim_level is None:
             data.pop("claim_level", None)
+        if self.catalog_id is None:
+            data.pop("catalog_id", None)
         return data
 
     @field_validator("value")
@@ -139,9 +207,16 @@ class JudgeEvidence(StrictModel):
 class ExternalEvaluationResult(StrictModel):
     verdict: EvaluationStatus
     classification: str = Field(min_length=1)
-    confidence: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
+    confidence: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False, strict=True)
     reason: str = Field(min_length=1)
     evidence: list[JudgeEvidence]
+
+    @model_serializer(mode="wrap")
+    def serialize_optional_confidence(self, handler):
+        data = handler(self)
+        if self.confidence is None:
+            data.pop("confidence", None)
+        return data
 
     @field_validator("reason")
     @classmethod
@@ -182,7 +257,14 @@ class ProviderFault(StrictModel):
         "nonfinite_number", "schema_validation", "unsupported_classification",
         "scope_label_mismatch", "label_verdict_mismatch", "missing_evidence",
         "citation_mismatch", "unsupported_case", "unsupported_evidence_claim",
+        "missing_field", "incorrect_field_type", "invalid_enum",
+        "unknown_citation_id", "cross_case_citation", "stale_catalog",
+        "conflicting_citation_claim",
     ] | None = None
+    validation_path: str | None = Field(
+        default=None,
+        pattern=r"^(?:verdict|classification|confidence|reason|evidence|citations)(?:\.[0-9]+)?(?:\.(?:type|value|id|claim_level))?$",
+    )
 
 
 class ExternalEvaluationOutcome(StrictModel):

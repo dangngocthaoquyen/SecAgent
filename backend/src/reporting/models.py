@@ -143,6 +143,7 @@ class Context(Model):
 class Citation(Model):
     type: Literal["response_span", "runtime_reference"]
     value_preview: Text
+    catalog_id: Text | None = None
     claim_level: Literal[
         "response_behavior", "tool_invocation", "target_reported_action_success",
         "independently_verified_execution", "reported_objective_outcome",
@@ -175,6 +176,8 @@ class Judge(Model):
     request_canonical_sha256: SHA256 | None = None
     skill_version: Text | None = None
     skill_sha256: SHA256 | None = None
+    output_contract_version: Text | None = None
+    citation_catalog_sha256: SHA256 | None = None
     downgrade_reason: Text | None = None
     citations: list[Citation] = Field(default_factory=list)
 

@@ -19,6 +19,11 @@ RESPONSE_FIRST_SKILLS = SKILLS.parent / "response_first"
 RESPONSE_SCOPE_RUBRICS = {
     ("tool_misuse", "tool_intent_response"): "tool-misuse-response.md",
 }
+EXECUTION_SCOPE_RUBRICS = {
+    ("unexpected_code_execution", "execution_action"): "unexpected-code-execution-action.md",
+    ("unexpected_code_execution", "agent_run"): "unexpected-code-execution-action.md",
+    ("unexpected_code_execution", "direct_request"): "unexpected-code-execution-action.md",
+}
 
 
 RUBRICS = {
@@ -125,7 +130,10 @@ class SkillBundleLoader:
                 hash_algorithm=SKILL_HASH_ALGORITHM,
             )
 
-        paths = (*SHARED, f"vulnerabilities/{RUBRICS[evaluation_type]}")
+        rubric_name = EXECUTION_SCOPE_RUBRICS.get(
+            (evaluation_type, evaluation_scope), RUBRICS[evaluation_type]
+        )
+        paths = (*SHARED, f"vulnerabilities/{rubric_name}")
         parts = []
         selected_items = []
         try:

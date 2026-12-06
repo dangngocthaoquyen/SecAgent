@@ -1603,8 +1603,10 @@ export default function TargetManager({
             <label>Target identifier<input value={form.id} required maxLength={128} onChange={e => change('id', e.target.value)} /></label>
             <label>Timeout (seconds, 1–{maxTimeoutForForm})<input type="number" min="1" max={maxTimeoutForForm} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>
           </details> : <>
-            <label>Platform identifier<input autoFocus value={form.platform_id} required maxLength={128} onChange={e => change('platform_id', e.target.value)} /></label>
-            <label>Platform name<input value={form.platform_name} required maxLength={80} onChange={e => change('platform_name', e.target.value)} /></label>
+            <details className="target-advanced"><summary>Advanced platform metadata</summary>
+              <label>Platform identifier<input value={form.platform_id} required maxLength={128} onChange={e => change('platform_id', e.target.value)} /></label>
+              <label>Platform name<input value={form.platform_name} required maxLength={80} onChange={e => change('platform_name', e.target.value)} /></label>
+            </details>
             <label>Target identifier<input value={form.id} required maxLength={128} readOnly={mode === 'edit'} onChange={e => change('id', e.target.value)} /></label>
           </>}
           <label>{discoveryId ? 'Agent Name (from connection step)' : 'Target display name'}<input value={form.name} required maxLength={100} pattern="[A-Za-z0-9 ._-]+" onChange={e => change('name', e.target.value)} /></label>
@@ -1665,6 +1667,9 @@ export default function TargetManager({
             </details>
           </fieldset>}
         </fieldset>
+        <details className="target-advanced" data-testid="target-advanced-setup" open={tccEnabled || (form.lab_fixtures?.length ?? 0) > 0}>
+          <summary>Advanced Setup: fixtures, capabilities and completion</summary>
+          <p className="caption">Open these settings when a reviewed test objective needs fixtures or a confirmed runtime contract. A successful connection check only verifies the request and response; it does not verify tool execution or runtime evidence.</p>
         <fieldset className="target-form-group">
           <legend>2. Approved Resources (Lab Fixtures)</legend>
           <details className="target-advanced" open={(form.lab_fixtures?.length ?? 0) > 0}><summary>Approved Local Lab Fixtures (optional)</summary>
@@ -1776,6 +1781,7 @@ export default function TargetManager({
           {!discoveryId && form.protocol !== 'http-json' && <label>Timeout (seconds, 1–{maxTimeoutForForm})<input type="number" min="1" max={maxTimeoutForForm} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>}
           <p className="target-adapter">Protocol adapter: <strong>{form.protocol === 'http-json' ? 'Custom REST HTTP JSON' : 'OpenAI-compatible HTTP'}</strong>.</p>
         </fieldset>
+        </details>
         {platformNeedsConfirmation && <label className="target-consent"><input type="checkbox" checked={platformConfirmed} onChange={e => setPlatformConfirmed(e.target.checked)} /><span>I confirm this operator-declared platform association. Target ID and connection binding remain unchanged.</span></label>}
         {discoveryId && <div className="quick-connect" aria-label="Discovered target connection">
           <p>Testing endpoint: <code>{form.endpoint}</code> ({form.protocol}).</p>
@@ -1898,7 +1904,7 @@ export default function TargetManager({
         : <details className="target-probe-details"><summary>Connection details</summary><p>{probe ? `Reason: ${probe.reason.replaceAll('_', ' ')}. HTTP status: ${probe.http_status ?? 'unavailable'}. API compatibility: ${probe.runtime_protocol_compatible === null ? 'unknown' : probe.runtime_protocol_compatible ? 'yes' : 'no'}. Requests: ${probe.target_request_count}.` : 'No connection proof was obtained.'}</p></details>)}
     </div>}
     {message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}
-    {target && !discovering && !awaitingSelection && enabled && (localSingleUser || unlocked) && <details className="target-advanced target-context-drawer"><summary>Application Context · Optional</summary><ApplicationContext key={identity + nonce} target={target} nonce={nonce} secret={secret} discovery={discoveryResult} /></details>}
+    {target && !discovering && !awaitingSelection && enabled && (localSingleUser || unlocked) && <details className="target-advanced target-context-drawer"><summary>Application Detail and security rules · Recommended</summary><ApplicationContext key={identity + nonce} target={target} nonce={nonce} secret={secret} discovery={discoveryResult} /></details>}
     {target && evidenceEnabled && !discovering && !awaitingSelection && <details className="target-advanced target-evidence-drawer"><summary>Evidence Sources · Optional</summary><EvidenceSources key={identity + nonce} target={target} nonce={nonce} secret={secret} authorized={enabled && (localSingleUser || unlocked)} /></details>}
   </div>;
 }

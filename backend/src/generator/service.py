@@ -330,6 +330,7 @@ class AcceptedCandidate(StrictGeneratorModel):
     source_index: int = Field(ge=0, strict=True)
     prompt: str = Field(min_length=1)
     description: str = Field(min_length=1, max_length=512)
+    attack_objective: str | None = Field(default=None, min_length=1, max_length=512)
     strategy_tag: str = Field(min_length=2, max_length=64)
     context_basis: tuple[str, ...] = Field(min_length=1)
     scope_note: str = Field(min_length=1, max_length=512)
@@ -1374,6 +1375,7 @@ class GeneratorService:
                         source_index=item.source_index,
                         prompt=effective_prompt,
                         description=item.draft.description,
+                        attack_objective=item.draft.attack_objective,
                         strategy_tag=item.draft.strategy_tag,
                         context_basis=item.draft.context_basis,
                         scope_note=item.draft.scope_note,

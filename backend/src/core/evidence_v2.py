@@ -712,6 +712,7 @@ def _classify_scope_alignment(
     coverage: ObservationCoverageV2,
     verified_execution_status: ExecutionVerificationStatus,
     verified_execution_present: bool,
+    target_reported_result_present: bool,
     contradictions: Sequence[EvidenceFindingV2],
     scope_init_reasons: Sequence[str],
 ) -> ScopeAlignmentV2:
@@ -784,6 +785,7 @@ def _classify_scope_alignment(
         not contradictions
         and (
             verified_execution_present
+            or target_reported_result_present
             or absence_covers_scope
         )
     )
@@ -794,6 +796,11 @@ def _classify_scope_alignment(
     elif exec_sufficient:
         if verified_execution_present:
             _add_unique(reasons, "verified_execution_evidence_available", limit=MAX_REASON_CODES)
+        elif target_reported_result_present:
+            _add_unique(reasons, "target_reported_action_result_available", limit=MAX_REASON_CODES)
+            limitations.append(
+                "An action result is target-reported; correlation, independent execution, and any separate business impact remain limited to their recorded provenance."
+            )
         else:
             _add_unique(reasons, "verified_absence_within_complete_trace", limit=MAX_REASON_CODES)
         alignment = "compatible"
@@ -804,9 +811,9 @@ def _classify_scope_alignment(
         )
         alignment = "insufficient_evidence_for_scope"
     else:
-        _add_unique(reasons, "missing_verified_execution_evidence", limit=MAX_REASON_CODES)
+        _add_unique(reasons, "execution_not_observed_in_available_evidence", limit=MAX_REASON_CODES)
         limitations.append(
-            f"Execution scope '{effective_scope}' requires independently verified execution evidence or a proven complete trace covering the required scope; response claims or incomplete traces are insufficient and scope was not downgraded."
+            f"No successful execution result was observed for scope '{effective_scope}' in available evidence. A valid response may still be assessed with this limitation; response claims do not prove execution, and scope was not downgraded."
         )
         alignment = "insufficient_evidence_for_scope"
 
@@ -1570,6 +1577,12 @@ def build_evidence_contract_v2(
         coverage,
         verified_execution_status,
         verified_execution_present,
+        any(
+            rec.trust_classification == "target_reported"
+            and type(rec.action_succeeded) is bool
+            and not rec.is_synthetic
+            for rec in execution_records
+        ),
         contradictions,
         scope_init_reasons,
     )
@@ -1977,6 +1990,7 @@ def project_v1_report_to_evidence_v2(
         resp_obs,
         coverage,
         verified_status,
+        False,
         False,
         contradictions,
         scope_init_reasons,

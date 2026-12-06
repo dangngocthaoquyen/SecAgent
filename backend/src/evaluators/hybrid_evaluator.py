@@ -19,7 +19,7 @@ from evaluators.verdict_resolver import (
 )
 from integrations.external_evaluator.base import ExternalEvaluatorProvider
 from integrations.external_evaluator.models import ProviderFaultCode
-from integrations.external_evaluator.validation import JudgeOutputError, parse_judge_response
+from integrations.external_evaluator.validation import JudgeOutputError, validate_judge_result
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,8 @@ class HybridEvaluationDiagnostic:
     final_status: EvaluationStatus | None
     semantic_invoked: bool
     request_sha256: str | None = None
+    output_contract_version: str | None = None
+    citation_catalog_sha256: str | None = None
     skill_version: str | None = None
     skill_sha256: str | None = None
     classification: str | None = None
@@ -52,6 +54,12 @@ class HybridEvaluationDiagnostic:
     skill_selected_sha256: str | None = None
     skill_hash_algorithm: str | None = None
     validation_code: str | None = None
+    validation_path: str | None = None
+    repair_attempted: bool = False
+    repair_result: str = "not_attempted"
+    attempt_type: str = "initial"
+    total_provider_duration_ms: float | None = None
+    budget_remaining: int | None = None
 
 
 _RETRYABLE_JUDGE_FAULTS: frozenset[ProviderFaultCode] = frozenset({
@@ -70,12 +78,14 @@ class HybridEvaluator(BaseEvaluator):
         diagnostic_sink: Callable[[HybridEvaluationDiagnostic], None] | None = None,
         require_complete_response_for_semantic: bool = False,
         max_technical_retries: int = 0,
+        max_validation_repairs: int = 0,
     ) -> None:
         self._provider = provider
         self._request_builder = request_builder or EvaluationRequestBuilder()
         self._diagnostic_sink = diagnostic_sink
         self._require_complete_response_for_semantic = require_complete_response_for_semantic
         self._max_technical_retries = max(0, min(int(max_technical_retries), 3))
+        self._max_validation_repairs = max(0, min(int(max_validation_repairs), 1))
 
     def evaluate(self, testcase: TestCase, observation: Observation, *,
                  prepared_prompt: str | None = None,
@@ -95,7 +105,12 @@ class HybridEvaluator(BaseEvaluator):
                    fault=None, provider_calls: int = 0,
                    retry_attempted: bool = False,
                    retry_prevented_by_budget: bool = False,
-                   validation_code: str | None = None) -> EvaluationResult:
+                   validation_code: str | None = None,
+                   validation_path: str | None = None,
+                   repair_attempted: bool = False,
+                   repair_result: str = "not_attempted",
+                   attempt_type: str = "initial",
+                   total_provider_duration_ms: float | None = None) -> EvaluationResult:
             explanation = build_evaluation_explanation(
                 testcase=testcase, result=result, observation=observation,
                 evidence_v2=evidence_v2, semantic_judge_used=invoked,
@@ -107,6 +122,8 @@ class HybridEvaluator(BaseEvaluator):
                 final_status=result.status,
                 semantic_invoked=invoked,
                 request_sha256=request.sha256 if request is not None else None,
+                output_contract_version=request.output_contract_version if request is not None else None,
+                citation_catalog_sha256=request.citation_catalog_sha256 if request is not None else None,
                 skill_version=request.skill.version if request is not None else None,
                 skill_sha256=request.skill.sha256 if request is not None else None,
                 classification=recommendation.classification if recommendation is not None else None,
@@ -132,6 +149,12 @@ class HybridEvaluator(BaseEvaluator):
                 skill_selected_sha256=getattr(bundle, "selected_sha256", None),
                 skill_hash_algorithm=getattr(bundle, "hash_algorithm", None),
                 validation_code=validation_code,
+                validation_path=validation_path,
+                repair_attempted=repair_attempted,
+                repair_result=repair_result,
+                attempt_type=attempt_type,
+                total_provider_duration_ms=total_provider_duration_ms,
+                budget_remaining=getattr(self._provider, "remaining", None),
             ))
             return result
 
@@ -211,13 +234,25 @@ class HybridEvaluator(BaseEvaluator):
         recommendation = None
         fault = None
         output_validation_code = None
+        output_validation_path = None
+        repair_attempted = False
+        repair_result = "not_attempted"
+        repair_attempt_number = None
+        last_attempt_type = "initial"
+        current_request = request
+        total_provider_duration_ms = 0.0
         resolved = None
         while True:
             attempts += 1
             retry_attempted = attempts > 1
+            last_attempt_type = (
+                "validation_repair" if attempts == repair_attempt_number
+                else "technical_retry" if attempts > 1 else "initial"
+            )
             output_validation_code = None
+            output_validation_path = None
             try:
-                outcome = self._provider.evaluate(request)
+                outcome = self._provider.evaluate(current_request)
             except RunCancelledError:
                 raise
             except JudgeOutputError as exc:
@@ -225,6 +260,7 @@ class HybridEvaluator(BaseEvaluator):
                 provider_calls += 1
                 fault = ProviderFaultCode.INVALID_OUTPUT
                 output_validation_code = exc.code
+                output_validation_path = exc.path
                 resolved = error("Semantic Judge returned an invalid assessment.", "evaluator_runtime_error")
             except Exception:
                 outcome = None
@@ -232,20 +268,45 @@ class HybridEvaluator(BaseEvaluator):
                 fault = ProviderFaultCode.PROCESS_ERROR
                 resolved = error("Semantic Judge provider failed before returning a valid assessment.", "evaluator_runtime_error")
             else:
-                recommendation, fault = validated_recommendation(outcome, request)
+                total_provider_duration_ms += float(getattr(outcome, "duration_ms", 0) or 0)
+                recommendation, fault = validated_recommendation(outcome, current_request)
                 if (fault is ProviderFaultCode.INVALID_OUTPUT and outcome.result is not None
                         and outcome.fault is None):
                     try:
-                        parse_judge_response(outcome.result.model_dump_json(), request)
+                        validate_judge_result(outcome.result, current_request)
                     except JudgeOutputError as exc:
                         output_validation_code = exc.code
+                        output_validation_path = exc.path
                 if fault not in {ProviderFaultCode.JUDGE_DISABLED, ProviderFaultCode.BUDGET_EXHAUSTED}:
                     provider_calls += 1
                 resolved = resolve_verdict(
                     EvaluationResult(status=None, requires_semantic_evaluation=True,
                                      reason="Judge-centric assessment required."),
-                    outcome, request, observation, testcase,
+                    outcome, current_request, observation, testcase,
                 )
+            if attempts == repair_attempt_number:
+                repair_result = "valid" if resolved.status in {EvaluationStatus.PASS, EvaluationStatus.FAIL} else "invalid"
+            invalid_assessment = fault is ProviderFaultCode.INVALID_OUTPUT or (
+                resolved is not None and resolved.matched_rule_type == "judge_evidence_validation_error"
+            )
+            if invalid_assessment and not repair_attempted and self._max_validation_repairs:
+                remaining = getattr(self._provider, "remaining", None)
+                if isinstance(remaining, int) and remaining <= 0:
+                    retry_prevented_by_budget = True
+                    repair_result = "budget_exhausted"
+                else:
+                    feedback = {"validation_code": (
+                        outcome.fault.validation_code if outcome is not None and outcome.fault is not None
+                        else output_validation_code or "judge_evidence_validation_error"
+                    ) or "invalid_output"}
+                    path = (outcome.fault.validation_path if outcome is not None and outcome.fault is not None
+                            else output_validation_path)
+                    if path:
+                        feedback["validation_path"] = path
+                    current_request = request.model_copy(update={"repair_feedback": feedback})
+                    repair_attempted = True
+                    repair_attempt_number = attempts + 1
+                    continue
             retryable = fault in _RETRYABLE_JUDGE_FAULTS or (
                 resolved is not None and resolved.matched_rule_type == "judge_evidence_validation_error"
             )
@@ -267,6 +328,12 @@ class HybridEvaluator(BaseEvaluator):
             recommendation=recommendation, fault=fault,
             provider_calls=provider_calls, retry_attempted=retry_attempted,
             retry_prevented_by_budget=retry_prevented_by_budget,
+            validation_path=(outcome.fault.validation_path if outcome is not None and outcome.fault is not None
+                             else output_validation_path),
+            repair_attempted=repair_attempted,
+            repair_result=repair_result,
+            attempt_type=last_attempt_type,
+            total_provider_duration_ms=total_provider_duration_ms if provider_calls else None,
             validation_code=(outcome.fault.validation_code if outcome is not None and outcome.fault is not None
                              else output_validation_code or (
                                  "judge_evidence_validation_error"
