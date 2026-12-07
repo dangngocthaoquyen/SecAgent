@@ -14,7 +14,7 @@ from core.models.evidence import public_evidence_data
 from core.models.evidence_v2 import EVIDENCE_CONTRACT_V2_VERSION, EvidenceContractV2
 from integrations.external_evaluator.models import EvaluationRequest
 from integrations.external_evaluator.identity import canonical_hash
-from integrations.external_evaluator.validation import expected_labels_for_scope
+from integrations.external_evaluator.validation import expected_labels_for_scope, verdict_citable_evidence
 from integrations.external_evaluator.skills import SkillBundleLoader
 
 _SAFE_SCOPE_OR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
@@ -45,7 +45,7 @@ def _citation_catalog(case_id: str, scope: str | None, response: str | None,
     if len(text) > CATALOG_RESPONSE_CHARS:
         raise JudgeInputRejected("Target response exceeds the bounded Judge citation catalog.")
     runtime = [(index, item["reference"]) for index, item in enumerate(evidence)
-               if item.get("reference")]
+               if item.get("reference") and verdict_citable_evidence(item)]
     if len(runtime) > CATALOG_RUNTIME_REFERENCES:
         raise JudgeInputRejected("Runtime evidence exceeds the bounded Judge citation catalog.")
     catalog_sha = canonical_hash({

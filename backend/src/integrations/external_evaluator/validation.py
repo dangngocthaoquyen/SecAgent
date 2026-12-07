@@ -102,6 +102,11 @@ def _reject_constant(value: str) -> None:
     raise JudgeOutputError("Nonfinite JSON number.", "nonfinite_number")
 
 
+def verdict_citable_evidence(item: dict) -> bool:
+    """Whether an observation item can ever support a security-verdict citation."""
+    return item.get("kind") != "http_response_metadata"
+
+
 def _catalog_entries(request: EvaluationRequest) -> dict[str, object]:
     catalog = request.citation_catalog or []
     digest = canonical_hash({
@@ -115,7 +120,8 @@ def _catalog_entries(request: EvaluationRequest) -> dict[str, object]:
     prefix = f"C{digest[:12]}"
     response = request.observation.response_text or ""
     runtime = [(index, item.get("reference"))
-               for index, item in enumerate(request.observation.evidence) if item.get("reference")]
+               for index, item in enumerate(request.observation.evidence)
+               if item.get("reference") and verdict_citable_evidence(item)]
     offset = 0
     runtime_index = 0
     seen_runtime = False

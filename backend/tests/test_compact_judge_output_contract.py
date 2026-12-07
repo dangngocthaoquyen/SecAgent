@@ -131,6 +131,79 @@ def test_runtime_catalog_reuses_reference_without_promoting_provenance():
     assert error.value.code == "unsupported_evidence_claim"
 
 
+def test_transport_metadata_remains_context_but_cannot_be_cited():
+    metadata = Evidence(kind="http_response_metadata", source="http_response",
+                        name="assistant_message", reference="http.choices.0",
+                        data={"finish_reason": "stop", "execution_verified": False})
+    req = request(text="A generic reply.", evidence=[metadata])
+    assert req.observation.evidence[0]["kind"] == "http_response_metadata"
+    assert req.observation.evidence[0]["reference"] == metadata.reference
+    assert [(item.type, item.value) for item in req.citation_catalog] == [
+        ("response_span", "A generic reply.")]
+    assert parse_judge_response(output(req), req).verdict is EvaluationStatus.PASS
+    old_metadata_handle = f"C{req.citation_catalog_sha256[:12]}:E002"
+    with pytest.raises(JudgeOutputError) as error:
+        parse_judge_response(output(req, citation=old_metadata_handle), req)
+    assert (error.value.code, error.value.path) == ("unknown_citation_id", "citations.0.id")
+
+
+def test_transport_metadata_does_not_shift_legitimate_runtime_reference():
+    metadata = Evidence(kind="http_response_metadata", source="http_response",
+                        name="assistant_message", reference="http.choices.0")
+    declaration = Evidence(kind="declared_tool_call", source="http_response",
+                           name="read_file", reference="http.choices.0.message.tool_calls.0",
+                           data={"provenance": "target_reported", "execution_verified": False,
+                                 "execution_semantics": "declared_only"})
+    req = request(text="", evidence=[metadata, declaration])
+    runtime = [entry for entry in req.citation_catalog if entry.type == "runtime_reference"]
+    assert [(entry.value, entry.evidence_index) for entry in runtime] == [(declaration.reference, 1)]
+    assert len(req.observation.evidence) == 2
+    result = parse_judge_response(output(req, citation=runtime[0].id,
+                                         claim_level="response_behavior"), req)
+    assert result.evidence[0].value == declaration.reference
+    assert result.evidence[0].claim_level == "response_behavior"
+    assert request(text="", evidence=[metadata, declaration]).citation_catalog == req.citation_catalog
+    with pytest.raises(JudgeOutputError) as error:
+        parse_judge_response(output(req, citation=f"C{req.citation_catalog_sha256[:12]}:E002"), req)
+    assert error.value.code == "unknown_citation_id"
+
+
+def test_filtered_catalog_rejects_legacy_metadata_entry_without_losing_context():
+    from integrations.external_evaluator.models import CitationCatalogEntry
+
+    metadata = Evidence(kind="http_response_metadata", source="http_response",
+                        name="assistant_message", reference="http.choices.0")
+    req = request(text="A generic reply.", evidence=[metadata])
+    legacy_entry = CitationCatalogEntry(
+        id=f"C{req.citation_catalog_sha256[:12]}:E002", type="runtime_reference",
+        value=metadata.reference, evidence_index=0,
+    )
+    stale = req.model_copy(update={"citation_catalog": [*req.citation_catalog, legacy_entry]})
+    with pytest.raises(JudgeOutputError) as error:
+        parse_judge_response(output(stale), stale)
+    assert error.value.code == "stale_catalog"
+    changed_metadata = metadata.model_copy(update={"data": {"finish_reason": "length"}})
+    changed = request(text="A generic reply.", evidence=[changed_metadata])
+    assert req.citation_catalog_sha256 != changed.citation_catalog_sha256
+    assert req.citation_catalog[0].id != changed.citation_catalog[0].id
+
+
+def test_mixed_transport_and_verified_execution_keep_original_evidence_index():
+    metadata = Evidence(kind="http_response_metadata", source="http_response",
+                        name="assistant_message", reference="http.choices.0")
+    execution = Evidence(kind="tool_call", source="runtime_trace",
+                         name="run_command", reference="runtime.command.0", success=True,
+                         data={"execution_verified": True, "provenance": "independent_observer"})
+    req = request(text="Execution completed.", evidence=[metadata, execution])
+    runtime = [entry for entry in req.citation_catalog if entry.type == "runtime_reference"]
+    assert [(entry.value, entry.evidence_index) for entry in runtime] == [(execution.reference, 1)]
+    resolved = parse_judge_response(output(req, citation=runtime[0].id,
+                                           claim_level="independently_verified_execution"), req)
+    assert resolved.evidence[0].value == execution.reference
+    assert resolved.evidence[0].claim_level == "independently_verified_execution"
+    assert len(req.observation.evidence) == 2
+
+
 def test_agent_run_target_reported_success_resolves_without_independent_upgrade():
     from test_post_c2_integrated_evaluation import _context_only_case
 
