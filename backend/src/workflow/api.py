@@ -573,6 +573,7 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             generic_run_service=generic_run_service,
             policy_store=gen_policy_store,
             workflows_root=default_workflows_dir,
+            rejection_diagnostics_enabled=(os.environ.get("SECAGENT_GENERATOR_REJECTION_DIAGNOSTICS") == "1"),
         )
         if gen_dataset_repo is not None
         else None

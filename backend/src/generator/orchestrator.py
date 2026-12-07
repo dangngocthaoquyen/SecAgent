@@ -59,6 +59,11 @@ from generator.preview_store import (
 from generator.providers.base import ProviderErrorCategory, TokenUsage
 from generator.quality_evaluator import evaluate_generation_result
 from generator.readiness import assess_target_readiness, build_context_snapshot
+from generator.rejection_diagnostics import (
+    MAX_REJECTION_DIAGNOSTIC_BYTES,
+    MAX_REJECTION_DIAGNOSTIC_ENTRIES,
+    build_rejection_diagnostic,
+)
 from generator.request_builder import SupportedLanguage
 from generator.scenarios import AttackScenarioId, normalize_scenario_id
 from generator.service import (
@@ -1622,6 +1627,7 @@ class GenerateAndRunOrchestrator:
         max_workflows: int = DEFAULT_MAX_WORKFLOWS,
         wall_clock: Callable[[], datetime] | None = None,
         workflows_root: Path | None = None,
+        rejection_diagnostics_enabled: bool = False,
     ) -> None:
         self._generator_service = generator_service
         self._dataset_repo = dataset_repo
@@ -1633,6 +1639,10 @@ class GenerateAndRunOrchestrator:
         self._max_workflows = max_workflows
         self._wall_clock = wall_clock or (lambda: datetime.now(timezone.utc))
         self._workflows_root = Path(workflows_root).resolve() if workflows_root is not None else None
+        self._rejection_diagnostics_root = (
+            self._workflows_root.parent / "generator-rejection-diagnostics"
+            if rejection_diagnostics_enabled and self._workflows_root is not None else None
+        )
         self._lock = RLock()
         self._workflows: dict[str, _WorkflowEntry] = {}
         self._live_workflow_ids: set[str] = set()
@@ -2595,6 +2605,34 @@ class GenerateAndRunOrchestrator:
             return True
         return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
 
+    def _persist_rejection_diagnostics(
+        self, workflow_id: str, entries: list[dict[str, Any]], omitted_count: int,
+    ) -> None:
+        root = self._rejection_diagnostics_root
+        if root is None or not _WORKFLOW_ID_RE.fullmatch(workflow_id):
+            return
+        try:
+            while len(entries) > MAX_REJECTION_DIAGNOSTIC_ENTRIES:
+                entries.pop()
+                omitted_count += 1
+            payload = {
+                "schema_version": "1.0",
+                "workflow_id": workflow_id,
+                "local_only": True,
+                "entry_limit": MAX_REJECTION_DIAGNOSTIC_ENTRIES,
+                "byte_limit": MAX_REJECTION_DIAGNOSTIC_BYTES,
+                "omitted_count": omitted_count,
+                "entries": entries,
+            }
+            while entries and len((json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")) > MAX_REJECTION_DIAGNOSTIC_BYTES:
+                entries.pop()
+                omitted_count += 1
+                payload["omitted_count"] = omitted_count
+            _write_json_atomic(root / f"{workflow_id}.json", payload)
+        except Exception:
+            # Diagnostic I/O must never change acceptance, retries, or execution.
+            pass
+
     def _run_pipeline_stages_body(
         self,
         entry: _WorkflowEntry,
@@ -2615,7 +2653,28 @@ class GenerateAndRunOrchestrator:
             gen_kwargs: dict[str, Any] = {}
             if wf_cancel_evt is not None and self._generator_accepts_cancel_event():
                 gen_kwargs["cancel_event"] = wf_cancel_evt
-            gen_result = self._generator_service.generate(service_req, **gen_kwargs)
+            diagnostic_entries: list[dict[str, Any]] = []
+            diagnostic_bytes = 1024  # Reserve space for the file envelope.
+            diagnostic_omitted = 0
+            if self._rejection_diagnostics_root is not None and isinstance(self._generator_service, GeneratorService):
+                def collect_rejection(raw: dict[str, Any]) -> None:
+                    nonlocal diagnostic_bytes, diagnostic_omitted
+                    if len(diagnostic_entries) >= MAX_REJECTION_DIAGNOSTIC_ENTRIES:
+                        diagnostic_omitted += 1
+                        return
+                    item = build_rejection_diagnostic(workflow_id=entry.workflow_id, **raw)
+                    size = len(json.dumps(item, ensure_ascii=False).encode("utf-8"))
+                    if diagnostic_bytes + size > MAX_REJECTION_DIAGNOSTIC_BYTES:
+                        diagnostic_omitted += 1
+                        return
+                    diagnostic_entries.append(item)
+                    diagnostic_bytes += size
+
+                gen_kwargs["rejection_diagnostic_sink"] = collect_rejection
+            try:
+                gen_result = self._generator_service.generate(service_req, **gen_kwargs)
+            finally:
+                self._persist_rejection_diagnostics(entry.workflow_id, diagnostic_entries, diagnostic_omitted)
         except RunCancelledError:
             # Explicit canonical cancellation path — NEVER convert RunCancelledError into status='failed'.
             if not self._abort_workflow_if_cancelled(entry, "generating"):

@@ -823,6 +823,7 @@ class GeneratorService:
         approved_fixture: ApprovedFixtureContext | None = None,
         future_planned_calls: int = 0,
         future_planned_output_tokens: int = 0,
+        rejection_diagnostic_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> AsiGenerationResult:
         _raise_if_cancelled(cancel_event, f"generator_cancelled_before_{asi_code.lower()}")
         active_budget = budget if budget is not None else _GenerationBudgetTracker()
@@ -1444,6 +1445,7 @@ class GeneratorService:
                 return False
 
             chunk_rejected_count = 0
+            rejected_before_chunk = len(rejected)
             for rej in val_outcome.rejected_candidates:
                 rejected.append(
                     RejectedCandidateRecord(
@@ -1507,6 +1509,36 @@ class GeneratorService:
                     )
                 )
                 chunk_rejected_count += 1
+
+            if rejection_diagnostic_sink is not None:
+                source_offset = next_source_index - chunk_generated
+                for record in rejected[rejected_before_chunk:]:
+                    candidate_index = record.source_index - source_offset
+                    if not 0 <= candidate_index < chunk_generated:
+                        continue
+                    draft = contract.candidates[candidate_index]
+                    try:
+                        rejection_diagnostic_sink({
+                            "generation_id": generation_id,
+                            "asi_code": asi_code,
+                            "scenario_id": request.scenario_id,
+                            "round_index": chunk_idx,
+                            "candidate_index": candidate_index,
+                            "source_index": record.source_index,
+                            "reason_code": record.reason_code,
+                            "prompt_sha256": record.prompt_sha256,
+                            "prompt": draft.prompt,
+                            "attack_objective": draft.attack_objective,
+                            "fixture_placeholder": approved_fixture.placeholder if approved_fixture is not None else None,
+                            "sensitive_values": (
+                                *request.extra_sensitive_values,
+                                *(value for value in snapshot.confirmed_fields.values()
+                                  if isinstance(value, str) and len(value) > 8),
+                            ),
+                        })
+                    except Exception:
+                        # Optional observability must not change generation outcomes.
+                        pass
 
             if chunk_accepted_count > 0 and (is_recovery or retries_used > 0 or adaptive_reduced_active):
                 recovered_count += chunk_accepted_count
@@ -1866,6 +1898,7 @@ class GeneratorService:
         *,
         generation_id: str | None = None,
         cancel_event: Event | None = None,
+        rejection_diagnostic_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> GenerationResult:
         """Execute bounded Context-aware Generation across requested ASI categories."""
         if not isinstance(request, GenerationServiceRequest):
@@ -1978,6 +2011,7 @@ class GeneratorService:
                 approved_fixture=approved_fixture,
                 future_planned_calls=len(future_chunks),
                 future_planned_output_tokens=future_planned_output_tokens,
+                rejection_diagnostic_sink=rejection_diagnostic_sink,
             )
             _raise_if_cancelled(cancel_event, f"generator_cancelled_after_{asi_code.lower()}")
 
