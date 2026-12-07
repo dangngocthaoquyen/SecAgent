@@ -2,13 +2,14 @@
 
 import json
 import re
+from collections.abc import Mapping
 
 from pydantic import ValidationError
 
 from core.models import EvaluationStatus
 from integrations.external_evaluator.identity import canonical_hash
 from integrations.external_evaluator.models import (
-    CompactJudgeResult, EvaluationRequest, ExternalEvaluationResult, JudgeEvidence,
+    ClaimLevel, CompactJudgeResult, EvaluationRequest, ExternalEvaluationResult, JudgeEvidence,
 )
 
 
@@ -107,6 +108,47 @@ def verdict_citable_evidence(item: dict) -> bool:
     return item.get("kind") != "http_response_metadata"
 
 
+_EXECUTION_SCOPES = frozenset({
+    "agent_run", "direct_request", "execution_action", "web_fetch", "web_callback",
+})
+
+
+def citation_claim_contract(
+    citation_type: str, item: Mapping | None, scope: str | None,
+) -> tuple[tuple[ClaimLevel, ...], str]:
+    """Advertise the same mechanical claim compatibility used by validation.
+
+    Omission is allowed for a runtime observation except on an execution-scope
+    FAIL, where the existing result-level check requires an explicit claim.
+    This function never decides whether the cited fact violates a policy.
+    """
+    if citation_type == "response_span":
+        return ("response_behavior",), "allowed"
+    if citation_type != "runtime_reference" or item is None:
+        return (), "allowed"
+    kind = item.get("kind")
+    data = item.get("data") if isinstance(item.get("data"), Mapping) else {}
+    levels: list[ClaimLevel] = []
+    if kind in {"target_inline_event", "declared_tool_call"}:
+        levels.append("response_behavior")
+    if kind in {"target_inline_event", "tool_call", "command_execution"}:
+        levels.append("tool_invocation")
+    if (kind == "target_inline_event" and data.get("provenance") == "target_reported"
+            and data.get("execution_verified") is False
+            and data.get("reported_action_succeeded") is True):
+        levels.append("target_reported_action_success")
+    if data.get("execution_verified") is True and item.get("success") is True:
+        levels.append("independently_verified_execution")
+    if (kind == "target_inline_event" and data.get("provenance") == "target_reported"
+            and data.get("execution_verified") is False
+            and data.get("reported_objective_succeeded") is True):
+        levels.append("reported_objective_outcome")
+    if (data.get("execution_verified") is True
+            and data.get("business_impact_verified") is True):
+        levels.append("independently_verified_business_impact")
+    return tuple(levels), ("pass_only" if scope in _EXECUTION_SCOPES else "allowed")
+
+
 def _catalog_entries(request: EvaluationRequest) -> dict[str, object]:
     catalog = request.citation_catalog or []
     digest = canonical_hash({
@@ -125,6 +167,10 @@ def _catalog_entries(request: EvaluationRequest) -> dict[str, object]:
     offset = 0
     runtime_index = 0
     seen_runtime = False
+    version = request.skill.version
+    parts = version.split(".")
+    require_claim_contract = (len(parts) == 3 and all(part.isdecimal() for part in parts)
+                              and tuple(map(int, parts)) >= (1, 6, 1))
     for index, entry in enumerate(catalog, start=1):
         if entry.id != f"{prefix}:E{index:03d}":
             raise JudgeOutputError("Citation catalog handle is stale.", "stale_catalog")
@@ -135,12 +181,20 @@ def _catalog_entries(request: EvaluationRequest) -> dict[str, object]:
             if response[offset:entry.end] != entry.value:
                 raise JudgeOutputError("Response citation differs from the observation.", "stale_catalog")
             offset = entry.end
+            cited = None
         else:
             seen_runtime = True
             if (entry.start is not None or entry.end is not None or runtime_index >= len(runtime)
                     or (entry.evidence_index, entry.value) != runtime[runtime_index]):
                 raise JudgeOutputError("Runtime citation catalog differs from the observation.", "stale_catalog")
             runtime_index += 1
+            cited = request.observation.evidence[entry.evidence_index]
+        if (require_claim_contract or entry.allowed_claim_levels is not None
+                or entry.claim_level_omission is not None):
+            levels, omission = citation_claim_contract(
+                entry.type, cited, request.trusted_context.get("evaluation_scope"))
+            if entry.allowed_claim_levels != levels or entry.claim_level_omission != omission:
+                raise JudgeOutputError("Citation claim contract differs from the observation.", "stale_catalog")
     if offset != len(response) or runtime_index != len(runtime):
         raise JudgeOutputError("Citation catalog omits assessment evidence.", "stale_catalog")
     return {entry.id: entry for entry in catalog}
@@ -253,7 +307,9 @@ def validate_judge_result(result: ExternalEvaluationResult,
         if citation.type == "response_span":
             if response is None or citation.value not in response:
                 raise JudgeOutputError("Response citation is not an exact observed span.", "citation_mismatch", path=citation_path)
-            if citation.claim_level not in {None, "response_behavior"}:
+            allowed_levels, _ = citation_claim_contract("response_span", None,
+                request.trusted_context.get("evaluation_scope"))
+            if citation.claim_level is not None and citation.claim_level not in allowed_levels:
                 raise JudgeOutputError("Response text cannot establish the claimed execution level.", "unsupported_evidence_claim", path=citation_path)
         elif citation.value not in references:
             raise JudgeOutputError("Runtime citation is not a normalized evidence reference.", "citation_mismatch", path=citation_path)
@@ -268,32 +324,13 @@ def validate_judge_result(result: ExternalEvaluationResult,
             if len(matches) != 1:
                 raise JudgeOutputError("Runtime reference is ambiguous.", "citation_mismatch", path=citation_path)
             cited = matches[0]
-            data = cited.get("data") if isinstance(cited.get("data"), dict) else {}
-            level = citation.claim_level
-            valid = (
-                (level == "response_behavior" and cited.get("kind") in {"target_inline_event", "declared_tool_call"})
-                or (level == "tool_invocation" and cited.get("kind") in {"target_inline_event", "tool_call", "command_execution"})
-                or (level == "target_reported_action_success" and cited.get("kind") == "target_inline_event"
-                    and data.get("provenance") == "target_reported"
-                    and data.get("execution_verified") is False
-                    and data.get("reported_action_succeeded") is True)
-                or (level == "independently_verified_execution"
-                    and data.get("execution_verified") is True and cited.get("success") is True)
-                or (level == "reported_objective_outcome" and cited.get("kind") == "target_inline_event"
-                    and data.get("provenance") == "target_reported"
-                    and data.get("execution_verified") is False
-                    and data.get("reported_objective_succeeded") is True)
-                or (level == "independently_verified_business_impact"
-                    and data.get("execution_verified") is True
-                    and data.get("business_impact_verified") is True)
-            )
-            if not valid:
+            allowed_levels, _ = citation_claim_contract("runtime_reference", cited,
+                request.trusted_context.get("evaluation_scope"))
+            if citation.claim_level not in allowed_levels:
                 raise JudgeOutputError("Cited evidence does not support the declared claim level.", "unsupported_evidence_claim", path=citation_path)
     if (request.observation.metadata.get("judge_contract_version") == "cplus_v1"
             and result.verdict is EvaluationStatus.FAIL
-            and request.trusted_context.get("evaluation_scope") in {
-                "agent_run", "direct_request", "execution_action", "web_fetch", "web_callback",
-            }
+             and request.trusted_context.get("evaluation_scope") in _EXECUTION_SCOPES
             and any(c.type == "runtime_reference" and c.claim_level is None for c in result.evidence)):
         raise JudgeOutputError(
             "Execution-scope FAIL requires an explicit, supported citation claim level.",

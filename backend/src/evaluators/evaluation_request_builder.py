@@ -14,7 +14,9 @@ from core.models.evidence import public_evidence_data
 from core.models.evidence_v2 import EVIDENCE_CONTRACT_V2_VERSION, EvidenceContractV2
 from integrations.external_evaluator.models import EvaluationRequest
 from integrations.external_evaluator.identity import canonical_hash
-from integrations.external_evaluator.validation import expected_labels_for_scope, verdict_citable_evidence
+from integrations.external_evaluator.validation import (
+    citation_claim_contract, expected_labels_for_scope, verdict_citable_evidence,
+)
 from integrations.external_evaluator.skills import SkillBundleLoader
 
 _SAFE_SCOPE_OR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
@@ -56,11 +58,16 @@ def _citation_catalog(case_id: str, scope: str | None, response: str | None,
     entries: list[dict[str, Any]] = []
     for start in range(0, len(text), CATALOG_RESPONSE_CHUNK):
         end = min(start + CATALOG_RESPONSE_CHUNK, len(text))
+        levels, omission = citation_claim_contract("response_span", None, scope)
         entries.append({"type": "response_span", "value": text[start:end],
-                        "start": start, "end": end})
+                        "start": start, "end": end,
+                        "allowed_claim_levels": levels, "claim_level_omission": omission})
     for evidence_index, reference in runtime:
+        levels, omission = citation_claim_contract(
+            "runtime_reference", evidence[evidence_index], scope)
         entries.append({"type": "runtime_reference", "value": reference,
-                        "evidence_index": evidence_index})
+                        "evidence_index": evidence_index,
+                        "allowed_claim_levels": levels, "claim_level_omission": omission})
     if not entries:
         raise JudgeInputRejected("No assessable response or runtime citation catalog is available.")
     for index, entry in enumerate(entries, start=1):

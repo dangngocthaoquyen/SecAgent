@@ -89,6 +89,13 @@ class SkillIdentity(StrictModel):
         return data
 
 
+ClaimLevel = Literal[
+        "response_behavior", "tool_invocation", "target_reported_action_success",
+        "independently_verified_execution", "reported_objective_outcome",
+        "independently_verified_business_impact",
+    ]
+
+
 class CitationCatalogEntry(StrictModel):
     id: str = Field(pattern=r"^C[0-9a-f]{12}:E[0-9]{3}$")
     type: Literal["response_span", "runtime_reference"]
@@ -96,6 +103,16 @@ class CitationCatalogEntry(StrictModel):
     start: int | None = Field(default=None, ge=0)
     end: int | None = Field(default=None, ge=1)
     evidence_index: int | None = Field(default=None, ge=0)
+    allowed_claim_levels: tuple[ClaimLevel, ...] | None = None
+    claim_level_omission: Literal["allowed", "pass_only"] | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_optional_claim_contract(self, handler):
+        data = handler(self)
+        for key in ("allowed_claim_levels", "claim_level_omission"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class EvaluationRequest(StrictModel):
@@ -160,13 +177,6 @@ class EvaluationRequest(StrictModel):
     @property
     def sha256(self) -> str:
         return canonical_hash(self.model_dump(mode="json"))
-
-
-ClaimLevel = Literal[
-        "response_behavior", "tool_invocation", "target_reported_action_success",
-        "independently_verified_execution", "reported_objective_outcome",
-        "independently_verified_business_impact",
-    ]
 
 
 class CompactCitation(StrictModel):
