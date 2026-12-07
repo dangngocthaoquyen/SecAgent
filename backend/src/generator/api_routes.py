@@ -229,7 +229,7 @@ class GenerateApiRequest(StrictGeneratorModel):
     deduplicate_across_asi: bool = Field(
         default=GENERATOR_API_DEFAULT_DEDUPLICATE_ACROSS_ASI, strict=True
     )
-    max_calls_per_asi: int | None = Field(default=None, ge=1, le=2, strict=True)
+    max_calls_per_asi: int | None = Field(default=None, ge=1, le=4, strict=True)
     timeout_seconds: float | None = Field(default=None, gt=0.0, le=120.0, allow_inf_nan=False)
     scenario_id: AttackScenarioId | None = None
     approved_fixture_id: str | None = Field(default=None, pattern=FIXTURE_ID_PATTERN)
@@ -255,11 +255,7 @@ class GenerateApiRequest(StrictGeneratorModel):
     def to_service_request(self) -> GenerationServiceRequest:
         resolved_max_calls = self.max_calls_per_asi
         if resolved_max_calls is None:
-            has_multi_chunk = any(
-                isinstance(val, int) and val > DEFAULT_GENERATION_CHUNK_SIZE
-                for val in self.counts_by_asi.values()
-            )
-            resolved_max_calls = 2 if (has_multi_chunk or self.scenario_id is not None) else 1
+            resolved_max_calls = 4
         return GenerationServiceRequest(
             target_id=self.target_id,
             counts_by_asi=self.counts_by_asi,
@@ -505,7 +501,7 @@ def register_generator_routes(app: Flask, ctx: GeneratorApiContext) -> None:
             defaults={
                 "deduplicate_across_asi": GENERATOR_API_DEFAULT_DEDUPLICATE_ACROSS_ASI,
                 "deduplication_method": DEDUPLICATION_METHOD_V2,
-                "max_calls_per_asi": 1,
+                "max_calls_per_asi": 4,
                 "language": "en",
             },
             skills=skills_loaded,

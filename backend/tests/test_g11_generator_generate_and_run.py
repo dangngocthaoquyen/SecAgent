@@ -779,6 +779,7 @@ def test_g11_6_provider_failure_and_invalid_output_and_duplicates(tmp_path: Path
             "target_id": "chat-demo-01",
             "counts_by_asi": {"ASI01": 3},
             "authorization_confirmed": True,
+                "max_calls_per_asi": 1,
         }),
     )
     wf_dup = r_dup.get_json()["workflow"]

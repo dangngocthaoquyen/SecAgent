@@ -281,7 +281,7 @@ describe('G20 Phase 2 Scenario Selector, Fixture Gating, and 15-vs-20 Partial Ho
         counts_by_asi: { ASI01: 20 },
         scenario_id: 'web_fetch_injection',
         approved_fixture_id: 'flight-html',
-        max_calls_per_asi: 2,
+        max_calls_per_asi: 4,
       }),
     );
 

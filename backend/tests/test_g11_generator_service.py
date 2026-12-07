@@ -1025,22 +1025,26 @@ def test_provider_errors_bounded_retry_and_truncated_output(tmp_path: Path) -> N
     assert res_auth.total_call_count == 1
     assert res_auth.asi_results["ASI01"].provider_error_category == ProviderErrorCategory.AUTH_REJECTED
 
-    # E. Partial output NEVER triggers a 2nd call to "top up" even when max_calls_per_asi=2
+    # E. An explicit allowance of 2 permits exactly one deficit top-up.
     partial_provider = MockGeneratorProvider(
         fixtures=[
             MockFixtureResponse(
                 mode="success",
                 raw_text=_output_json("ASI01", [_candidate_dict(prompt="Only one returned")]),
             ),
-            MockFixtureResponse(mode="success"),
+            MockFixtureResponse(mode="success", raw_text=_output_json("ASI01", [
+                _candidate_dict(prompt="Second distinct returned"),
+                _candidate_dict(prompt="Third distinct returned"),
+            ])),
         ]
     )
     svc_partial = GeneratorService(catalog=catalog, application_contexts=app_store, provider=partial_provider)
     res_partial = svc_partial.generate(
         GenerationServiceRequest(target_id=target_id, counts_by_asi={"ASI01": 3}, max_calls_per_asi=2)
     )
-    assert res_partial.total_call_count == 1
-    assert res_partial.asi_results["ASI01"].status == "partial"
+    assert res_partial.total_call_count == 2
+    assert res_partial.asi_results["ASI01"].status == "completed"
+    assert res_partial.asi_results["ASI01"].retry_count == 1
 
     # F. Truncated output (provider finish_reason="length") -> status="truncated", never retried
     trunc_provider = MockGeneratorProvider(fixtures=[MockFixtureResponse(mode="truncated_response")])

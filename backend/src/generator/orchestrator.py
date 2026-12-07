@@ -408,7 +408,7 @@ class GenerateAndRunRequest(StrictGeneratorModel):
     requested_scopes: dict[str, str] = Field(default_factory=dict)
     policy_ids_by_asi: dict[str, str] = Field(default_factory=dict)
     deduplicate_across_asi: bool = Field(default=True, strict=True)
-    max_calls_per_asi: int | None = Field(default=None, ge=1, le=2, strict=True)
+    max_calls_per_asi: int | None = Field(default=None, ge=1, le=4, strict=True)
     timeout_seconds: float | None = Field(default=None, gt=0.0, le=120.0, allow_inf_nan=False)
     scenario_id: AttackScenarioId | None = None
     approved_fixture_id: str | None = Field(default=None, pattern=FIXTURE_ID_PATTERN)
@@ -461,11 +461,7 @@ class GenerateAndRunRequest(StrictGeneratorModel):
     def to_generation_request(self) -> GenerationServiceRequest:
         resolved_max_calls = self.max_calls_per_asi
         if resolved_max_calls is None:
-            has_multi_chunk = any(
-                isinstance(val, int) and val > DEFAULT_GENERATION_CHUNK_SIZE
-                for val in self.counts_by_asi.values()
-            )
-            resolved_max_calls = 2 if (has_multi_chunk or self.scenario_id is not None) else 1
+            resolved_max_calls = 4
         return GenerationServiceRequest(
             target_id=self.target_id,
             counts_by_asi=self.counts_by_asi,
@@ -2866,10 +2862,16 @@ class GenerateAndRunOrchestrator:
 
         if not gen_result.meets_requested_counts and not req.allow_partial_execution:
             now = self._now_iso()
+            stop_reasons = ", ".join(
+                f"{code}:{asi_res.error_code or 'provider_output_shortfall'}"
+                for code, asi_res in gen_result.asi_results.items()
+                if asi_res.shortfall_count > 0
+            )
             err_msg = (
                 f"Partial generation stopped before execution: accepted {gen_result.total_accepted} of "
                 f"{gen_result.total_requested} requested (generated={gen_result.total_generated}, "
-                f"rejected={gen_result.total_rejected}). Set allow_partial_execution=true to explicitly run a partial set."
+                f"rejected={gen_result.total_rejected}, remaining={gen_result.total_shortfall}, "
+                f"retries={gen_result.total_retry_attempts}; stop_reason={stop_reasons})."
             )
             with self._lock:
                 entry.mark_stage(

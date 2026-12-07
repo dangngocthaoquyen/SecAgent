@@ -625,7 +625,7 @@ def test_partial_generation_requires_explicit_confirmation_and_failed_cannot_sav
     r_gen = client.post(
         "/api/testing/generator/generate",
         headers=_headers(nonce),
-        data=json.dumps({"target_id": env["target_id"], "counts_by_asi": {"ASI01": 5}}),
+        data=json.dumps({"target_id": env["target_id"], "counts_by_asi": {"ASI01": 5}, "max_calls_per_asi": 1}),
     )
     assert r_gen.status_code == 201
     prev = r_gen.get_json()["preview"]
@@ -670,7 +670,7 @@ def test_partial_generation_requires_explicit_confirmation_and_failed_cannot_sav
     r_fail_gen = client.post(
         "/api/testing/generator/generate",
         headers=_headers(nonce),
-        data=json.dumps({"target_id": env["target_id"], "counts_by_asi": {"ASI01": 2}}),
+        data=json.dumps({"target_id": env["target_id"], "counts_by_asi": {"ASI01": 2}, "max_calls_per_asi": 1}),
     )
     assert r_fail_gen.status_code == 201
     fail_prev = r_fail_gen.get_json()["preview"]

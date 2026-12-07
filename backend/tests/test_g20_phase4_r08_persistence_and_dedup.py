@@ -621,7 +621,7 @@ def test_r08_generator_only_preview_edit_save_lifecycle_and_partial_safeguard(
     r_partial_gen = client.post(
         "/api/testing/generator/generate",
         headers=_headers(nonce),
-        data=json.dumps({"target_id": env["target_id"], "counts_by_asi": {"ASI01": 2}}),
+        data=json.dumps({"target_id": env["target_id"], "counts_by_asi": {"ASI01": 2}, "max_calls_per_asi": 1}),
     )
     assert r_partial_gen.status_code == 201
     p_part = r_partial_gen.get_json()["preview"]

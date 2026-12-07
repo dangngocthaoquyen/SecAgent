@@ -79,10 +79,10 @@ export function getAttackScenarioOption(scenarioId?: string | null): AttackScena
 }
 
 export function resolveMaxCallsPerAsi(
-  totalRequested: number,
-  scenarioId?: string | null,
-): 1 | 2 {
-  return totalRequested > 15 || Boolean(scenarioId) ? 2 : 1;
+  _totalRequested: number,
+  _scenarioId?: string | null,
+): 4 {
+  return 4;
 }
 
 export function hasMissingRequiredFixture(config: GeneratorConfigState): boolean {
@@ -664,7 +664,7 @@ export type GenerateAndRunRequestPayload = {
   requested_scopes?: Partial<Record<AsiCode, string>>;
   policy_ids_by_asi?: Partial<Record<AsiCode, string>>;
   deduplicate_across_asi?: true;
-  max_calls_per_asi?: 1 | 2;
+  max_calls_per_asi?: 1 | 2 | 3 | 4;
   scenario_id?: AttackScenarioId | null;
   approved_fixture_id?: string | null;
   allow_schema_repair?: boolean;

@@ -293,6 +293,7 @@ def test_r05_always_on_dedup_legacy_false_ignored_and_near_dup_polarity_preserve
             {
                 "target_id": env["target_id"],
                 "counts_by_asi": {"ASI01": 3, "ASI02": 2},
+                "max_calls_per_asi": 1,
             }
         ),
     )
@@ -367,6 +368,7 @@ def test_r05_always_on_dedup_legacy_false_ignored_and_near_dup_polarity_preserve
                 "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "async_execution": False,
+                "max_calls_per_asi": 1,
             }
         ),
     )
@@ -421,7 +423,7 @@ def test_r05_asi01_20_duplicate_recovery_and_honest_partial(tmp_path: Path) -> N
     r_p = env_p["client"].post(
         "/api/testing/generator/generate",
         headers=_headers(env_p["nonce"]),
-        data=json.dumps({"target_id": env_p["target_id"], "counts_by_asi": {"ASI01": 20}}),
+            data=json.dumps({"target_id": env_p["target_id"], "counts_by_asi": {"ASI01": 20}, "max_calls_per_asi": 2}),
     )
     assert r_p.status_code == 201
     prev_p = r_p.get_json()["preview"]

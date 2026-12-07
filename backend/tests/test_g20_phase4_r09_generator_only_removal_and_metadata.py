@@ -434,6 +434,7 @@ def test_r09_partial_generation_and_existing_dataset_execution_isolated(
                 "authorization_confirmed": True,
                 "async_execution": False,
                 "allow_partial_execution": False,
+                    "max_calls_per_asi": 1,
             }
         ),
     )

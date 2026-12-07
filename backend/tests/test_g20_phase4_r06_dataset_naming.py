@@ -448,7 +448,7 @@ def test_r06_cross_workflow_concurrent_collision_and_partial_confirmation(
     p_part = client.post(
         "/api/testing/generator/generate",
         headers=_headers(nonce),
-        data=json.dumps({"target_id": "codebot", "counts_by_asi": {"ASI01": 2}}),
+            data=json.dumps({"target_id": "codebot", "counts_by_asi": {"ASI01": 2}, "max_calls_per_asi": 1}),
     ).get_json()["preview"]
     assert p_part["requires_partial_confirmation"] is True
 

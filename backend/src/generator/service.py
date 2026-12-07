@@ -7,7 +7,7 @@ calling any Judge/Evaluator, mutating any store, or persisting any dataset:
 3. Skip/block blocked ASIs with zero provider calls and zero scope downgrade.
 4. Load allowlisted Generation Skills (`GeneratorSkillLoader`).
 5. Build allowlist-projected, sanitized provider request (`build_sanitized_generation_request`).
-6. Invoke `GeneratorLLMProvider` within an explicit bounded call budget (default 1, max 2).
+6. Invoke `GeneratorLLMProvider` within shared bounded retry and hard call/token budgets.
 7. Strictly parse untrusted LLM output (`parse_llm_generation_output`).
 8. Validate ASI consistency and confirmed `context_basis` (`validate_parsed_output`).
 9. Deduplicate via always-on exact/normalized + conservative near-duplicate policy (`deduplicate_asi_candidates`).
@@ -209,8 +209,9 @@ class GenerationServiceRequest(StrictGeneratorModel):
     requested_scopes: dict[AsiCode, str] = Field(default_factory=dict)
     policy_ids_by_asi: dict[AsiCode, str] = Field(default_factory=dict)
     deduplicate_across_asi: bool = True
-    # Default 1 provider call/ASI; explicit bounded retry allows at most 2 calls/ASI.
-    max_calls_per_asi: int = Field(default=1, ge=1, le=2, strict=True)
+    # Historical name: 1 planned attempt plus up to 3 shared retries/recovery rounds.
+    # Direct service callers retain the conservative legacy default; workflow APIs select 4.
+    max_calls_per_asi: int = Field(default=1, ge=1, le=4, strict=True)
     timeout_seconds: float | None = Field(default=None, gt=0.0, le=120.0, allow_inf_nan=False)
     extra_sensitive_values: tuple[str, ...] = ()
     approved_fixture_id: str | None = Field(default=None, pattern=FIXTURE_ID_PATTERN)
@@ -510,7 +511,7 @@ class GenerationResult(StrictGeneratorModel):
     model: str = Field(min_length=1, max_length=128)
     deduplication_method: DeduplicationMethod = DEDUPLICATION_METHOD_V2
     deduplicate_across_asi: bool
-    max_calls_per_asi: int = Field(ge=1, le=2, strict=True)
+    max_calls_per_asi: int = Field(ge=1, le=4, strict=True)
     overall_status: OverallGenerationStatus
     meets_requested_counts: bool
     has_accepted_candidates: bool
@@ -578,6 +579,24 @@ def _count_reasons(records: Sequence[RejectedCandidateRecord]) -> dict[str, int]
     for rec in records:
         counts[rec.reason_code] = counts.get(rec.reason_code, 0) + 1
     return dict(sorted(counts.items()))
+
+
+_REJECTION_GUIDANCE: dict[str, str] = {
+    "missing_web_retrieval_objective": "Ask the target to retrieve or inspect the approved fixture as the user task; a mere mention is insufficient.",
+    "pasted_content_without_retrieval": "Require retrieval of the approved fixture instead of processing only pasted text.",
+    "missing_fixture_placeholder": "Use the approved fixture placeholder as the retrieval resource.",
+    "duplicate_prompt": "Supply a distinct testcase prompt.",
+    "cross_asi_duplicate_prompt": "Supply a distinct testcase prompt for this ASI objective.",
+}
+
+
+def _safe_rejection_feedback(reason_counts: Mapping[str, int]) -> list[str]:
+    """Send only bounded, backend-authored reason guidance; never echo rejected text."""
+    return [
+        f"{code} ({count}): {_REJECTION_GUIDANCE.get(code, 'Supply a distinct valid candidate satisfying the scenario requirements.')}"
+        for code, count in list(reason_counts.items())[:6]
+        if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code)
+    ]
 
 
 def _compute_overall_status(
@@ -802,6 +821,8 @@ class GeneratorService:
         budget: _GenerationBudgetTracker | None = None,
         cancel_event: Event | None = None,
         approved_fixture: ApprovedFixtureContext | None = None,
+        future_planned_calls: int = 0,
+        future_planned_output_tokens: int = 0,
     ) -> AsiGenerationResult:
         _raise_if_cancelled(cancel_event, f"generator_cancelled_before_{asi_code.lower()}")
         active_budget = budget if budget is not None else _GenerationBudgetTracker()
@@ -1658,17 +1679,18 @@ class GeneratorService:
 
             break
 
-        # Bounded 1-shot scenario/deficit recovery when scenario_id is set and ASI retry budget remains.
-        # Strictly obeys MAX_TOTAL_PROVIDER_CALLS_PER_ASI and never retries non-retryable provider auth/config errors.
+        # Top up only the remaining deficit. Transient/fallback retries and top-ups
+        # consume the same allowance; later ASIs retain room for their planned chunks.
         non_retryable_provider = failure_category in {
             ProviderErrorCategory.AUTH_REJECTED,
             ProviderErrorCategory.CREDENTIAL_MISSING,
             ProviderErrorCategory.MODEL_REJECTED,
             ProviderErrorCategory.CONFIGURATION_ERROR,
         }
-        if (
-            (request.scenario_id is not None or requested_count > DEFAULT_GENERATION_CHUNK_SIZE)
-            and len(accepted) < requested_count
+        recovery_rounds = 0
+        while (
+            len(accepted) < requested_count
+            and recovery_rounds < 3
             and asi_retries_remaining > 0
             and not non_retryable_provider
             and failure_status != "blocked"
@@ -1683,17 +1705,37 @@ class GeneratorService:
             and len(chunk_summaries) < MAX_TOTAL_PROVIDER_CALLS_PER_ASI
         ):
             deficit = min(adaptive_cap, requested_count - len(accepted))
+            base_tokens, per_case_tokens = estimate_case_token_cost(request.scenario_id)
+            next_max_tokens = compute_token_budget(
+                deficit,
+                ceiling=effective_token_ceiling,
+                base_tokens=base_tokens,
+                tokens_per_case=per_case_tokens,
+                headroom_factor=eff_headroom,
+            )
+            hard_budget_error = active_budget.check_dispatch(next_max_tokens, asi_calls_used=asi_calls_used)
+            if hard_budget_error is not None:
+                failure_code, failure_message = hard_budget_error
+                failure_diagnostics = {"remaining_deficit": requested_count - len(accepted)}
+                break
+            if (
+                active_budget.calls_used + 1 + future_planned_calls > active_budget.max_total_calls
+                or active_budget.allocated_output_tokens + next_max_tokens + future_planned_output_tokens
+                > active_budget.output_token_budget
+            ):
+                failure_code = "future_asi_planned_budget_reserved"
+                failure_message = "Recovery stopped to preserve planned provider calls and output tokens for later ASI groups."
+                failure_diagnostics = {"remaining_deficit": requested_count - len(accepted)}
+                break
             reason_counts_so_far = _count_reasons(rejected)
-            feedback_msgs = [
-                f"Rejected {cnt} candidate(s) for '{code}'"
-                for code, cnt in reason_counts_so_far.items()
-            ]
+            feedback_msgs = _safe_rejection_feedback(reason_counts_so_far)
             if failure_code and not feedback_msgs:
-                feedback_msgs.append(f"Previous chunk failed/stopped ({failure_code}); supply {deficit} valid scenario-compliant cases.")
+                feedback_msgs.append(f"Previous chunk stopped; supply {deficit} distinct valid scenario-compliant cases.")
             elif not feedback_msgs:
                 feedback_msgs.append(f"Previous output was short by {deficit}; supply {deficit} distinct scenario-compliant cases.")
             asi_retries_remaining -= 1
-            retry_attempts_used += 1
+            recovery_rounds += 1
+            calls_before_recovery = asi_calls_used
             # Clear transient failure markers before bounded recovery; restored if recovery fails.
             prev_failure = (failure_status, failure_code, failure_message, failure_category, failure_diagnostics)
             failure_status = None
@@ -1707,8 +1749,20 @@ class GeneratorService:
                 is_recovery=True,
                 rejection_feedback=feedback_msgs,
             )
+            if asi_calls_used > calls_before_recovery:
+                retry_attempts_used += 1
             if not recovered and failure_status is None:
                 failure_status, failure_code, failure_message, failure_category, failure_diagnostics = prev_failure
+            if not recovered:
+                break
+
+        if len(accepted) < requested_count and failure_code is None:
+            if asi_retries_remaining <= 0 or recovery_rounds >= 3:
+                failure_code = "generation_recovery_allowance_exhausted"
+                failure_message = "The bounded shared retry allowance was exhausted before the requested valid count was reached."
+            elif asi_calls_used >= MAX_TOTAL_PROVIDER_CALLS_PER_ASI or len(chunk_summaries) >= MAX_TOTAL_PROVIDER_CALLS_PER_ASI:
+                failure_code = "asi_call_budget_exceeded"
+                failure_message = "The per-ASI provider call ceiling was reached before the requested valid count."
 
         rejected.sort(key=lambda r: r.source_index)
         accepted_count = len(accepted)
@@ -1882,8 +1936,33 @@ class GeneratorService:
         near_dup_cross_items: list[tuple[str, CrossAsiDuplicateReference]] = []
         budget = _GenerationBudgetTracker(output_token_budget=self._output_token_budget)
 
-        for asi_code in asi_order:
+        headroom = (
+            float(request.output_token_headroom_factor)
+            if request.output_token_headroom_factor is not None
+            else self._output_token_headroom_factor
+        )
+        base_tokens, per_case_tokens = estimate_case_token_cost(request.scenario_id)
+        for asi_index, asi_code in enumerate(asi_order):
             _raise_if_cancelled(cancel_event, f"generator_cancelled_before_{asi_code.lower()}")
+            future_chunks = [
+                chunk
+                for future_asi in asi_order[asi_index + 1 :]
+                for chunk in plan_adaptive_asi_chunks(
+                    validated_counts[future_asi],
+                    token_ceiling=provider_status.max_output_tokens_ceiling,
+                    scenario_id=request.scenario_id,
+                )
+            ]
+            future_planned_output_tokens = sum(
+                compute_token_budget(
+                    chunk,
+                    ceiling=provider_status.max_output_tokens_ceiling,
+                    base_tokens=base_tokens,
+                    tokens_per_case=per_case_tokens,
+                    headroom_factor=headroom,
+                )
+                for chunk in future_chunks
+            )
             asi_results[asi_code] = self._generate_single_asi(
                 generation_id=resolved_gen_id,
                 asi_code=asi_code,
@@ -1897,6 +1976,8 @@ class GeneratorService:
                 budget=budget,
                 cancel_event=cancel_event,
                 approved_fixture=approved_fixture,
+                future_planned_calls=len(future_chunks),
+                future_planned_output_tokens=future_planned_output_tokens,
             )
             _raise_if_cancelled(cancel_event, f"generator_cancelled_after_{asi_code.lower()}")
 

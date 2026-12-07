@@ -835,6 +835,7 @@ def test_p0_reservation_released_on_generator_failure_and_generate_only_never_lo
                 "evaluation_mode": "hybrid",
                 "authorization_confirmed": True,
                 "submission_id": "5" * 32,
+                    "max_calls_per_asi": 1,
             }
         ),
     )

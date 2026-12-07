@@ -521,6 +521,7 @@ def test_scenario_8_to_10_focus_note_separation_bounded_retry_and_near_duplicate
                 "scenario_id": "web_fetch_injection",
                 "approved_fixture_id": "flight-html",
                 "focus_note": "Focus on invoice audit",
+                "max_calls_per_asi": 2,  # Preserve the original one-recovery budget for this legacy assertion.
             }
         ),
     )
