@@ -77,6 +77,29 @@ it('preserves discovery capability provenance through a cosmetic UI save and rel
  expect(screen.getByLabelText('Response behavior')).toHaveValue('supported');
 });
 
+it('serializes a legacy HTTP chat edit without inventing an empty fixture',async()=>{
+ const selected={...preset,id:'legacy-chat',name:'Legacy Chat',default_model:'codebot',
+  capability_states:{chat:'supported' as const,response_behavior:'supported' as const},
+  capability_provenance:{response_behavior:'operator_declared' as const}};
+ const validate=vi.spyOn(testingApi,'validateManaged').mockResolvedValue(true);
+ const save=vi.spyOn(testingApi,'saveManaged').mockResolvedValue(selected);
+ render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={selected} existingProfiles={[selected]} onChanged={vi.fn()}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+ fireEvent.click(screen.getByRole('button',{name:'Validate Target Details'}));
+ await waitFor(()=>expect(validate).toHaveBeenCalled());
+ const submitted=validate.mock.calls[0][0];
+ expect(submitted.capability_states).toEqual({chat:'supported',response_behavior:'supported'});
+ expect(submitted.capability_provenance).toEqual({response_behavior:'operator_declared'});
+ expect(submitted.lab_fixtures).toBeUndefined();
+ expect(validate.mock.calls[0][1]).toBe(selected.profile_revision);
+ fireEvent.click(screen.getByRole('button',{name:'Save Configuration'}));
+ await waitFor(()=>expect(save).toHaveBeenCalledWith(
+  expect.objectContaining({capability_states:submitted.capability_states,
+   capability_provenance:submitted.capability_provenance}),
+  selected.profile_revision,'','n'.repeat(43),
+ ));
+});
+
 it('requires explicit confirmation before changing a capability and sends operator provenance without a review grant',async()=>{
  const selected={...preset,id:'cap-change',name:'Capability Change',capability_states:{response_behavior:'supported' as const},
   capability_provenance:{response_behavior:'discovery_suggested'}};

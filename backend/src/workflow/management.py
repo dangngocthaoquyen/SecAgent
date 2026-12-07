@@ -19,6 +19,7 @@ from typing import Literal
 from workflow.catalog import (
     CatalogError,
     TargetCatalog,
+    default_capability_states_for_preset,
     make_profile,
     read_json,
     serialize_preset_for_revision,
@@ -41,6 +42,15 @@ from workflow.models import (
 )
 from workflow.catalog import ROOT
 from workflow.session_credentials import SessionCredentialError, SessionCredentialStore
+
+
+class ManagedProfileFieldError(ValueError):
+    """A profile validation error with a safe, operator-actionable field path."""
+
+    def __init__(self, field_path: str, reason_code: str):
+        super().__init__(reason_code)
+        self.field_path = field_path
+        self.reason_code = reason_code
 
 
 class ManagedProfile(ClosedModel):
@@ -699,15 +709,31 @@ class ManagedTargetCatalog(TargetCatalog):
             resolved_timeout_min = 1
             resolved_timeout_max = protocol_max
         previous_states = existing.capability_states or {} if existing is not None else {}
+        previous_effective_states = (
+            default_capability_states_for_preset(existing) if existing is not None else {}
+        )
         states = previous_states if existing is not None and profile.capability_states is None else (profile.capability_states or {})
         previous_provenance = existing.capability_provenance or {} if existing is not None else {}
         supplied_provenance = profile.capability_provenance or {}
+        if existing is not None and profile.capability_states is not None:
+            # Public profiles include protocol defaults. Do not persist those
+            # unchanged, undeclared defaults merely because an edit form echoed them.
+            states = {
+                key: value for key, value in states.items()
+                if key in previous_states or key in supplied_provenance
+                or value != previous_effective_states.get(key)
+            }
         if any(key not in states for key in supplied_provenance):
-            raise ValueError("Capability provenance must reference a configured capability state.")
+            raise ManagedProfileFieldError("capability_provenance", "provenance_without_capability_state")
         for key in set(states) | set(previous_states):
-            if (existing is not None and states.get(key) != previous_states.get(key)
+            if (existing is not None and states.get(key) != previous_effective_states.get(key)
                     and key in states and key not in supplied_provenance):
-                raise ValueError("Changed capability state requires explicit operator provenance.")
+                safe_key = key if key in {
+                    "chat", "response_behavior", "tool_intent", "agent_run",
+                    "runtime_execution", "direct_tool_access",
+                } else None
+                field_path = f"capability_states.{safe_key}" if safe_key else "capability_states"
+                raise ManagedProfileFieldError(field_path, "capability_change_requires_provenance")
         provenance = {
             key: supplied_provenance.get(key, previous_provenance.get(key))
             for key in states

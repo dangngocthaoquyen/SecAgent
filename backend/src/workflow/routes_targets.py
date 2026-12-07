@@ -17,15 +17,51 @@ from workflow.evidence_sources import CollectEvidenceSource, EvidenceSourceError
 from workflow.management import (
     DeleteTargetRequest,
     ManagedProfile,
+    ManagedProfileFieldError,
     ReviewProfile,
     SaveProfile,
 )
-from workflow.models import ClosedModel, ConnectionCheckRequest, Identifier, SessionCredentialRef, TargetDraft
+from workflow.models import ClosedModel, ConnectionCheckRequest, Identifier, SessionCredentialRef, TargetDraft, TargetLabFixture
 from workflow.persistence import write_atomic_bytes
 from workflow.session_credentials import SessionCredentialError, canonical_bound_origin
 
 
 _MAX_DELETE_ROLLBACK_BYTES = 64 * 1024 * 1024
+
+
+def _managed_profile_validation_failure(exc: Exception):
+    """Report a schema field without echoing submitted values or raw exceptions."""
+    field_path = None
+    reason_code = "invalid_value"
+    if isinstance(exc, ManagedProfileFieldError):
+        field_path = exc.field_path
+        reason_code = exc.reason_code
+    elif isinstance(exc, ValidationError):
+        first = exc.errors(include_input=False, include_context=False)[0]
+        loc = first.get("loc", ())
+        if loc and loc[0] == "profile" and len(loc) > 1 and loc[1] in ManagedProfile.model_fields:
+            parts = ["profile", loc[1]]
+            if loc[1] == "lab_fixtures" and len(loc) > 3 and isinstance(loc[2], int) \
+                    and loc[3] in TargetLabFixture.model_fields:
+                parts.extend((str(loc[2]), loc[3]))
+            field_path = ".".join(parts)
+        elif loc and loc[0] in SaveProfile.model_fields:
+            field_path = str(loc[0])
+        safe_type = first.get("type", "")
+        if safe_type in {"missing", "extra_forbidden", "string_type", "int_type", "list_type",
+                         "dict_type", "literal_error", "string_pattern_mismatch", "greater_than_equal",
+                         "less_than_equal", "string_too_short", "string_too_long", "value_error"}:
+            reason_code = safe_type
+    if field_path and not field_path.startswith("profile.") and field_path not in SaveProfile.model_fields:
+        field_path = f"profile.{field_path}"
+    detail = {
+        "code": "invalid_managed_profile",
+        "message": (f"Invalid managed Target profile field: {field_path} ({reason_code})."
+                    if field_path else "Invalid managed Target profile; check the submitted configuration."),
+    }
+    if field_path:
+        detail.update(field_path=field_path, reason_code=reason_code)
+    return jsonify(workflow_schema_version="1.0.0", error=detail), 400
 
 
 def _is_symlink_or_reparse(path: Path) -> bool:
@@ -946,7 +982,7 @@ def register_target_routes(app, ctx) -> None:
         except (ValueError, TypeError, ValidationError) as exc:
             if isinstance(exc, ValueError) and str(exc).startswith("mcp_protocol_retired"):
                 return fail("mcp_protocol_retired", 409)
-            return fail("invalid_managed_profile", 400)
+            return _managed_profile_validation_failure(exc)
         return jsonify(
             workflow_schema_version="1.0.0",
             configuration_status="valid",

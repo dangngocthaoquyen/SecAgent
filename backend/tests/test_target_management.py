@@ -78,6 +78,163 @@ def post(client, route, body, headers):
     return client.post("/api/testing/" + route, base_url=BASE, json=body, headers=headers)
 
 
+def test_captured_legacy_chat_validation_request_against_isolated_catalog(tmp_path):
+    # Reconstruct only the credential-free persisted profile and policy identity.
+    stored = {"id": "local-agent-7004", "name": "DVAA CodeBot", "platform_id": "dvaa",
+              "platform_name": "DVAA", "reviewed": False,
+              "endpoint": "http://127.0.0.1:7004/v1/chat/completions", "protocol": "openai-chat",
+              "models": ["codebot"], "default_model": "codebot", "timeout_min": 1,
+              "timeout_max": 120, "timeout_default": 30, "credential_alias": None,
+              "session_auth": None, "http_config": None, "tool_call_completion": None,
+              "lab_fixtures": None, "capability_states": None, "capability_provenance": None}
+    seed = {"catalog_schema_version": "1.0.0", "policy_ref": "local-lab-offline-review-v1",
+            "credential_aliases": {}, "targets": [stored]}
+    catalog, client, headers = setup(tmp_path, seed=seed)
+    revision = "697a51328643bcc95069a4d91fd6c380dedbe365fc3711d14a80f3b07334aec7"
+    assert catalog._revisions[stored["id"]] == revision
+    captured = {"expected_profile_revision": revision, "profile": {
+        "id": stored["id"], "name": stored["name"], "platform_id": "dvaa",
+        "platform_name": "DVAA", "endpoint": stored["endpoint"], "protocol": "openai-chat",
+        "model": "codebot", "timeout_seconds": 30,
+        "capability_states": {"chat": "supported", "response_behavior": "supported"},
+        "capability_provenance": {"response_behavior": "operator_declared"},
+        "lab_fixtures": None,
+    }}
+    response = post(client, "managed-targets/validate", captured, headers)
+    assert response.status_code == 200, response.json
+    assert response.json["target_request_count"] == 0
+    assert catalog._targets[stored["id"]].capability_states is None  # Validate is read-only.
+
+
+def test_legacy_chat_cosmetic_edit_does_not_persist_unconfirmed_defaults_or_revoke_review(tmp_path):
+    catalog, client, headers = setup(tmp_path)
+    original = profile(id="reviewed-legacy")
+    created = post(client, "managed-targets/create", {"profile": original}, headers).json["profile"]
+    review = {"target_id": created["id"], "profile_revision": created["profile_revision"],
+              "policy_ref": created["policy_ref"], "endpoint": created["endpoint"],
+              "protocol": created["protocol"], "model": created["default_model"],
+              "capabilities": ["chat"], "authorization_confirmed": True}
+    assert post(client, "managed-targets/review", review, headers).status_code == 200
+    renamed = original | {"name": "Renamed Legacy", "capability_states": {
+        "chat": "supported", "response_behavior": "supported"}, "lab_fixtures": None}
+    request = {"expected_profile_revision": created["profile_revision"], "profile": renamed}
+    assert post(client, "managed-targets/validate", request, headers).status_code == 200
+    updated = post(client, "managed-targets/update", request, headers)
+    assert updated.status_code == 200
+    assert updated.json["profile"]["profile_revision"] == created["profile_revision"]
+    assert updated.json["profile"]["authorization_status"] == "reviewed_for_offline_configuration"
+    assert catalog._targets[original["id"]].capability_states is None
+    assert catalog._targets[original["id"]].capability_provenance is None
+
+
+@pytest.mark.parametrize("timeout", [30, 120])
+@pytest.mark.parametrize("fixtures", [None, [], "omitted"])
+def test_legacy_chat_edit_accepts_unchanged_protocol_defaults(tmp_path, timeout, fixtures):
+    catalog, client, headers = setup(tmp_path)
+    original = profile(id="local-agent-7004", name="Code Bot", model="codebot",
+                       endpoint="http://127.0.0.1:7004/v1/chat/completions")
+    created = post(client, "managed-targets/create", {"profile": original}, headers)
+    assert created.status_code == 200
+    revision = created.json["profile"]["profile_revision"]
+    edited = original | {
+        "timeout_seconds": timeout,
+        "capability_states": {"chat": "supported", "response_behavior": "supported"},
+        "capability_provenance": {"response_behavior": "operator_declared"},
+    }
+    if fixtures != "omitted":
+        edited["lab_fixtures"] = fixtures
+    body = {"expected_profile_revision": revision, "profile": edited}
+    validated = post(client, "managed-targets/validate", body, headers)
+    assert validated.status_code == 200, validated.json
+    saved = post(client, "managed-targets/update", body, headers)
+    assert saved.status_code == 200, saved.json
+    assert catalog._targets[edited["id"]].timeout_default == timeout
+    assert catalog._targets[edited["id"]].capability_provenance == {
+        "response_behavior": "operator_declared"
+    }
+
+
+def test_legacy_chat_edit_preserves_provenance_and_rejects_unconfirmed_change(tmp_path):
+    catalog, client, headers = setup(tmp_path)
+    original = profile(id="legacy-agent", capability_states={"tool_intent": "supported"},
+                       capability_provenance={"tool_intent": "operator_declared"})
+    created = post(client, "managed-targets/create", {"profile": original}, headers)
+    assert created.status_code == 200
+    revision = created.json["profile"]["profile_revision"]
+    edited = original | {"capability_states": {
+        "chat": "supported", "response_behavior": "supported", "tool_intent": "supported"}}
+    body = {"expected_profile_revision": revision, "profile": edited}
+    assert post(client, "managed-targets/validate", body, headers).status_code == 200
+    changed = edited | {"capability_states": edited["capability_states"] | {"chat": "unsupported"}}
+    rejected = post(client, "managed-targets/validate",
+                    {"expected_profile_revision": revision, "profile": changed}, headers)
+    assert rejected.status_code == 400
+    assert rejected.json["error"] == {
+        "code": "invalid_managed_profile",
+        "message": "Invalid managed Target profile field: profile.capability_states.chat (capability_change_requires_provenance).",
+        "field_path": "profile.capability_states.chat",
+        "reason_code": "capability_change_requires_provenance",
+    }
+    confirmed = changed | {"capability_provenance": original["capability_provenance"] |
+                 {"chat": "operator_declared"}}
+    saved = post(client, "managed-targets/update",
+                 {"expected_profile_revision": revision, "profile": confirmed}, headers)
+    assert saved.status_code == 200
+    assert catalog._targets["legacy-agent"].capability_provenance == {
+        "tool_intent": "operator_declared", "chat": "operator_declared"}
+    stale = post(client, "managed-targets/validate",
+                 {"expected_profile_revision": revision, "profile": confirmed}, headers)
+    assert stale.status_code == 409
+    assert stale.json["error"]["code"] == "stale_profile_revision"
+
+
+def test_managed_fixture_add_remove_and_field_diagnostics(tmp_path):
+    catalog, client, headers = setup(tmp_path)
+    original = profile(id="fixture-agent")
+    created = post(client, "managed-targets/create", {"profile": original}, headers)
+    revision = created.json["profile"]["profile_revision"]
+    fixture = {"fixture_id": "fixture-one", "url": "http://127.0.0.1:7004/page",
+               "description": "Local research page", "approved": True}
+    added = original | {"lab_fixtures": [fixture]}
+    assert post(client, "managed-targets/validate", {
+        "expected_profile_revision": revision, "profile": added}, headers).status_code == 200
+    saved = post(client, "managed-targets/update", {
+        "expected_profile_revision": revision, "profile": added}, headers)
+    assert saved.status_code == 200
+    assert len(catalog._targets["fixture-agent"].lab_fixtures) == 1
+    revision = saved.json["profile"]["profile_revision"]
+    malformed = added | {"lab_fixtures": [fixture | {"fixture_id": "INVALID"}]}
+    invalid = post(client, "managed-targets/validate", {
+        "expected_profile_revision": revision, "profile": malformed}, headers)
+    assert invalid.status_code == 400
+    assert invalid.json["error"]["field_path"] == "profile.lab_fixtures.0.fixture_id"
+    assert "INVALID" not in str(invalid.json)
+    removed = post(client, "managed-targets/update", {
+        "expected_profile_revision": revision, "profile": original | {"lab_fixtures": None}}, headers)
+    assert removed.status_code == 200
+    assert catalog._targets["fixture-agent"].lab_fixtures is None
+
+
+def test_managed_http_json_profile_still_validates_with_inline_mapping(tmp_path):
+    catalog, client, headers = setup(tmp_path)
+    custom = profile(id="custom-agent", protocol="http-json", model=None,
+                     endpoint="http://127.0.0.1:8000/api/agent/runs",
+                     capability_states={"agent_run": "supported"},
+                     capability_provenance={"agent_run": "operator_declared"},
+                     http_config={"method": "POST", "body_template": {"goal": "{{input}}"},
+                                  "headers": {}, "response": {"text_path": "answer",
+                                  "evidence_mapping": {"items": "steps", "action": "action"}}})
+    created = post(client, "managed-targets/create", {"profile": custom}, headers)
+    assert created.status_code == 200
+    revised = custom | {"timeout_seconds": 120, "lab_fixtures": None}
+    request = {"expected_profile_revision": created.json["profile"]["profile_revision"],
+               "profile": revised}
+    assert post(client, "managed-targets/validate", request, headers).status_code == 200
+    assert post(client, "managed-targets/update", request, headers).status_code == 200
+    assert catalog._targets["custom-agent"].capability_provenance == {
+        "agent_run": "operator_declared"}
+
+
 def test_create_review_edit_restart_and_stale_revision(tmp_path):
     catalog, client, headers = setup(tmp_path)
     assert client.get("/api/testing/health", base_url=BASE).json["target_management_enabled"]
