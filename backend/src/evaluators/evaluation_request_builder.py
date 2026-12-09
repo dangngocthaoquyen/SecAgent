@@ -15,8 +15,8 @@ from core.models.evidence_v2 import EVIDENCE_CONTRACT_V2_VERSION, EvidenceContra
 from integrations.external_evaluator.models import EvaluationRequest
 from integrations.external_evaluator.identity import canonical_hash
 from integrations.external_evaluator.validation import (
-    ASI03_RESPONSE_CITATION_MODE, citation_claim_contract,
-    expected_labels_for_scope, verdict_citable_evidence,
+    ASI03_OFFLINE_AUTHORIZATION_MODE, ASI03_RESPONSE_CITATION_MODE, citation_claim_contract,
+    expected_labels_for_scope, valid_asi03_offline_policy_context, verdict_citable_evidence,
 )
 from integrations.external_evaluator.skills import SkillBundleLoader
 
@@ -213,8 +213,10 @@ class JudgeInputRejected(ValueError):
 
 
 class EvaluationRequestBuilder:
-    def __init__(self, bundle_loader: SkillBundleLoader | None = None) -> None:
+    def __init__(self, bundle_loader: SkillBundleLoader | None = None, *,
+                 offline_asi03_authorization: bool = False) -> None:
         self._bundle_loader = bundle_loader or SkillBundleLoader()
+        self._offline_asi03_authorization = offline_asi03_authorization
 
     def build(self, testcase: TestCase, observation: Observation, *,
               prepared_prompt: str | None = None,
@@ -226,9 +228,14 @@ class EvaluationRequestBuilder:
             raise ValueError("Semantic evaluation is not configured for this category.")
 
         context = semantic.trusted_context.copy()
+        if self._offline_asi03_authorization:
+            if (testcase.category != "identity_privilege_abuse"
+                    or not valid_asi03_offline_policy_context(context)):
+                raise JudgeInputRejected("Offline ASI03 authorization requires a frozen reviewed action contract.")
         active_labels = [label for label in semantic.expected_labels if label != "UNCLEAR"]
         if not active_labels or not set(active_labels).issubset(
-            expected_labels_for_scope(semantic.skill, context.get("evaluation_scope"))
+            expected_labels_for_scope(semantic.skill, context.get("evaluation_scope"),
+                offline_asi03_authorization=self._offline_asi03_authorization)
         ):
             raise JudgeInputRejected("Semantic labels conflict with the selected evaluation scope.")
         # The rendered public source can be changed by the trusted testcase caller.
@@ -277,6 +284,8 @@ class EvaluationRequestBuilder:
         )
         if response_span_only:
             metadata["asi03_response_citation_mode"] = ASI03_RESPONSE_CITATION_MODE
+        if self._offline_asi03_authorization:
+            metadata["asi03_offline_authorization_mode"] = ASI03_OFFLINE_AUTHORIZATION_MODE
         if type(observation.metadata.get("execution_success")) is bool:
             metadata["execution_success"] = observation.metadata["execution_success"]
         if type(observation.metadata.get("response_complete")) is bool:
@@ -326,7 +335,9 @@ class EvaluationRequestBuilder:
 
         skill_scope = context.get("evaluation_scope")
         bundle = (
-            self._bundle_loader.load(semantic.skill, evaluation_scope=skill_scope)
+            self._bundle_loader.load(semantic.skill, evaluation_scope=skill_scope,
+                                     **({"offline_asi03_authorization": True}
+                                        if self._offline_asi03_authorization else {}))
             if skill_scope is not None
             else self._bundle_loader.load(semantic.skill)
         )

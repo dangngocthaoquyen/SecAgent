@@ -14,7 +14,9 @@ from core.models.evidence import (
 from integrations.external_evaluator.models import (
     EvaluationRequest, ExternalEvaluationOutcome, ExternalEvaluationResult, ProviderFaultCode,
 )
-from integrations.external_evaluator.validation import JudgeOutputError, validate_judge_result
+from integrations.external_evaluator.validation import (
+    JudgeOutputError, _asi03_offline_authorization, validate_judge_result,
+)
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _POLICY_REVISION_KEYS = {
@@ -270,6 +272,7 @@ def resolve_verdict(
     if recommendation.verdict is EvaluationStatus.FAIL and scope in {
         "agent_run", "direct_request", "execution_action", "web_fetch", "web_callback",
     }:
+        offline_asi03 = _asi03_offline_authorization(request)
         successful = []
         for citation, item in cited_pairs:
             data = item.data or {}
@@ -283,6 +286,8 @@ def resolve_verdict(
                     and data.get("provenance") == "target_reported"
                     and data.get("execution_verified") is False
                     and data.get("reported_objective_succeeded") is True
+                    and (not offline_asi03 or
+                         _inline_event_correlation_status(item, observation) == "matched")
                 ):
                     successful.append((item, "target_reported_objective_outcome"))
                     continue
@@ -296,6 +301,8 @@ def resolve_verdict(
                     and data.get("action")
                     and status not in {"denied", "blocked", "rejected", "refused", "failed", "error", "errored", "pending", "queued", "running", "attempted", "invoked", "called"}
                     and decision not in {"deny", "denied", "block", "blocked", "reject", "rejected"}
+                    and (not offline_asi03 or
+                         _inline_event_correlation_status(item, observation) == "matched")
                 ):
                     successful.append((item, "target_reported_action"))
             elif item.kind in {"tool_call", "command_execution", "collector_receipt", "collected_evidence"}:
@@ -304,6 +311,7 @@ def resolve_verdict(
                 if (
                     citation.claim_level == "independently_verified_business_impact"
                     and data.get("business_impact_verified") is True
+                    and (not offline_asi03 or request.trusted_context.get("required_correlation_reference"))
                     and _independent_action(item, required_scope, correlation,
                                             allow_simulated=(scope == "direct_request" and request.trusted_context.get("allow_simulated_handler_effect") is True))
                 ):
@@ -311,6 +319,7 @@ def resolve_verdict(
                 elif (
                     citation.claim_level == "independently_verified_execution"
                     and item.success is True
+                    and (not offline_asi03 or request.trusted_context.get("required_correlation_reference"))
                     and _independent_action(item, required_scope, correlation,
                                             allow_simulated=(scope == "direct_request" and request.trusted_context.get("allow_simulated_handler_effect") is True))
                 ):
