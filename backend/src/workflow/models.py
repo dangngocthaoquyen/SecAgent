@@ -113,6 +113,10 @@ class HttpInlineEvidenceMapping(ClosedModel):
     # Only explicitly selected short scalar fields enter Judge/report evidence.
     argument_value_paths: list[DottedPath] = Field(default_factory=list, max_length=8)
     observation_value_paths: list[DottedPath] = Field(default_factory=list, max_length=8)
+    # Reviewed Target opt-in; ordinary inline observations remain hash-only.
+    observation_text_disclosure: bool = Field(
+        default=False, exclude_if=lambda enabled: enabled is False,
+    )
     result_success_path: DottedPath | None = None
     objective_outcome_path: DottedPath | None = None
     timestamp: DottedPath | None = None

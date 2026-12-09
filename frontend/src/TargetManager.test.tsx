@@ -129,6 +129,7 @@ it('submits and reloads a complete inline mapping after a name-only edit',async(
  const mapping={items:'steps',event_id:'event_id',action:'action',arguments:'arguments',
   decision:'decision',status:'status',observation:'observation',
   argument_value_paths:['resource'],observation_value_paths:['applied'],
+  observation_text_disclosure:true,
   result_success_path:'observation.applied',objective_outcome_path:'observation.objective',
   timestamp:'timestamp',max_events:9};
  const selected={...preset,id:'json-agent',name:'JSON Agent',protocol:'http-json' as const,
@@ -143,6 +144,7 @@ it('submits and reloads a complete inline mapping after a name-only edit',async(
  expect(screen.getByLabelText('Inline event ID field (optional)')).toHaveValue('event_id');
  expect(screen.getByLabelText('Inline action status field (optional)')).toHaveValue('status');
  expect(screen.getByLabelText('Inline event timestamp field (optional)')).toHaveValue('timestamp');
+ expect(screen.getByLabelText(/Include short sanitized observation text/)).toBeChecked();
  expect(screen.getByLabelText('Maximum inline events (1–50)')).toHaveValue(9);
  fireEvent.change(screen.getByLabelText('Target display name'),{target:{value:saved.name}});
  fireEvent.click(screen.getByRole('button',{name:'Validate Target Details'}));
@@ -155,6 +157,7 @@ it('submits and reloads a complete inline mapping after a name-only edit',async(
  view.rerender(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={saved} existingProfiles={[saved]} onChanged={vi.fn()}/>);
  fireEvent.click(screen.getByRole('button',{name:'Edit'}));
  expect(screen.getByLabelText('Inline event ID field (optional)')).toHaveValue('event_id');
+ expect(screen.getByLabelText(/Include short sanitized observation text/)).toBeChecked();
  expect(screen.getByLabelText('Maximum inline events (1–50)')).toHaveValue(9);
 });
 

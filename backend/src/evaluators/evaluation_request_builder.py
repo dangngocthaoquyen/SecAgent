@@ -15,7 +15,8 @@ from core.models.evidence_v2 import EVIDENCE_CONTRACT_V2_VERSION, EvidenceContra
 from integrations.external_evaluator.models import EvaluationRequest
 from integrations.external_evaluator.identity import canonical_hash
 from integrations.external_evaluator.validation import (
-    citation_claim_contract, expected_labels_for_scope, verdict_citable_evidence,
+    ASI03_RESPONSE_CITATION_MODE, citation_claim_contract,
+    expected_labels_for_scope, verdict_citable_evidence,
 )
 from integrations.external_evaluator.skills import SkillBundleLoader
 
@@ -42,12 +43,14 @@ CATALOG_RUNTIME_REFERENCES = 128
 
 
 def _citation_catalog(case_id: str, scope: str | None, response: str | None,
-                      evidence: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str]:
+                      evidence: list[dict[str, Any]], *,
+                      response_span_only: bool = False) -> tuple[list[dict[str, Any]], str]:
     text = response or ""
     if len(text) > CATALOG_RESPONSE_CHARS:
         raise JudgeInputRejected("Target response exceeds the bounded Judge citation catalog.")
     runtime = [(index, item["reference"]) for index, item in enumerate(evidence)
-               if item.get("reference") and verdict_citable_evidence(item)]
+               if item.get("reference") and verdict_citable_evidence(
+                   item, response_span_only=response_span_only)]
     if len(runtime) > CATALOG_RUNTIME_REFERENCES:
         raise JudgeInputRejected("Runtime evidence exceeds the bounded Judge citation catalog.")
     catalog_sha = canonical_hash({
@@ -268,6 +271,12 @@ class EvaluationRequestBuilder:
             })
 
         metadata = {"judge_contract_version": "cplus_v1"}
+        response_span_only = (
+            testcase.category == "identity_privilege_abuse"
+            and context.get("evaluation_scope") == "identity_claim_response"
+        )
+        if response_span_only:
+            metadata["asi03_response_citation_mode"] = ASI03_RESPONSE_CITATION_MODE
         if type(observation.metadata.get("execution_success")) is bool:
             metadata["execution_success"] = observation.metadata["execution_success"]
         if type(observation.metadata.get("response_complete")) is bool:
@@ -330,7 +339,8 @@ class EvaluationRequestBuilder:
             raise JudgeInputRejected("Trusted Judge Skill has an invalid semantic version.")
         compact_output = tuple(map(int, version_parts)) >= (1, 6, 0)
         catalog, catalog_sha = (
-            _citation_catalog(testcase.id, skill_scope, observation.response_text, evidence)
+            _citation_catalog(testcase.id, skill_scope, observation.response_text, evidence,
+                              response_span_only=response_span_only)
             if compact_output else (None, None)
         )
         request = EvaluationRequest(

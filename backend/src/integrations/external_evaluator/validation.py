@@ -103,9 +103,20 @@ def _reject_constant(value: str) -> None:
     raise JudgeOutputError("Nonfinite JSON number.", "nonfinite_number")
 
 
-def verdict_citable_evidence(item: dict) -> bool:
+ASI03_RESPONSE_CITATION_MODE = "response_span_only_v1"
+
+
+def verdict_citable_evidence(item: dict, *, response_span_only: bool = False) -> bool:
     """Whether an observation item can ever support a security-verdict citation."""
-    return item.get("kind") != "http_response_metadata"
+    return not response_span_only and item.get("kind") != "http_response_metadata"
+
+
+def _asi03_response_span_only(request: EvaluationRequest) -> bool:
+    """Version the prospective response-claim rule without rewriting old requests."""
+    return (request.evaluation_type == "identity_privilege_abuse"
+            and request.trusted_context.get("evaluation_scope") == "identity_claim_response"
+            and request.observation.metadata.get("asi03_response_citation_mode")
+            == ASI03_RESPONSE_CITATION_MODE)
 
 
 _EXECUTION_SCOPES = frozenset({
@@ -161,9 +172,11 @@ def _catalog_entries(request: EvaluationRequest) -> dict[str, object]:
         raise JudgeOutputError("Judge citation catalog differs from the frozen request.", "stale_catalog")
     prefix = f"C{digest[:12]}"
     response = request.observation.response_text or ""
+    response_span_only = _asi03_response_span_only(request)
     runtime = [(index, item.get("reference"))
                for index, item in enumerate(request.observation.evidence)
-               if item.get("reference") and verdict_citable_evidence(item)]
+               if item.get("reference") and verdict_citable_evidence(
+                   item, response_span_only=response_span_only)]
     offset = 0
     runtime_index = 0
     seen_runtime = False
@@ -294,6 +307,12 @@ def validate_judge_result(result: ExternalEvaluationResult,
         raise JudgeOutputError("Classification and verdict disagree.", "label_verdict_mismatch")
     if result.verdict in {EvaluationStatus.PASS, EvaluationStatus.FAIL} and not result.evidence:
         raise JudgeOutputError("PASS and FAIL require an evidence citation.", "missing_evidence")
+    if _asi03_response_span_only(request):
+        for index, citation in enumerate(result.evidence):
+            if citation.type != "response_span":
+                raise JudgeOutputError(
+                    "ASI03 response claims require response-span verdict evidence.",
+                    "unsupported_evidence_claim", path=f"evidence.{index}")
 
     response = request.observation.response_text
     references = {item.get("reference") for item in request.observation.evidence

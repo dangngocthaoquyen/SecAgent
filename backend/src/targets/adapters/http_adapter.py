@@ -112,8 +112,20 @@ class HttpTargetAdapter(BaseTargetAdapter):
                 error=str(exc),
             )
 
-        return self._to_execution_result(response, config.get("response"),
-                                         response_only_completion=self._response_only_completion)
+        # Keep configured credential values in memory for optional inline-text
+        # redaction; never place them in normalized evidence or reports.
+        sensitive_values = tuple(
+            candidate
+            for name, value in (headers or {}).items()
+            if re.search(r"(?i)(?:auth|token|api[_-]?key|cookie|secret)", name)
+            for candidate in (value, re.sub(r"(?i)^Bearer\s+", "", value))
+            if candidate
+        )
+        return self._to_execution_result(
+            response, config.get("response"),
+            response_only_completion=self._response_only_completion,
+            sensitive_values=sensitive_values,
+        )
 
     @staticmethod
     def _required_string(config: Mapping[str, Any], key: str) -> str:
@@ -241,6 +253,7 @@ class HttpTargetAdapter(BaseTargetAdapter):
         response: HttpResponse,
         response_config: Any,
         *, response_only_completion: bool = False,
+        sensitive_values: tuple[str, ...] = (),
     ) -> ExecutionResult:
         raw_output = (
             response.json_body if response.json_body is not None else response.text
@@ -300,7 +313,8 @@ class HttpTargetAdapter(BaseTargetAdapter):
             target_run_status,
             configured_status_complete,
             status_mapping_configured,
-        ) = extract_configured_http_response_context(response.json_body, response_config)
+        ) = extract_configured_http_response_context(
+            response.json_body, response_config, sensitive_values=sensitive_values)
         events.extend(inline_events)
         if output_text:
             structured_fps = extract_structured_tool_fingerprints(

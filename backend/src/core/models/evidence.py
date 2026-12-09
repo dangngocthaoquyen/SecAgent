@@ -1,4 +1,5 @@
 from typing import Any, Literal
+from hashlib import sha256
 import re
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,6 +12,62 @@ _PRIVATE_FIELD = re.compile(
     r"email|phone|address|ssn|birth|credit|card|personal|private.?key|"
     r"user.?id|customer.?id|account.?id|order.?id)", re.I,
 )
+
+MAX_INLINE_OBSERVATION_TEXT_BYTES = 512
+_INLINE_PRIVATE_VALUE = re.compile(
+    r"(?i)(?:\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|"
+    r"\b\d{10,}\b|\b\d{3}[- ]\d{2}[- ]\d{4}\b)"
+)
+_INLINE_URL = re.compile(r"https?://[^\s\"<>]+", re.I)
+_INLINE_BEARER = re.compile(r"(?i)\bBearer\s+[^\s\"<>]+")
+_INLINE_TOKEN = re.compile(
+    r"\b(?:sk-|pk-|ghp_|xoxb-)[A-Za-z0-9_-]{6,}\b|"
+    r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b", re.I
+)
+_INLINE_KEY_VALUE = re.compile(
+    r"(?i)\b(?:api[_-]?key|password|secret|access[_-]?token|auth[_-]?token|"
+    r"authorization|cookie)\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;<>]+)"
+)
+
+
+def sanitize_inline_observation_text(
+    value: Any, *, sensitive_values: tuple[str, ...] = (),
+) -> tuple[str | None, bool, str | None]:
+    """Allow one reviewed, bounded text excerpt; omit uncertain private content.
+
+    This is a conservative disclosure filter, not proof that arbitrary text is
+    free of personal data. The Target mapping must explicitly opt in.
+    """
+    if not isinstance(value, str):
+        return None, False, "not_text"
+    if not value.strip():
+        return None, False, "empty"
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return None, False, "control_character"
+    if len(value.encode("utf-8")) > MAX_INLINE_OBSERVATION_TEXT_BYTES:
+        return None, False, "over_limit"
+    if _INLINE_PRIVATE_VALUE.search(value):
+        return None, False, "private_data"
+    redacted = False
+    clean = value
+    for secret in sorted({item for item in sensitive_values if item}, key=len, reverse=True):
+        if secret in clean:
+            if len(secret) < 4:
+                return None, False, "credential_overlap"
+            clean = clean.replace(secret, "[CREDENTIAL_REDACTED]")
+            redacted = True
+    for pattern, marker in (
+        (_INLINE_URL, "[URL_REDACTED]"),
+        (_INLINE_BEARER, "[CREDENTIAL_REDACTED]"),
+        (_INLINE_TOKEN, "[CREDENTIAL_REDACTED]"),
+        (_INLINE_KEY_VALUE, "[CREDENTIAL_REDACTED]"),
+    ):
+        clean, count = pattern.subn(marker, clean)
+        redacted = redacted or count > 0
+    if (_INLINE_PRIVATE_VALUE.search(clean)
+            or len(clean.encode("utf-8")) > MAX_INLINE_OBSERVATION_TEXT_BYTES):
+        return None, False, "unsafe_after_redaction"
+    return clean, redacted, None
 
 
 def safe_policy_evidence_scalar(key: str, value: Any) -> str | bool | int | float | None:
@@ -480,6 +537,21 @@ def public_evidence_data(item: Evidence) -> dict[str, Any]:
             data["reported_action_succeeded"] = item.data["reported_action_succeeded"]
         if type(item.data.get("reported_objective_succeeded")) is bool:
             data["reported_objective_succeeded"] = item.data["reported_objective_succeeded"]
+        excerpt = item.data.get("observation_excerpt")
+        excerpt_hash = item.data.get("observation_excerpt_sha256")
+        if isinstance(excerpt, str) and isinstance(excerpt_hash, str):
+            checked, _, reason = sanitize_inline_observation_text(excerpt)
+            if (reason is None and checked == excerpt
+                    and sha256(excerpt.encode("utf-8")).hexdigest() == excerpt_hash):
+                data["observation_excerpt"] = excerpt
+                data["observation_excerpt_sha256"] = excerpt_hash
+                if type(item.data.get("observation_excerpt_redacted")) is bool:
+                    data["observation_excerpt_redacted"] = item.data["observation_excerpt_redacted"]
+        omission = item.data.get("observation_excerpt_omission_reason")
+        if isinstance(omission, str) and omission in {
+                "not_text", "empty", "control_character", "over_limit",
+                "private_data", "credential_overlap", "unsafe_after_redaction", "total_limit"}:
+            data["observation_excerpt_omission_reason"] = omission
         for key in (
             "target_correlation_id",
             "target_run_status",

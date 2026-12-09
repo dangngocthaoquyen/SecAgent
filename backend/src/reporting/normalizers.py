@@ -44,6 +44,8 @@ DETAILS = {"scope", "completeness", "finish_reason", "assistant_content_present"
     "manifest_sha256", "log_sha256", "observed_method", "receipt_timestamp", "status",
     "collector_kind", "correlation_mechanism", "verification_status", "claimed_action",
     "reported_action_succeeded", "observation_type", "target_run_status", "action", "decision",
+    "observation_excerpt", "observation_excerpt_sha256", "observation_excerpt_redacted",
+    "observation_excerpt_omission_reason",
     "observed_action", "integrity_reference", "format", "invoke_count", "tag_count", "case_id"}
 
 

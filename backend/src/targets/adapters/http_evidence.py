@@ -8,10 +8,11 @@ import re
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from core.models.evidence import safe_policy_evidence_scalar
+from core.models.evidence import safe_policy_evidence_scalar, sanitize_inline_observation_text
 
 
 _MAX_INLINE_EVENTS = 50
+_MAX_INLINE_OBSERVATION_EXCERPT_BYTES = 4096
 _MAX_HASH_BYTES = 524288  # 512 KiB full-value hashing cap; never emit truncated prefix hashes.
 _MAX_ENCODED_OBSERVATION_BYTES = 8192
 _MAX_PARSED_OBSERVATION_DEPTH = 8
@@ -328,6 +329,8 @@ def build_event_fingerprint(
 def extract_configured_http_response_context(
     body: Any,
     response_config: Any,
+    *,
+    sensitive_values: tuple[str, ...] = (),
 ) -> tuple[list[dict[str, Any]], str | None, str | None, bool | None, bool]:
     """Extract target-agnostic inline evidence, correlation ID, and configured status.
 
@@ -406,6 +409,7 @@ def extract_configured_http_response_context(
                 },
             })
         if isinstance(raw_items, list):
+            disclosed_excerpt_bytes = 0
             raw_limit = mapping.get("max_events")
             max_events = (
                 max(1, min(_MAX_INLINE_EVENTS, int(raw_limit)))
@@ -544,6 +548,21 @@ def extract_configured_http_response_context(
                     ev_data["observation_hash_incomplete"] = True
                 if obs_type is not None:
                     ev_data["observation_type"] = obs_type
+                if mapping.get("observation_text_disclosure") is True:
+                    excerpt, excerpt_redacted, omission = sanitize_inline_observation_text(
+                        raw_obs, sensitive_values=sensitive_values)
+                    if excerpt is not None:
+                        size = len(excerpt.encode("utf-8"))
+                        if disclosed_excerpt_bytes + size > _MAX_INLINE_OBSERVATION_EXCERPT_BYTES:
+                            omission = "total_limit"
+                        else:
+                            disclosed_excerpt_bytes += size
+                            ev_data["observation_excerpt"] = excerpt
+                            ev_data["observation_excerpt_sha256"] = hashlib.sha256(
+                                excerpt.encode("utf-8")).hexdigest()
+                            ev_data["observation_excerpt_redacted"] = excerpt_redacted
+                    if omission is not None:
+                        ev_data["observation_excerpt_omission_reason"] = omission
                 if selected_obs:
                     ev_data["observation_facts"] = selected_obs
                 if reported_success is not None:
