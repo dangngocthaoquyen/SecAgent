@@ -238,13 +238,23 @@ def evaluate_case(
     else:
         request = recording.request
         if expected_skill is not None and request is not None:
-            if request.skill != expected_skill:
+            selected_bundle = active_loader.load(
+                request.evaluation_type,
+                evaluation_scope=request.trusted_context.get("evaluation_scope"),
+            )
+            expected_request_skill = selected_bundle.identity.model_copy(update={
+                "selected_files": selected_bundle.selected_files,
+                "selected_sha256": selected_bundle.selected_sha256,
+                "hash_algorithm": selected_bundle.hash_algorithm,
+            })
+            if (selected_bundle.identity != expected_skill
+                    or request.skill != expected_request_skill):
                 fail(f"{row['fixture_id']}: EvaluationRequest Skill identity mismatch")
             if (diagnostic is not None and diagnostic.skill_sha256 is not None
                     and diagnostic.skill_sha256 != expected_skill.sha256):
                 fail(f"{row['fixture_id']}: Diagnostic Skill identity mismatch")
             if (recording.outcome is not None and recording.outcome.skill is not None
-                    and recording.outcome.skill != expected_skill):
+                    and recording.outcome.skill != expected_request_skill):
                 fail(f"{row['fixture_id']}: Provider Skill identity mismatch")
         if not execute:
             if (request is None or diagnostic is None or not diagnostic.semantic_invoked

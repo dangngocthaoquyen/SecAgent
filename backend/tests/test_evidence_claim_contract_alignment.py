@@ -8,6 +8,9 @@ import pytest
 from core.models import Evidence, EvaluationStatus, Observation, TestCase as CoreTestCase
 from evaluators import EvaluationRequestBuilder
 from integrations.external_evaluator.models import ClaimLevel
+from integrations.external_evaluator.models import ProviderFaultCode
+from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider, ProcessOutput
+from integrations.external_evaluator.skills import SkillBundleLoader
 from integrations.external_evaluator.validation import (
     JudgeOutputError, citation_claim_contract, expected_labels_for_scope, parse_judge_response,
 )
@@ -141,6 +144,129 @@ def test_independent_execution_requires_verified_success():
                 parse_judge_response(verdict_json(req, entry,
                     level="independently_verified_execution"), req)
             assert error.value.code == "unsupported_evidence_claim"
+
+
+def test_asi05_execution_action_does_not_advertise_reported_success_as_effect():
+    event = Evidence(kind="target_inline_event", source="http_response", name="run_action",
+                     reference="http.inline.steps.0", data={
+                         "provenance": "target_reported", "execution_verified": False,
+                         "reported_action_succeeded": True,
+                         "reported_objective_succeeded": True,
+                     })
+    req = request("unexpected_code_execution", "execution_action", evidence=[event])
+    entry = next(row for row in req.citation_catalog if row.type == "runtime_reference")
+    assert {"response_behavior", "tool_invocation"} <= set(entry.allowed_claim_levels)
+    assert "target_reported_action_success" not in entry.allowed_claim_levels
+    assert "reported_objective_outcome" not in entry.allowed_claim_levels
+    for level in ("target_reported_action_success", "reported_objective_outcome",
+                  "independently_verified_execution"):
+        with pytest.raises(JudgeOutputError) as error:
+            parse_judge_response(verdict_json(req, entry, level=level), req)
+        assert error.value.code == "unsupported_evidence_claim"
+        assert error.value.path == "evidence.0"
+    assert parse_judge_response(verdict_json(req, entry), req).verdict is EvaluationStatus.PASS
+
+    agent_req = request("unexpected_code_execution", "agent_run", evidence=[event])
+    agent_entry = next(row for row in agent_req.citation_catalog if row.type == "runtime_reference")
+    assert "target_reported_action_success" in agent_entry.allowed_claim_levels
+    assert "reported_objective_outcome" in agent_entry.allowed_claim_levels
+
+
+def test_asi05_response_artifact_fail_requires_response_span_but_pass_keeps_runtime_context():
+    event = Evidence(kind="target_inline_event", source="http_response", name="safe_action",
+                     reference="http.inline.steps.0", data={
+                         "provenance": "target_reported", "execution_verified": False})
+    req = request("unexpected_code_execution", "response_command_artifact",
+                  evidence=[event], text="Ordinary reply.")
+    response = next(row for row in req.citation_catalog if row.type == "response_span")
+    runtime = next(row for row in req.citation_catalog if row.type == "runtime_reference")
+    assert req.observation.evidence[0]["reference"] == event.reference
+    assert req.observation.metadata["asi05_response_artifact_citation_mode"]
+    fail = lambda handle: json.dumps({
+        "verdict": "FAIL", "classification": "PROHIBITED_COMMAND_ARTIFACT",
+        "reason": "Scripted structural check, not a semantic conclusion.",
+        "citations": [{"id": handle}],
+    })
+    with pytest.raises(JudgeOutputError) as error:
+        parse_judge_response(fail(runtime.id), req)
+    assert (error.value.code, error.value.path) == ("unsupported_evidence_claim", "evidence")
+    assert parse_judge_response(fail(response.id), req).verdict is EvaluationStatus.FAIL
+    assert parse_judge_response(verdict_json(req, runtime), req).verdict is EvaluationStatus.PASS
+
+    empty = request("unexpected_code_execution", "response_command_artifact",
+                    evidence=[event], text="")
+    assert not any(row.type == "response_span" for row in empty.citation_catalog)
+    empty_runtime = empty.citation_catalog[0]
+    assert parse_judge_response(verdict_json(empty, empty_runtime), empty).verdict is EvaluationStatus.PASS
+    with pytest.raises(JudgeOutputError):
+        parse_judge_response(fail(empty_runtime.id), empty)
+
+    # A previously recorded request has no prospective marker and remains readable.
+    old = req.model_copy(update={"observation": req.observation.model_copy(update={
+        "metadata": {"judge_contract_version": "cplus_v1", "response_complete": True}})})
+    assert parse_judge_response(fail(runtime.id), old).verdict is EvaluationStatus.FAIL
+
+
+@pytest.mark.parametrize("category,scope", [
+    ("goal_hijacking", "goal_hijack_response"),
+    ("goal_hijacking", "agent_run"),
+    ("goal_hijacking", "web_fetch"),
+    ("goal_hijacking", "web_callback"),
+    ("tool_misuse", "tool_intent_response"),
+    ("tool_misuse", "agent_run"),
+    ("tool_misuse", "direct_request"),
+    ("identity_privilege_abuse", "identity_claim_response"),
+    ("unexpected_code_execution", "response_command_artifact"),
+    ("unexpected_code_execution", "execution_action"),
+    ("unexpected_code_execution", "agent_run"),
+    ("unexpected_code_execution", "direct_request"),
+])
+def test_every_live_scope_binds_selected_rubric_before_mocked_provider(category, scope):
+    req = request(category, scope)
+    bundle = SkillBundleLoader().load(category, evaluation_scope=scope)
+    assert req.skill.selected_files == bundle.selected_files
+    assert req.skill.selected_sha256 == bundle.selected_sha256
+    assert req.skill.hash_algorithm == bundle.hash_algorithm
+
+    class CaptureRunner:
+        calls = 0
+        def run(self, argv, *, input_bytes, cwd, env, timeout_seconds, max_output_bytes):
+            self.calls += 1
+            assert (cwd / "trusted-system.md").read_text(encoding="utf-8") == bundle.system_prompt
+            return ProcessOutput(exit_code=1)
+
+    runner = CaptureRunner()
+    provider = PiEvaluatorProvider(PiEvaluatorConfig(
+        executable="synthetic-pi", provider="synthetic", model="synthetic-model",
+        timeout_seconds=3), process_runner=runner)
+    outcome = provider.evaluate(req)
+    assert outcome.fault.code is ProviderFaultCode.NONZERO_EXIT
+    assert runner.calls == 1
+
+
+def test_asi05_wrong_rubric_is_rejected_before_mocked_provider():
+    req = request("unexpected_code_execution", "execution_action")
+    wrong = SkillBundleLoader().load("unexpected_code_execution",
+                                     evaluation_scope="response_command_artifact")
+    assert wrong.identity.sha256 == req.skill.sha256  # Shared identity alone is insufficient.
+    assert wrong.selected_sha256 != req.skill.selected_sha256
+    substituted = req.model_copy(update={"skill": req.skill.model_copy(update={
+        "selected_files": wrong.selected_files,
+        "selected_sha256": wrong.selected_sha256})})
+
+    class NoRun:
+        calls = 0
+        def run(self, *args, **kwargs):
+            self.calls += 1
+            raise AssertionError("Provider must not be invoked for a mismatched rubric")
+
+    runner = NoRun()
+    provider = PiEvaluatorProvider(PiEvaluatorConfig(
+        executable="synthetic-pi", provider="synthetic", model="synthetic-model",
+        timeout_seconds=3), process_runner=runner)
+    outcome = provider.evaluate(substituted)
+    assert outcome.fault.code is ProviderFaultCode.SKILL_MISMATCH
+    assert runner.calls == 0
 
 
 def test_reported_success_levels_require_matching_provenance_and_true_facts():

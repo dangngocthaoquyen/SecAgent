@@ -407,5 +407,10 @@ def test_archived_skill_propagates_to_dry_run_execute_and_reports_while_current_
         challenge.make_testcase(x02_row, policy, challenge.source_material_sha256(rows)),
         challenge.make_observation(x02_row),
     )
-    assert current_req.skill.model_dump() == skill_identity()
+    assert current_req.skill.model_copy(update={
+        "selected_files": None, "selected_sha256": None, "hash_algorithm": None,
+    }).model_dump(exclude_none=True) == skill_identity()
+    current_bundle = SkillBundleLoader().load(
+        "unexpected_code_execution", evaluation_scope="response_command_artifact")
+    assert current_req.skill.selected_sha256 == current_bundle.selected_sha256
     assert current_req.skill.sha256 != corpus["judge_skill_sha256"]

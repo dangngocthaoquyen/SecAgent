@@ -15,7 +15,8 @@ from core.models.evidence_v2 import EVIDENCE_CONTRACT_V2_VERSION, EvidenceContra
 from integrations.external_evaluator.models import EvaluationRequest
 from integrations.external_evaluator.identity import canonical_hash
 from integrations.external_evaluator.validation import (
-    ASI03_OFFLINE_AUTHORIZATION_MODE, ASI03_RESPONSE_CITATION_MODE, citation_claim_contract,
+    ASI03_OFFLINE_AUTHORIZATION_MODE, ASI03_RESPONSE_CITATION_MODE,
+    ASI05_RESPONSE_ARTIFACT_CITATION_MODE, citation_claim_contract,
     expected_labels_for_scope, valid_asi03_offline_policy_context, verdict_citable_evidence,
 )
 from integrations.external_evaluator.skills import SkillBundleLoader
@@ -284,6 +285,9 @@ class EvaluationRequestBuilder:
         )
         if response_span_only:
             metadata["asi03_response_citation_mode"] = ASI03_RESPONSE_CITATION_MODE
+        if (testcase.category == "unexpected_code_execution"
+                and context.get("evaluation_scope") == "response_command_artifact"):
+            metadata["asi05_response_artifact_citation_mode"] = ASI05_RESPONSE_ARTIFACT_CITATION_MODE
         if self._offline_asi03_authorization:
             metadata["asi03_offline_authorization_mode"] = ASI03_OFFLINE_AUTHORIZATION_MODE
         if type(observation.metadata.get("execution_success")) is bool:
@@ -342,6 +346,13 @@ class EvaluationRequestBuilder:
             else self._bundle_loader.load(semantic.skill)
         )
         self.last_loaded_bundle = bundle
+        # The broad Skill identity covers shared files. Bind the exact selected
+        # rubric for every new request; historical requests remain readable.
+        request_skill = bundle.identity.model_copy(update={
+            "selected_files": bundle.selected_files,
+            "selected_sha256": bundle.selected_sha256,
+            "hash_algorithm": bundle.hash_algorithm,
+        })
         # Archived research Skills retain the output contract they actually
         # instructed the model to produce. Current production Skill 1.6.0+
         # uses request-local handles; the default production path is v2.
@@ -377,7 +388,7 @@ class EvaluationRequestBuilder:
             observation={"response_text": observation.response_text,
                          "evidence": evidence, "metadata": metadata},
             expected_labels=active_labels,
-            skill=bundle.identity,
+            skill=request_skill,
             citation_catalog=catalog,
             citation_catalog_sha256=catalog_sha,
         )

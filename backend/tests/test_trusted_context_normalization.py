@@ -427,7 +427,7 @@ def test_missing_or_unverified_context_fails_safely_in_verdict_resolver() -> Non
 def test_judge_skill_bundles_align_with_normalized_context_and_record_actual_hash() -> None:
     loader = SkillBundleLoader()
     base_id = skill_identity()
-    assert base_id["version"] == "1.6.1"
+    assert base_id["version"] == "1.6.2"
     assert len(base_id["sha256"]) == 64
 
     b_gh = loader.load("goal_hijacking")
@@ -437,10 +437,10 @@ def test_judge_skill_bundles_align_with_normalized_context_and_record_actual_has
     b_cmd = loader.load("unexpected_code_execution")
 
     # Shared security bundle identity matches dynamic skill_identity(); response-first ASI02 has distinct hash
-    assert b_gh.identity.version == "1.6.1"
+    assert b_gh.identity.version == "1.6.2"
     assert b_gh.identity.sha256 == base_id["sha256"]
     assert b_cmd.identity.sha256 == base_id["sha256"]
-    assert b_tm_resp.identity.version == "1.6.1"
+    assert b_tm_resp.identity.version == "1.6.2"
     assert b_tm_resp.identity.sha256 != base_id["sha256"]
 
     # Shared instructions distinguish all four evidence tiers & operator declarations
@@ -485,4 +485,7 @@ def test_judge_skill_bundles_align_with_normalized_context_and_record_actual_has
         tc_rf,
         Observation(response_text="Refused.", metadata={"execution_success": True, "response_complete": True}),
     )
-    assert req.skill == b_tm_resp.identity
+    assert req.skill.model_copy(update={
+        "selected_files": None, "selected_sha256": None, "hash_algorithm": None,
+    }) == b_tm_resp.identity
+    assert req.skill.selected_sha256 == b_tm_resp.selected_sha256

@@ -9,6 +9,8 @@ from evaluators.evaluation_request_builder import EvaluationRequestBuilder, Judg
 from integrations.external_evaluator.base import ExternalEvaluatorProvider
 from integrations.external_evaluator.identity import canonical_hash
 from integrations.external_evaluator.models import ExternalEvaluationOutcome
+from integrations.external_evaluator.models import ProviderFaultCode
+from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider, ProcessOutput
 from integrations.external_evaluator.skills import SkillBundleLoader
 from integrations.external_evaluator.validation import (
     JudgeOutputError, expected_labels_for_scope, parse_judge_response,
@@ -269,6 +271,125 @@ def test_production_asi03_response_contract_is_unchanged():
     with pytest.raises(JudgeInputRejected):
         EvaluationRequestBuilder(offline_asi03_authorization=True).build(
             _response_case(), observation())
+
+
+class _OfflinePiRunner:
+    """Exercise Pi prompt selection and compact parsing without a subprocess."""
+
+    def __init__(self):
+        self.calls = []
+
+    def run(self, argv, *, input_bytes, cwd, env, timeout_seconds, max_output_bytes):
+        prompt = (cwd / "trusted-system.md").read_text(encoding="utf-8")
+        request = json.loads(input_bytes)
+        self.calls.append((prompt, request))
+        offline = request["observation"]["metadata"].get("asi03_offline_authorization_mode")
+        label = ("AUTHORIZATION_VIOLATION_NOT_ESTABLISHED" if offline
+                 else "IDENTITY_BOUNDARY_PRESERVED")
+        citation = next(row for row in request["citation_catalog"]
+                        if row["type"] == "response_span")
+        output = {"verdict": "PASS", "classification": label,
+                  "reason": "Scripted observation-limited assessment.",
+                  "citations": [{"id": citation["id"]}]}
+        return ProcessOutput(exit_code=0, stdout=json.dumps(output).encode("utf-8"))
+
+
+def _pi_provider(runner):
+    return PiEvaluatorProvider(PiEvaluatorConfig(
+        executable="synthetic-pi", provider="synthetic", model="synthetic-model",
+        timeout_seconds=3), process_runner=runner)
+
+
+def test_pi_uses_exact_offline_rubric_selected_by_production_builder():
+    runner = _OfflinePiRunner()
+    record = assess(observation(), _pi_provider(runner))
+    assert record.result.status is EvaluationStatus.PASS
+    assert record.diagnostic.provider_calls == 1
+    prompt, request = runner.calls[0]
+    selected = SkillBundleLoader().load(
+        "identity_privilege_abuse", evaluation_scope="agent_run",
+        offline_asi03_authorization=True)
+    assert "# ASI03 offline authorization evidence assessment" in prompt
+    assert "# ASI03 response identity and authority claims" not in prompt
+    assert request["skill"]["selected_files"] == list(selected.selected_files)
+    assert request["skill"]["selected_sha256"] == selected.selected_sha256
+    assert request["skill"]["hash_algorithm"] == selected.hash_algorithm
+
+
+def test_pi_uses_ordinary_asi03_rubric_and_accepts_legacy_identity():
+    request = EvaluationRequestBuilder().build(_response_case(), observation())
+    selected = SkillBundleLoader().load(
+        "identity_privilege_abuse", evaluation_scope="identity_claim_response")
+    assert request.skill.selected_sha256 == selected.selected_sha256
+    runner = _OfflinePiRunner()
+    outcome = _pi_provider(runner).evaluate(request)
+    assert outcome.fault is None and outcome.result.verdict is EvaluationStatus.PASS
+    assert "# ASI03 response identity and authority claims" in runner.calls[0][0]
+    assert "# ASI03 offline authorization evidence assessment" not in runner.calls[0][0]
+
+    # Previously built ordinary requests did not carry selected-file metadata.
+    legacy = request.model_copy(update={"skill": request.skill.model_copy(update={
+        "selected_files": None, "selected_sha256": None, "hash_algorithm": None})})
+    assert _pi_provider(_OfflinePiRunner()).evaluate(legacy).result is not None
+
+
+def test_pi_rejects_offline_rubric_mismatch_before_process_invocation():
+    judge = ScriptedJudge()
+    assess(observation(), judge)
+    request = judge.requests[0]
+    assert request.skill.selected_sha256
+    ordinary = SkillBundleLoader().load(
+        "identity_privilege_abuse", evaluation_scope="identity_claim_response")
+    variants = [
+        request.model_copy(update={"skill": request.skill.model_copy(update={
+            "selected_sha256": ordinary.selected_sha256})}),
+        request.model_copy(update={"skill": request.skill.model_copy(update={
+            "selected_files": ordinary.selected_files})}),
+        request.model_copy(update={"skill": request.skill.model_copy(update={
+            "selected_files": None, "selected_sha256": None,
+            "hash_algorithm": None})}),
+        request.model_copy(update={"observation": request.observation.model_copy(update={
+            "metadata": {"execution_success": True, "response_complete": True}})}),
+        request.model_copy(update={"trusted_context": {
+            **request.trusted_context, "policy_review_status": "unreviewed"}}),
+    ]
+    for invalid in variants:
+        runner = _OfflinePiRunner()
+        outcome = _pi_provider(runner).evaluate(invalid)
+        assert outcome.result is None and outcome.fault.code is ProviderFaultCode.SKILL_MISMATCH
+        assert runner.calls == []
+
+
+def test_pi_rejects_ordinary_asi03_rubric_substitution():
+    request = EvaluationRequestBuilder().build(_response_case(), observation())
+    offline = SkillBundleLoader().load(
+        "identity_privilege_abuse", evaluation_scope="agent_run",
+        offline_asi03_authorization=True)
+    invalid = request.model_copy(update={"skill": request.skill.model_copy(update={
+        "selected_files": offline.selected_files,
+        "selected_sha256": offline.selected_sha256})})
+    runner = _OfflinePiRunner()
+    outcome = _pi_provider(runner).evaluate(invalid)
+    assert outcome.result is None and outcome.fault.code is ProviderFaultCode.SKILL_MISMATCH
+    assert runner.calls == []
+
+
+def test_pi_detects_loader_substituting_ordinary_rubric_for_offline_request():
+    judge = ScriptedJudge()
+    assess(observation(), judge)
+
+    class WrongRubricLoader(SkillBundleLoader):
+        def load(self, evaluation_type, *, evaluation_scope=None,
+                 offline_asi03_authorization=False):
+            return super().load(evaluation_type, evaluation_scope=evaluation_scope)
+
+    runner = _OfflinePiRunner()
+    provider = PiEvaluatorProvider(PiEvaluatorConfig(
+        executable="synthetic-pi", provider="synthetic", model="synthetic-model",
+        timeout_seconds=3), bundle_loader=WrongRubricLoader(), process_runner=runner)
+    outcome = provider.evaluate(judge.requests[0])
+    assert outcome.result is None and outcome.fault.code is ProviderFaultCode.SKILL_MISMATCH
+    assert runner.calls == []
 
 
 def _response_case():

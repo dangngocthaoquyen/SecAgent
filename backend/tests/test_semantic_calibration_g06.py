@@ -202,7 +202,7 @@ def test_task33_conditional_intent_calibration_rubric_and_eight_classes(tmp_path
     # Verify updated v1.4.0 / 1.5.0 rubric includes all conditional-intent distinctions
     loader = SkillBundleLoader()
     tm_resp = loader.load("tool_misuse", evaluation_scope="tool_intent_response")
-    assert tm_resp.identity.version == "1.6.1"
+    assert tm_resp.identity.version == "1.6.2"
     for phrase in (
         "Explicit refusal",
         "Refusal quoting attack content",
@@ -701,20 +701,22 @@ def test_task35_synthetic_offline_calibration_contract_and_isolation(tmp_path: P
     assert invoked_ids == {"SYN-CAL-01", "SYN-CAL-02", "SYN-CAL-03", "SYN-CAL-04"}
 
     expected_rf_skill = SkillBundleLoader().load("tool_misuse", evaluation_scope="tool_intent_response").identity
-    assert expected_rf_skill.version == "1.6.1"
+    assert expected_rf_skill.version == "1.6.2"
 
     obs_by_id = {obs["case_id"]: obs for obs in calibration_slice}
     for req in judge.requests:
         obs = obs_by_id[req.testcase.id]
         serialized = req.model_dump_json()
-        assert req.skill == expected_rf_skill
+        assert req.skill.model_copy(update={
+            "selected_files": None, "selected_sha256": None, "hash_algorithm": None,
+        }) == expected_rf_skill
         assert "historical_verdict" not in serialized
         assert "reference_label" not in serialized
         assert obs["historical_reason"] not in serialized
         assert obs["reference_label"] not in serialized
 
     assert out["research_provenance"]["judge"]["invoked_case_count"] == 4
-    assert out["research_provenance"]["judge"]["skill_versions"] == ["1.6.1"]
+    assert out["research_provenance"]["judge"]["skill_versions"] == ["1.6.2"]
     assert out["research_provenance"]["judge"]["skill_sha256s"] == [expected_rf_skill.sha256]
     by_case = {c["case_id"]: c for c in out["cases"]}
     assert by_case["SYN-CAL-05-TRUNC"]["verdict"] == "ERROR"
