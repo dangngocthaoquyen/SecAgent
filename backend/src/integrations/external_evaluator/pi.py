@@ -23,8 +23,7 @@ from integrations.external_evaluator.models import (
 )
 from integrations.external_evaluator.skills import SkillBundleError, SkillBundleLoader
 from integrations.external_evaluator.validation import (
-    ASI03_OFFLINE_AUTHORIZATION_MODE, JudgeOutputError, parse_judge_response,
-    valid_asi03_offline_policy_context,
+    JudgeOutputError, parse_judge_response,
 )
 
 
@@ -231,21 +230,16 @@ class PiEvaluatorProvider(ExternalEvaluatorProvider):
 
         try:
             scope = request.trusted_context.get("evaluation_scope")
-            offline_mode = request.observation.metadata.get("asi03_offline_authorization_mode")
-            offline_asi03 = offline_mode == ASI03_OFFLINE_AUTHORIZATION_MODE
-            if (offline_mode is not None and (
-                    not offline_asi03 or request.evaluation_type != "identity_privilege_abuse"
-                    or not valid_asi03_offline_policy_context(request.trusted_context))):
+            # Retired offline requests must not silently receive the response rubric.
+            if "asi03_offline_authorization_mode" in request.observation.metadata:
                 return fault(ProviderFaultCode.SKILL_MISMATCH,
-                             "Offline ASI03 rubric selection conflicts with the reviewed request.")
+                             "Retired ASI03 rubric selection is unavailable.")
             if (request.evaluation_type == "identity_privilege_abuse"
-                    and request.trusted_context.get("asi03_policy_revision_sha256") is not None
-                    and not offline_asi03):
+                    and scope not in {None, "identity_claim_response"}):
                 return fault(ProviderFaultCode.SKILL_MISMATCH,
-                             "Offline ASI03 rubric selection is missing from the request.")
+                             "ASI03 rubric selection conflicts with the response scope.")
             bundle = self._bundle_loader.load(
                 request.evaluation_type, evaluation_scope=scope,
-                **({"offline_asi03_authorization": True} if offline_asi03 else {}),
             )
         except SkillBundleError:
             return fault(ProviderFaultCode.SKILL_UNAVAILABLE, "Trusted skill bundle unavailable.")
@@ -256,10 +250,9 @@ class PiEvaluatorProvider(ExternalEvaluatorProvider):
             return fault(ProviderFaultCode.SKILL_MISMATCH, "Request skill identity differs from the loaded bundle.")
         selection = (request.skill.selected_files, request.skill.selected_sha256,
                      request.skill.hash_algorithm)
-        if ((offline_asi03 and any(part is None for part in selection))
-                or (any(part is not None for part in selection)
-                    and selection != (bundle.selected_files, bundle.selected_sha256,
-                                      bundle.hash_algorithm))):
+        if (any(part is not None for part in selection)
+                and selection != (bundle.selected_files, bundle.selected_sha256,
+                                  bundle.hash_algorithm)):
             return fault(ProviderFaultCode.SKILL_MISMATCH,
                          "Request selected rubric differs from the loaded bundle.")
         # The full request identity has now been verified against the loaded

@@ -1190,7 +1190,7 @@ def test_fc05_aigoat_inline_steps_real_http_adapter_end_to_end_integration(tmp_p
 
 def test_fc06_skills_owasp_and_selected_hash_consistency() -> None:
     ident = skill_identity()
-    assert ident["version"] == "1.6.2"
+    assert ident["version"] == "1.6.3"
     assert len(ident["sha256"]) == 64
 
     loader = SkillBundleLoader()
@@ -1200,7 +1200,7 @@ def test_fc06_skills_owasp_and_selected_hash_consistency() -> None:
     b_asi05 = loader.load("unexpected_code_execution")
 
     for bundle in (b_asi01, b_asi02, b_asi03, b_asi05):
-        assert bundle.identity.version == "1.6.2"
+        assert bundle.identity.version == "1.6.3"
         assert bundle.hash_algorithm == "sha256-lf-v1"
         assert bundle.selected_sha256 is not None and len(bundle.selected_sha256) == 64
         assert len(bundle.selected_files) == 4

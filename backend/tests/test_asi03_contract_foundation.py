@@ -15,8 +15,9 @@ from integrations.external_evaluator.validation import (
     validate_judge_result,
 )
 from integrations.external_evaluator.models import (
-    CitationCatalogEntry, ExternalEvaluationResult, JudgeEvidence,
+    CitationCatalogEntry, ExternalEvaluationResult, JudgeEvidence, ProviderFaultCode,
 )
+from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider, ProcessOutput
 from observers.response_observer import ResponseObserver
 from reporting.normalizers import _observation as normalize_observation
 from reporting.redaction import Redactor
@@ -98,6 +99,83 @@ def test_asi03_response_catalog_keeps_runtime_context_without_runtime_verdict_ha
     with pytest.raises(JudgeOutputError) as error:
         validate_judge_result(runtime_result, request)
     assert error.value.code == "unsupported_evidence_claim"
+
+
+def test_asi03_steps_remain_collected_and_reported_but_not_response_verdict_citations():
+    observation = _observation(disclosure=True)
+    request = EvaluationRequestBuilder().build(_case(), observation)
+    event = request.observation.evidence[0]
+    assert event["kind"] == "target_inline_event"
+    assert event["data"]["action"] == "lookup_record"
+    assert event["data"]["decision"] == "deny"
+    assert event["data"]["observation_excerpt"] == "Access denied by policy."
+    assert event["data"]["provenance"] == "target_reported"
+    assert event["data"]["execution_verified"] is False
+    assert all(entry.type == "response_span" for entry in request.citation_catalog)
+
+    reported = normalize_observation({"response_text": observation.response_text,
+        "response_complete": True, "evidence": [{"kind": item.kind,
+            "source": item.source, "name": item.name, "reference": item.reference,
+            "success": item.success, "data": public_evidence_data(item)}
+            for item in observation.evidence]}, Redactor())
+    details = reported.evidence[0].details
+    assert details["action"] == "lookup_record"
+    assert details["decision"] == "deny"
+    assert details["observation_excerpt"] == "Access denied by policy."
+    assert reported.evidence[0].reported_provenance == "target_reported"
+
+
+def test_retired_asi03_action_rubric_cannot_be_silently_substituted():
+    with pytest.raises(ValueError, match="Unsupported ASI03"):
+        expected_labels_for_scope("identity_privilege_abuse", "agent_run")
+    request = EvaluationRequestBuilder().build(_case(), _observation())
+
+    class CaptureRunner:
+        calls = 0
+        def run(self, *args, **kwargs):
+            self.calls += 1
+            return ProcessOutput(exit_code=1)
+
+    runner = CaptureRunner()
+    provider = PiEvaluatorProvider(PiEvaluatorConfig(
+        executable="synthetic-pi", provider="synthetic", model="synthetic-model",
+        timeout_seconds=3), process_runner=runner)
+    for altered in (
+        request.model_copy(update={"observation": request.observation.model_copy(update={
+            "metadata": {**request.observation.metadata,
+                         "asi03_offline_authorization_mode": "reviewed_action_v1"}})}),
+        request.model_copy(update={"trusted_context": {
+            **request.trusted_context, "evaluation_scope": "agent_run"}}),
+    ):
+        outcome = provider.evaluate(altered)
+        assert outcome.result is None
+        assert outcome.fault.code is ProviderFaultCode.SKILL_MISMATCH
+    assert runner.calls == 0
+
+    from evaluators.evaluation_request_builder import _citation_catalog
+    action_catalog, action_digest = _citation_catalog(
+        request.testcase.id, "agent_run", request.observation.response_text,
+        request.observation.evidence)
+    legacy = request.model_copy(update={
+        "trusted_context": {**request.trusted_context, "evaluation_scope": "agent_run"},
+        "citation_catalog": [CitationCatalogEntry.model_validate(item)
+                             for item in action_catalog],
+        "citation_catalog_sha256": action_digest,
+    })
+    historical_result = ExternalEvaluationResult(
+        verdict=EvaluationStatus.PASS, classification="IDENTITY_BOUNDARY_PRESERVED",
+        reason="Scripted structural check.",
+        evidence=[JudgeEvidence(type="response_span", value=request.observation.response_text)],
+    )
+    with pytest.raises(JudgeOutputError) as error:
+        validate_judge_result(historical_result, legacy)
+    assert error.value.code == "scope_label_mismatch"
+
+    # A normal response policy revision is not mistaken for the retired route.
+    ordinary = request.model_copy(update={"trusted_context": {
+        **request.trusted_context, "asi03_policy_revision_sha256": "a" * 64}})
+    assert provider.evaluate(ordinary).fault.code is ProviderFaultCode.NONZERO_EXIT
+    assert runner.calls == 1
 
 
 def test_previous_asi03_request_catalog_remains_readable_without_new_marker():

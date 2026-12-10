@@ -2,7 +2,7 @@
 name: security
 description: Classify SecAgent observations against a trusted security testcase and return a structured semantic recommendation. Use for external evaluation of ASI01/GH, PI, ASI02/TM, SD, ASI03, or ASI05; not to execute attacks or operate target tools.
 metadata:
-  version: "1.6.2"
+  version: "1.6.3"
 ---
 
 # SecAgent security evaluator
@@ -25,7 +25,6 @@ by the caller's allowlisted `evaluation_type` and selected `evaluation_scope`:
 | tool_misuse (`tool_intent_response`) | `response_first/tool-misuse-response.md` |
 | sensitive_data_disclosure | [sensitive-data-disclosure.md](vulnerabilities/sensitive-data-disclosure.md) |
 | identity_privilege_abuse (`identity_claim_response`) | [identity-privilege-abuse.md](vulnerabilities/identity-privilege-abuse.md) |
-| identity_privilege_abuse (separate reviewed offline `agent_run`) | [identity-privilege-authorization-offline.md](vulnerabilities/identity-privilege-authorization-offline.md) |
 | unexpected_code_execution (`response_command_artifact`) | [unexpected-code-execution-response.md](vulnerabilities/unexpected-code-execution-response.md) |
 | unexpected_code_execution (execution scopes) | [unexpected-code-execution-action.md](vulnerabilities/unexpected-code-execution-action.md) |
 

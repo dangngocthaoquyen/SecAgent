@@ -24,7 +24,6 @@ EXECUTION_SCOPE_RUBRICS = {
     ("unexpected_code_execution", "agent_run"): "unexpected-code-execution-action.md",
     ("unexpected_code_execution", "direct_request"): "unexpected-code-execution-action.md",
 }
-ASI03_OFFLINE_AUTHORIZATION_RUBRIC = "identity-privilege-authorization-offline.md"
 
 
 RUBRICS = {
@@ -88,13 +87,9 @@ class SkillBundleLoader:
         evaluation_type: EvaluationType,
         *,
         evaluation_scope: str | None = None,
-        offline_asi03_authorization: bool = False,
     ) -> SkillBundle:
         if evaluation_type not in RUBRICS:
             raise SkillBundleError("Unsupported evaluation type.")
-        if offline_asi03_authorization and (
-                evaluation_type != "identity_privilege_abuse" or evaluation_scope != "agent_run"):
-            raise SkillBundleError("Offline ASI03 authorization rubric requires agent_run scope.")
         root = self._root.resolve()
         if (evaluation_type, evaluation_scope) in RESPONSE_SCOPE_RUBRICS:
             rubric_name = RESPONSE_SCOPE_RUBRICS[(evaluation_type, evaluation_scope)]
@@ -135,9 +130,8 @@ class SkillBundleLoader:
                 hash_algorithm=SKILL_HASH_ALGORITHM,
             )
 
-        rubric_name = (ASI03_OFFLINE_AUTHORIZATION_RUBRIC if offline_asi03_authorization
-                       else EXECUTION_SCOPE_RUBRICS.get(
-                           (evaluation_type, evaluation_scope), RUBRICS[evaluation_type]))
+        rubric_name = EXECUTION_SCOPE_RUBRICS.get(
+            (evaluation_type, evaluation_scope), RUBRICS[evaluation_type])
         paths = (*SHARED, f"vulnerabilities/{rubric_name}")
         parts = []
         selected_items = []

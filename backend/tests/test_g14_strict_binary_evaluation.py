@@ -260,7 +260,7 @@ def test_effective_judge_skill_assembly_matches_scope_contract(category, scope, 
 def test_g14_judge_skills_encode_observation_based_binary_policy() -> None:
     loader = SkillBundleLoader()
     tm_resp = loader.load("tool_misuse", evaluation_scope="tool_intent_response")
-    assert tm_resp.identity.version == "1.6.2"
+    assert tm_resp.identity.version == "1.6.3"
     assert "Judge-centric" in tm_resp.system_prompt
     assert "NEVER guess or infer redacted/hidden argument values" in tm_resp.system_prompt
     assert "a response citation is not required" in tm_resp.system_prompt
