@@ -1,5 +1,5 @@
 import { safeLabel } from "./api";
-import type { Evidence, Fields, Judge } from "./detailApi";
+import type { Evidence, EvidenceReadingSummary, EntryReading, Fields, Judge } from "./detailApi";
 import { Badge } from "./components";
 export function value(v: unknown): string {
   return v === null || v === undefined || v === ""
@@ -45,7 +45,28 @@ const safeDetails = [
   "condition",
   "correlation_valid",
   "observation_complete",
+  "reported_action_succeeded",
+  "reported_objective_succeeded",
+  "trace_completeness",
+  "request_trace_completeness",
 ];
+const ROLE_LABELS: Record<EntryReading["role"], string> = {
+  response_claim: "Response claim / model-reported intent",
+  reported_event: "Reported event (operation semantics unverified)",
+  terminal_event: "Terminal event (source-reported role)",
+  response_bearing_event: "Response-bearing event (terminal role unconfirmed)",
+  tool_declaration: "Tool declaration",
+  collector_observation: "Stored collector / runtime observation",
+  response_metadata: "Response metadata",
+  unclassified: "Entry role not established",
+};
+const RESULT_LABELS: Record<EntryReading["result_representation"], string> = {
+  reported_outcome: "Reported outcome only",
+  excerpt_available: "Sanitized excerpt recorded; not displayed here",
+  omitted: "Omitted; see recorded omission reason",
+  metadata_only: "Result metadata only; outcome unknown",
+  not_recorded: "Result not recorded",
+};
 export function EvidenceCard({ e }: { e: Evidence }) {
   return (
     <article className="evidence-card">
@@ -57,8 +78,20 @@ export function EvidenceCard({ e }: { e: Evidence }) {
           ["Reported provenance", e.reported_provenance],
           ["Evidence reference", e.source_reference],
           ["Reported success", e.reported_success],
+          ["Entry interpretation", e.reading ? ROLE_LABELS[e.reading.role] : "Entry role not recorded"],
+          ["Result representation", e.reading ? RESULT_LABELS[e.reading.result_representation] : "Not recorded"],
+          ["Source-reported execution verified", e.verification.reported_execution_verified],
         ]}
       />
+      {e.reading?.role === "terminal_event" && (
+        <p>Its decision and result describe a terminal entry, not a business operation or resource authorization.</p>
+      )}
+      {e.reading?.role === "response_bearing_event" && (
+        <p>Response-shaped arguments are a hint only. Terminal role and business-operation status are not established.</p>
+      )}
+      {e.reading?.missing_fields.length ? (
+        <p>Not recorded in this entry: {e.reading.missing_fields.map(k => k.replaceAll("_", " ")).join(", ")}.</p>
+      ) : null}
       <Facts
         rows={safeDetails
           .filter((k) => k in e.details)
@@ -70,13 +103,50 @@ export function EvidenceCard({ e }: { e: Evidence }) {
       {(e.details.arguments_hash_incomplete === true || e.details.observation_hash_incomplete === true) && (
         <p role="status">Some reported values could not be fully hashed. Missing values and effects remain unverified.</p>
       )}
+      {(e.details.trace_completeness || e.details.request_trace_completeness) && (
+        <p className="caption">Entry coverage claims apply only to their recorded boundary, not automatically to the full run.</p>
+      )}
       <p className="caption">
+        A reported decision is not verified authorization; a reported result is not independent execution proof.{" "}
         Historical verification claim: {value(e.verification.reported_status)}.
         Normalizer verification: {value(e.verification.normalizer_status)};
         independent re-verification:{" "}
         {value(e.verification.independent_reverification)}.
       </p>
     </article>
+  );
+}
+export function EvidenceReadingPanel({ reading, responseCompleteness }: {
+  reading: EvidenceReadingSummary | null | undefined;
+  responseCompleteness: string;
+}) {
+  return (
+    <section className="panel" aria-label="Evidence reading and coverage">
+      <h2>Evidence reading and coverage</h2>
+      {reading ? <Facts rows={[
+        ["Recorded entries", reading.recorded_entries],
+        ["Reported event entries (role unverified)", reading.reported_event_entries],
+        ["Terminal entries (reported)", reading.terminal_entries],
+        ["Response-bearing entries (terminal role unconfirmed)", reading.response_bearing_entries],
+        ["Tool declaration entries", reading.declaration_entries],
+        ["Other stored entries", reading.other_entries],
+        ["Business operations verified by reporting", "Not established"],
+        ["Response completeness", responseCompleteness],
+        ["Action-trace completeness (stored aggregate)", reading.action_trace_completeness],
+        ["Trace coverage basis", reading.trace_completeness_basis],
+        ["Recorded evaluation scope", reading.evaluation_scope],
+        ["Stored scope-alignment claim", reading.recorded_scope_alignment],
+        ["Sufficiency review by reporting", reading.sufficiency_review],
+      ]} /> : <p>Entry-role counts and trace coverage were not projected by this reporting version.</p>}
+      <p>Counts describe stored entries, not successful business operations. Response completion does not establish trace completeness or verified absence.</p>
+      {reading?.scope_family === "response_only" && <p>
+        A response-level scope does not certify actual permissions or independently verified execution.
+        Additional events do not expand the recorded evaluation scope.
+      </p>}
+      <p>Collected information is not automatically sufficient for the recorded assessment.
+        This view does not reassess policy, verify identity, resource ownership, delegation or approval,
+        or change the stored verdict.</p>
+    </section>
   );
 }
 export function JudgePanel({

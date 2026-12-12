@@ -16,6 +16,33 @@ export type Judge = {
   provider_duration_ms: number | null;
   citations: { type: string; value_preview: string; claim_level?: string | null; catalog_id?: string | null }[];
 };
+export type EntryReading = {
+  role: "response_claim" | "reported_event" | "terminal_event" | "response_bearing_event"
+    | "tool_declaration" | "collector_observation" | "response_metadata" | "unclassified";
+  role_basis: "record_kind" | "source_role" | "response_argument_shape" | "unclassified";
+  decision_recorded: boolean;
+  result_representation: "reported_outcome" | "excerpt_available" | "omitted" | "metadata_only" | "not_recorded";
+  missing_fields: ("event_name" | "decision" | "explicit_result_outcome")[];
+  interpretation_only: true;
+};
+export type EvidenceReadingSummary = {
+  recorded_entries: number;
+  reported_event_entries: number;
+  terminal_entries: number;
+  response_bearing_entries: number;
+  declaration_entries: number;
+  other_entries: number;
+  count_basis: "projected_entries_only";
+  business_operation_count: null;
+  evaluation_scope: string | null;
+  scope_family: "response_only" | "execution" | "unknown";
+  action_trace_completeness: "complete" | "partial" | "unknown" | "missing"
+    | "contradicted" | "verified_absence" | "not_recorded";
+  trace_completeness_basis: "stored_evidence_v2" | "not_recorded";
+  recorded_scope_alignment: "compatible" | "insufficient_evidence_for_scope" | "scope_mismatch" | "scope_unknown" | null;
+  sufficiency_review: "not_performed";
+  independent_reverification: "not_repeated";
+};
 export type Evidence = {
   id: string;
   kind: string;
@@ -26,6 +53,7 @@ export type Evidence = {
   reported_success: boolean | null;
   details: Fields;
   verification: Fields;
+  reading?: EntryReading | null;
 };
 export type Rule = {
   status: string | null;
@@ -55,6 +83,7 @@ export type Verification = {
   limitations: string[];
 };
 export type Detail = {
+  evidence_reading?: EvidenceReadingSummary | null;
   imported_provenance?: Fields | null;
   report_id: string;
   execution_id: string | null;
@@ -211,6 +240,31 @@ function evidence(v: unknown) {
     throw Error("contract");
   fields(e.details);
   fields(e.verification);
+  if (e.reading !== undefined && e.reading !== null) {
+    const r = obj(e.reading);
+    state(r.role, ["response_claim", "reported_event", "terminal_event", "response_bearing_event",
+      "tool_declaration", "collector_observation", "response_metadata", "unclassified"]);
+    state(r.role_basis, ["record_kind", "source_role", "response_argument_shape", "unclassified"]);
+    state(r.result_representation, ["reported_outcome", "excerpt_available", "omitted", "metadata_only", "not_recorded"]);
+    if (typeof r.decision_recorded !== "boolean" || r.interpretation_only !== true) throw Error("contract");
+    array(r.missing_fields, (field) => state(field, ["event_name", "decision", "explicit_result_outcome"]));
+  }
+}
+function evidenceReading(v: unknown) {
+  if (v === undefined || v === null) return; // Older reporting API remains readable.
+  const r = obj(v);
+  const counts = ["reported_event_entries", "terminal_entries", "response_bearing_entries", "declaration_entries", "other_entries"];
+  for (const k of ["recorded_entries", ...counts])
+    if (typeof r[k] !== "number" || !Number.isSafeInteger(r[k]) || Number(r[k]) < 0) throw Error("contract");
+  if (counts.reduce((sum, k) => sum + Number(r[k]), 0) !== r.recorded_entries
+      || r.business_operation_count !== null || r.count_basis !== "projected_entries_only"
+      || r.sufficiency_review !== "not_performed" || r.independent_reverification !== "not_repeated") throw Error("contract");
+  nullable(r.evaluation_scope);
+  state(r.scope_family, ["response_only", "execution", "unknown"]);
+  state(r.action_trace_completeness, ["complete", "partial", "unknown", "missing", "contradicted", "verified_absence", "not_recorded"]);
+  state(r.trace_completeness_basis, ["stored_evidence_v2", "not_recorded"]);
+  if (r.recorded_scope_alignment !== null)
+    state(r.recorded_scope_alignment, ["compatible", "insufficient_evidence_for_scope", "scope_mismatch", "scope_unknown"]);
 }
 function rule(v: unknown) {
   if (v === null) return;
@@ -251,6 +305,7 @@ export function parseDetail(v: unknown): DetailResponse {
     "unknown",
   ]);
   array(ob.evidence, evidence);
+  evidenceReading(d.evidence_reading);
   for (const k of ["original", "baseline", "effective"])
     rule(obj(d.deterministic)[k]);
   judge(d.judge);

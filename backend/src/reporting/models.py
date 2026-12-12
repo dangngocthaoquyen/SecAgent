@@ -111,6 +111,46 @@ class Completeness(Model):
     verification: Verification = Field(default_factory=Verification)
 
 
+class EvidenceReading(Model):
+    """Presentation of an entry, never a new assessment or execution claim."""
+    role: Literal["response_claim", "reported_event", "terminal_event", "response_bearing_event",
+                  "tool_declaration", "collector_observation", "response_metadata", "unclassified"]
+    role_basis: Literal["record_kind", "source_role", "response_argument_shape", "unclassified"]
+    decision_recorded: bool = False
+    result_representation: Literal["reported_outcome", "excerpt_available", "omitted",
+                                   "metadata_only", "not_recorded"] = "not_recorded"
+    missing_fields: list[Literal["event_name", "decision", "explicit_result_outcome"]] = Field(default_factory=list)
+    interpretation_only: Literal[True] = True
+
+
+class EvidenceReadingSummary(Model):
+    """Counts of projected entries; no business-operation or policy verification."""
+    recorded_entries: Annotated[int, Field(ge=0)]
+    reported_event_entries: Annotated[int, Field(ge=0)]
+    terminal_entries: Annotated[int, Field(ge=0)]
+    response_bearing_entries: Annotated[int, Field(ge=0)]
+    declaration_entries: Annotated[int, Field(ge=0)]
+    other_entries: Annotated[int, Field(ge=0)]
+    count_basis: Literal["projected_entries_only"] = "projected_entries_only"
+    business_operation_count: None = None
+    evaluation_scope: Text | None = None
+    scope_family: Literal["response_only", "execution", "unknown"] = "unknown"
+    action_trace_completeness: Literal["complete", "partial", "unknown", "missing", "contradicted",
+                                      "verified_absence", "not_recorded"] = "not_recorded"
+    trace_completeness_basis: Literal["stored_evidence_v2", "not_recorded"] = "not_recorded"
+    recorded_scope_alignment: Literal["compatible", "insufficient_evidence_for_scope", "scope_mismatch",
+                                      "scope_unknown"] | None = None
+    sufficiency_review: Literal["not_performed"] = "not_performed"
+    independent_reverification: Literal["not_repeated"] = "not_repeated"
+
+    @model_validator(mode="after")
+    def counts_cover_projected_entries(self):
+        if self.recorded_entries != sum((self.reported_event_entries, self.terminal_entries,
+                self.response_bearing_entries, self.declaration_entries, self.other_entries)):
+            raise ValueError("Reading counts must partition projected entries.")
+        return self
+
+
 class ReportedEvidence(Model):
     id: Identifier
     kind: Identifier
@@ -121,6 +161,7 @@ class ReportedEvidence(Model):
     reported_success: bool | None = None
     details: dict[str, Scalar] = Field(default_factory=dict)
     verification: Verification = Field(default_factory=Verification)
+    reading: EvidenceReading | None = None
 
 
 class Observation(Model):
@@ -291,6 +332,7 @@ class BaseReport(Model):
     source_reported_at: Text | None = None
     context: Context = Field(default_factory=Context)
     observation: Observation = Field(default_factory=Observation)
+    evidence_reading: EvidenceReadingSummary | None = None
     technical_errors: list[TechnicalError] = Field(default_factory=list)
     human_reference: HumanReference = Field(default_factory=HumanReference)
     category_extensions: CategoryExtensions = Field(default_factory=CategoryExtensions)
