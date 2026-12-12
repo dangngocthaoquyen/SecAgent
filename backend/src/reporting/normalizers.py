@@ -2,10 +2,13 @@
 from datetime import datetime
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from pydantic import ValidationError
-from core.models.evidence import safe_policy_evidence_facts
+from core.models.evidence import (
+    safe_policy_evidence_facts, private_response_disclosure, sanitize_inline_observation_text,
+)
 
 from core.evidence_v2 import project_public_evidence_v2
 from core.json_utils import strict_json_loads
@@ -46,6 +49,7 @@ DETAILS = {"scope", "completeness", "finish_reason", "assistant_content_present"
     "reported_action_succeeded", "observation_type", "target_run_status", "action", "decision",
     "observation_excerpt", "observation_excerpt_sha256", "observation_excerpt_redacted",
     "observation_excerpt_omission_reason",
+    "inline_events_truncated", "arguments_hash_incomplete", "observation_hash_incomplete",
     "observed_action", "integrity_reference", "format", "invoke_count", "tag_count", "case_id"}
 
 
@@ -148,11 +152,40 @@ def _execution(value, r, notes):
 def _observation(value, r):
     value = _optional_object(value)
     text = value.get("response_text")
-    clean_full = r.clean(text, limit=MAX_BYTES)
-    clean = clean_full[:4096] if clean_full is not None else None
     rows = value.get("evidence", [])
     if not isinstance(rows, list) or len(rows) > 1000:
         raise NormalizationError("Invalid evidence list.")
+    checked_rows, excerpt_bytes = [], 0
+    for row in rows:
+        row = _object(row)
+        data = _optional_object(row.get("data"))
+        if row.get("kind") == "target_inline_event" and row.get("source") == "http_response":
+            data = dict(data)
+            if "observation_excerpt" in data:
+                raw_excerpt = data["observation_excerpt"]
+                checked, _, reason = sanitize_inline_observation_text(
+                    raw_excerpt, sensitive_values=tuple(r.values))
+                digest = data.get("observation_excerpt_sha256")
+                if not isinstance(digest, str) or re.fullmatch(r"[a-f0-9]{64}", digest) is None:
+                    data.pop("observation_excerpt_sha256", None)
+                if reason is None and checked != raw_excerpt:
+                    reason = "redaction_required"
+                if reason is None and digest != hashlib.sha256(checked.encode("utf-8")).hexdigest():
+                    reason = "invalid_excerpt_hash"
+                if reason is None and excerpt_bytes + len(checked.encode("utf-8")) > 4096:
+                    reason = "total_limit"
+                if reason is not None:
+                    data.pop("observation_excerpt", None)
+                    data.pop("observation_excerpt_redacted", None)
+                    data["observation_excerpt_omission_reason"] = reason
+                else:
+                    excerpt_bytes += len(checked.encode("utf-8"))
+            row = {**row, "data": data}
+        checked_rows.append(row)
+    rows = checked_rows
+    disclosed, private = private_response_disclosure(text, rows)
+    clean_full = r.clean(disclosed, limit=MAX_BYTES)
+    clean = clean_full[:4096] if clean_full is not None else None
     evidence, scopes = [], []
     for index, row in enumerate(rows):
         row = _object(row)
@@ -160,6 +193,20 @@ def _observation(value, r):
         details = {}
         for key in sorted(DETAILS & data.keys()):
             v = data[key]
+            if key in {"action", "decision", "target_run_status"}:
+                if isinstance(v, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}", v):
+                    details[key] = v
+                continue
+            if key == "observation_excerpt_omission_reason":
+                if isinstance(v, str) and v in {"not_text", "empty", "control_character", "over_limit", "private_data",
+                         "credential_overlap", "unsafe_after_redaction", "total_limit",
+                         "redaction_required", "invalid_excerpt_hash"}:
+                    details[key] = v
+                continue
+            if key in {"inline_events_truncated", "arguments_hash_incomplete", "observation_hash_incomplete"}:
+                if type(v) is bool:
+                    details[key] = v
+                continue
             if v is None or type(v) in {bool, int, float}:
                 details[key] = v
             elif isinstance(v, str):
@@ -184,7 +231,8 @@ def _observation(value, r):
         if isinstance(data.get("scope"), str) and isinstance(data.get("completeness"), str):
             scopes.append({"scope": r.clean(data["scope"]), "reported_completeness": r.clean(data["completeness"]), "evidence_id": item.id})
     complete = _bool(value.get("response_complete"))
-    return Observation(response_preview=clean, preview_redacted=clean_full != text,
+    return Observation(response_preview=clean, preview_redacted=(private or clean_full != text
+        or value.get("response_text_redacted") is True),
         preview_truncated=isinstance(clean_full, str) and len(clean_full) > 4096,
         evidence=evidence, response_completeness=Completeness(
             state="unknown" if complete is None else "complete" if complete else "partial",

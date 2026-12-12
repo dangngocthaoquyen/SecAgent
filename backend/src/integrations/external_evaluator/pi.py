@@ -16,6 +16,7 @@ from typing import Mapping, Protocol, Sequence
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.cancellation import RunCancelledError
+from core.models.evidence import private_response_disclosure, PRIVATE_RESPONSE_WITHHELD
 from integrations.external_evaluator.base import ExternalEvaluatorProvider
 from integrations.external_evaluator.models import (
     EvaluationRequest, ExternalEvaluationOutcome, ProviderFault, ProviderFaultCode,
@@ -259,6 +260,16 @@ class PiEvaluatorProvider(ExternalEvaluatorProvider):
         # files; return it so the downstream resolver checks the same binding.
         loaded_skill = request.skill
 
+        # Typed callers can bypass the builder. Guard the final serialization
+        # boundary too, without changing the request or manufacturing a verdict.
+        texts = [request.observation.response_text]
+        texts.extend(entry.value for entry in (request.citation_catalog or ())
+                     if entry.type == "response_span")
+        for text in texts:
+            disclosed, private = private_response_disclosure(text, request.observation.evidence)
+            if private or disclosed == PRIVATE_RESPONSE_WITHHELD:
+                return fault(ProviderFaultCode.PROCESS_ERROR,
+                             "Private response disclosure blocked before provider invocation.")
         payload = request.model_dump_json().encode("utf-8")
         try:
             process = self._invoke(bundle.system_prompt, payload)

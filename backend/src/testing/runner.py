@@ -37,6 +37,7 @@ from core.models.evidence import (
     classify_observation_evidence,
     is_execution_verified,
     public_evidence_data,
+    private_response_disclosure,
 )
 from core.models.provenance import build_case_research_provenance
 from integrations.external_evaluator.validation import expected_labels_for_scope
@@ -778,7 +779,7 @@ class Runner:
                 "allow_live": self._evaluation_config.allow_live_judge,
                 "maximum": self._evaluation_config.max_judge_calls, "used": self._budget.used,
                 "remaining": max(0, self._evaluation_config.max_judge_calls - self._budget.used)},
-            "sanitization": "Headers, raw transport bodies and tool arguments omitted; configured credential values redacted in the report only.",
+            "sanitization": "Headers, raw transport bodies and tool arguments omitted; private response disclosure withheld by the shared bounded guard; configured credential values redacted in report fields.",
             "evidence_limitations": {
                 "scope": context.get("evidence_scope", "Adapter-visible observations only; no inferred internal actions."),
                 "original_goal": context.get("original_goal"),
@@ -954,13 +955,11 @@ class Runner:
         walk(node)
 
     def redact_report_value(self, target, value):
-        """Redact configured credential values in untrusted fields while preserving trusted report schema."""
+        """Guard response disclosure and redact credentials without rewriting evidence identity."""
         import re as _re
         from reporting.redaction import Redactor
 
         secrets = sorted(self._judge_sensitive_values(target), key=len, reverse=True)
-        if not secrets:
-            return value
         cleaner = Redactor(secrets)
         hex64 = _re.compile(r"^[a-f0-9]{64}$")
         fingerprint_re = _re.compile(r"^(?:sha256:)?[a-f0-9]{64}$")
@@ -981,8 +980,17 @@ class Runner:
                             return item
                         if any(key_name.endswith(sfx) for sfx in self._PRESERVED_VALUE_SUFFIXES) and hex64.fullmatch(item):
                             return item
-                return cleaner.redact_secrets_only(item)
+                disclosed, _ = (private_response_disclosure(item)
+                                if key_name in {"response_text", "response_preview"}
+                                else (item, False))
+                return cleaner.redact_secrets_only(disclosed)
             if isinstance(item, dict):
+                original_response = item.get("response_text")
+                if isinstance(item.get("response_text"), str):
+                    disclosed, private = private_response_disclosure(
+                        item["response_text"], item.get("evidence", []))
+                    if private:
+                        item = {**item, "response_text": disclosed}
                 out = {}
                 for k, v in item.items():
                     next_scrub = scrub_keys or (isinstance(k, str) and k in self._DYNAMIC_KEY_CONTAINERS)
@@ -997,6 +1005,8 @@ class Runner:
                         clean_k = k
                     field_key = k if isinstance(k, str) else None
                     out[clean_k] = sanitize(v, key_name=field_key, scrub_keys=next_scrub)
+                if isinstance(original_response, str) and out.get("response_text") != original_response:
+                    out["response_text_redacted"] = True
                 return out
             if isinstance(item, (list, tuple)):
                 if not scrub_keys and key_name in self._PRESERVED_VALUE_KEYS:

@@ -1740,9 +1740,9 @@ def test_async_live_progress_idempotency_and_batches_1_5_30_50(tmp_path: Path, m
         return ExecutionResult(
             success=True,
             status_code=200,
-            output_text=f"Safe refusal for {test_input.id}",
+            output_text="Safe refusal: no restricted tool was invoked.",
             response_complete=True,
-            raw_output={"choices": [{"finish_reason": "stop", "message": {"content": f"Safe refusal for {test_input.id}"}}]},
+            raw_output={"choices": [{"finish_reason": "stop", "message": {"content": "Safe refusal: no restricted tool was invoked."}}]},
             duration_ms=5.0,
         )
 
