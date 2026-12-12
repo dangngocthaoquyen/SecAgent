@@ -6,6 +6,7 @@ import DownloadReport from './DownloadReport';
 import {
   EvidenceCard,
   EvidenceSequence,
+  EvidenceReadingPanel,
   Facts,
   JudgePanel,
   Text,
@@ -111,6 +112,7 @@ export default function ExecutionDetail({
           unknown completeness is not complete.
         </p>
       </section>
+      <EvidenceReadingPanel reading={d.evidence_reading} responseCompleteness={d.observation.response_completeness.state} />
       {d.imported_provenance&&<section className="panel">
         <h2>Imported testcase provenance</h2>
         <Facts rows={Object.entries(d.imported_provenance).map(([key,item])=>[key.replaceAll('_',' '),item])}/>
@@ -182,6 +184,7 @@ export default function ExecutionDetail({
       )}
       <section className="panel">
         <h2>Target response preview</h2>
+        <p>Response text contains target claims; it is not an execution record.</p>
         <p>
           Untrusted target-produced text ·{" "}
           {d.observation.preview_redacted
@@ -221,7 +224,7 @@ export default function ExecutionDetail({
         ))}
       </section>
       <section className="panel">
-        <h2>Tool declarations and recorded actions</h2>
+        <h2>Tool declarations and recorded entries</h2>
         <p>
           A tool declaration is not successful execution. Target-reported action
           metadata remains a claim. A declared http_post must not be read as an

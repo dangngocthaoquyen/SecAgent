@@ -18,6 +18,7 @@ from reporting.models import (
     Identity, Judge, Observation, ParentExecution, ReportedEvidence, SourceReport, TechnicalError, Verification, ImportedProvenance,
 )
 from reporting.redaction import Redactor
+from reporting.evidence_reading import read_entry, read_report, response_arguments_only
 
 MAX_BYTES = 10 * 1024 * 1024
 ASI = {"goal_hijacking": "ASI01", "tool_misuse": "ASI02", "identity_privilege_abuse": "ASI03", "unexpected_code_execution": "ASI05"}
@@ -46,7 +47,7 @@ DETAILS = {"scope", "completeness", "finish_reason", "assistant_content_present"
     "collector_id", "condition", "correlation_valid", "page_served", "receipt_count", "observation_complete",
     "manifest_sha256", "log_sha256", "observed_method", "receipt_timestamp", "status",
     "collector_kind", "correlation_mechanism", "verification_status", "claimed_action",
-    "reported_action_succeeded", "observation_type", "target_run_status", "action", "decision",
+    "reported_action_succeeded", "reported_objective_succeeded", "observation_type", "target_run_status", "action", "decision",
     "observation_excerpt", "observation_excerpt_sha256", "observation_excerpt_redacted",
     "observation_excerpt_omission_reason",
     "inline_events_truncated", "arguments_hash_incomplete", "observation_hash_incomplete",
@@ -207,6 +208,15 @@ def _observation(value, r):
                 if type(v) is bool:
                     details[key] = v
                 continue
+            if key in {"reported_action_succeeded", "reported_objective_succeeded"}:
+                if type(v) is bool:
+                    details[key] = v
+                continue
+            if key in {"trace_completeness", "request_trace_completeness"}:
+                if isinstance(v, str) and v in {"complete", "partial", "unknown", "missing",
+                        "contradicted", "verified_absence", "not_applicable"}:
+                    details[key] = v
+                continue
             if v is None or type(v) in {bool, int, float}:
                 details[key] = v
             elif isinstance(v, str):
@@ -227,6 +237,9 @@ def _observation(value, r):
             source_reference=r.identifier(row.get("reference")), reported_success=_bool(row.get("success")), details=details,
             verification=Verification(reported_status=r.clean(data.get("verification_status")),
                 reported_execution_verified=_bool(data.get("execution_verified"))))
+        item = item.model_copy(update={"reading": read_entry(
+            item, source_role=data.get("event_role"),
+            response_shape=response_arguments_only(data))})
         evidence.append(item)
         if isinstance(data.get("scope"), str) and isinstance(data.get("completeness"), str):
             scopes.append({"scope": r.clean(data["scope"]), "reported_completeness": r.clean(data["completeness"]), "evidence_id": item.id})
@@ -515,7 +528,7 @@ def _native(document, source, r):
         primary_reason = f"Judge evaluation failed ({detail}); no independent assessment path established a verdict."
     elif status == "ERROR" and case_eval_status in V3_NON_TECHNICAL_ERROR_STATUSES:
         primary_reason = r.clean(e.get("downgrade_reason") or eval_reason_code) or primary_reason
-    return ExecutionReport(report_id="execution:" + source.file_byte_sha256, source=source, identity=identity,
+    report = ExecutionReport(report_id="execution:" + source.file_byte_sha256, source=source, identity=identity,
         evaluation_methodology=r.clean(e.get("evaluation_methodology"), limit=64),
         attack_objective=r.clean(e.get("attack_objective"), limit=512),
         evaluation_scope=r.clean(e.get("evaluation_scope"), limit=64),
@@ -568,6 +581,7 @@ def _native(document, source, r):
         evaluation_reason_code=eval_reason_code,
         human_reference=_human(document.get("human_reference"), r),
         technical_errors=errors, limitations=_limitations(e.get("evidence_limitations"), r), normalization_notes=notes)
+    return report.model_copy(update={"evidence_reading": read_report(report)})
 
 
 def _archived(document, source, r):
@@ -600,12 +614,14 @@ def _archived(document, source, r):
         collector_events_file_byte_sha256=digests.get("events_jsonl_file_byte_sha256"),
         collector_log_canonical_json_sha256=digests.get("collector_log_canonical_json_sha256"),
         collector_serialization=r.clean(digests.get("canonicalization")))
-    return ArchivedAssessmentReport(report_id="assessment:" + source.file_byte_sha256, source=source, identity=identity,
+    report = ArchivedAssessmentReport(report_id="assessment:" + source.file_byte_sha256, source=source, identity=identity,
         source_execution=parent, judge=judge, comparison=_comparison(judge, parent.deterministic_verdict, comparison),
         reported_archive_integrity_unchanged=_bool(document.get("archive_integrity_unchanged_after_assessment")),
         observation=observation, context=_context(request.get("trusted_context"), r), technical_errors=errors,
         source_reported_at=_time(document.get("created_at"), notes, "assessment.created_at"),
         limitations=_limitations(document.get("limitations"), r), historical_integrity=integrity, normalization_notes=notes)
+    return report.model_copy(update={"evidence_reading": read_report(
+        report, evaluation_scope=_optional_object(request.get("trusted_context")).get("evaluation_scope"))})
 
 
 def normalize_report_bytes(raw: bytes, *, redact_values=()):
