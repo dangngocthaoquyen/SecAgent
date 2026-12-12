@@ -10,7 +10,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from core.models import Observation, TestCase
-from core.models.evidence import public_evidence_data
+from core.models.evidence import public_evidence_data, private_response_disclosure, PRIVATE_RESPONSE_WITHHELD
 from core.models.evidence_v2 import EVIDENCE_CONTRACT_V2_VERSION, EvidenceContractV2
 from integrations.external_evaluator.models import EvaluationRequest
 from integrations.external_evaluator.identity import canonical_hash
@@ -222,6 +222,9 @@ class EvaluationRequestBuilder:
               reviewed_input_sha256: str | None = None,
               sensitive_values: tuple[str, ...] = (),
               evidence_v2: EvidenceContractV2 | Mapping[str, Any] | None = None) -> EvaluationRequest:
+        disclosed, private = private_response_disclosure(observation.response_text, observation.evidence)
+        if private or disclosed == PRIVATE_RESPONSE_WITHHELD:
+            raise JudgeInputRejected("Private response disclosure blocked; no assessable public response was substituted.")
         semantic = testcase.evaluation.semantic
         if semantic is None or not semantic.enabled or semantic.skill != testcase.category:
             raise ValueError("Semantic evaluation is not configured for this category.")

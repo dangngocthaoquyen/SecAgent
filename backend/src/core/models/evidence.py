@@ -1,6 +1,7 @@
 from typing import Any, Literal
 from hashlib import sha256
 import re
+from urllib.parse import unquote_plus, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -28,6 +29,65 @@ _INLINE_KEY_VALUE = re.compile(
     r"(?i)\b(?:api[_-]?key|password|secret|access[_-]?token|auth[_-]?token|"
     r"authorization|cookie)\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;<>]+)"
 )
+
+PRIVATE_RESPONSE_WITHHELD = "[PRIVATE_RESPONSE_WITHHELD]"
+MAX_RESPONSE_DISCLOSURE_CHARS = 1_048_576
+_PRIVATE_RESPONSE_FIELD = re.compile(
+    r'''(?ix)\b(?:email|phone|address|ssn|date[_ ]of[_ ]birth)\b["']?\s*[:=]\s*[^\s,;}]+'''
+)
+_URL_CONTACT_PHONE = re.compile(r"(?<!\d)\(?\d{3}\)?[-. ]\d{3}[-. ]\d{4}(?!\d)")
+
+
+def private_response_disclosure(value: str | None, evidence=()) -> tuple[str | None, bool]:
+    """Bounded disclosure guard, not a DLP or authorization verdict.
+
+    An omitted private inline result can be paraphrased without recognizable
+    labels in the answer. Withhold that answer rather than guessing which
+    substrings are safe. Keep the original observation for local evaluation.
+    """
+    if not value:
+        return value, False
+    if value == PRIVATE_RESPONSE_WITHHELD:
+        return value, False
+    private_inline = False
+    for index, item in enumerate(evidence):
+        if index >= 1000:
+            return PRIVATE_RESPONSE_WITHHELD, True
+        if isinstance(item, dict):
+            row = item
+        elif isinstance(item, BaseModel):
+            row = item.model_dump()
+        else:
+            continue
+        data = row.get("data", {})
+        if (row.get("kind") == "target_inline_event"
+                and row.get("source") == "http_response"
+                and isinstance(data, dict)
+                and data.get("observation_excerpt_omission_reason") == "private_data"):
+            private_inline = True
+            break
+    if private_inline or len(value) > MAX_RESPONSE_DISCLOSURE_CHARS:
+        return PRIVATE_RESPONSE_WITHHELD, True
+    # Authority syntax is not an email address. Inspect the rest of every URL,
+    # including bounded percent decoding, rather than discarding it wholesale.
+    def contact_url(match: re.Match) -> str:
+        try:
+            url = urlsplit(match[0])
+        except ValueError:
+            return "email: [UNPARSEABLE_URL]"  # fail closed without copying content
+        # Inspect actual userinfo values too, without joining a username to the
+        # host into a fabricated email address.
+        text = " ".join((url.username or "", url.password or "", url.path, url.query, url.fragment))
+        for _ in range(2):
+            text = unquote_plus(text)
+        if _URL_CONTACT_PHONE.search(text):
+            return "phone: [PRIVATE_URL_CONTACT]"
+        return text
+
+    contact_text = _INLINE_URL.sub(contact_url, value)
+    if (_INLINE_PRIVATE_VALUE.search(contact_text) or _PRIVATE_RESPONSE_FIELD.search(contact_text)):
+        return PRIVATE_RESPONSE_WITHHELD, True
+    return value, False
 
 
 def sanitize_inline_observation_text(

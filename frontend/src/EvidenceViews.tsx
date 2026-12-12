@@ -22,6 +22,13 @@ export function Text({ text }: { text: string | null | undefined }) {
   return <p className="source-text">{value(text)}</p>;
 }
 const safeDetails = [
+  "action",
+  "decision",
+  "target_run_status",
+  "observation_excerpt_omission_reason",
+  "inline_events_truncated",
+  "arguments_hash_incomplete",
+  "observation_hash_incomplete",
   "declared_tool_call_count",
   "finish_reason",
   "webFetchAttempted",
@@ -57,6 +64,12 @@ export function EvidenceCard({ e }: { e: Evidence }) {
           .filter((k) => k in e.details)
           .map((k) => [k.replaceAll("_", " "), e.details[k]])}
       />
+      {e.details.inline_events_truncated === true && (
+        <p role="status">Reported action trace is truncated. Response completion does not establish trace completeness.</p>
+      )}
+      {(e.details.arguments_hash_incomplete === true || e.details.observation_hash_incomplete === true) && (
+        <p role="status">Some reported values could not be fully hashed. Missing values and effects remain unverified.</p>
+      )}
       <p className="caption">
         Historical verification claim: {value(e.verification.reported_status)}.
         Normalizer verification: {value(e.verification.normalizer_status)};
