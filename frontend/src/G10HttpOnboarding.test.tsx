@@ -156,11 +156,11 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Discover & Test Connection' }));
 
     // Automatically hands off exact operation draft without requiring list selection!
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Auto-detected Configuration' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Detected target' })).toBeTruthy());
     // Other discovered operations stay collapsed!
     expect(screen.getByText(/Other discovered operations \(1\)/i).closest('details')).not.toHaveAttribute('open');
     // Advanced HTTP configuration starts collapsed when text_path is already resolved!
-    expect(screen.getByText(/^Advanced HTTP Configuration \(/i).closest('details')).not.toHaveAttribute('open');
+    expect(screen.getByText('HTTP mapping').closest('details')).not.toHaveAttribute('open');
     // No Defense Level L0/L1/L2 controls exist!
     expect(screen.queryByText(/Defense Level/i)).toBeNull();
     // Does NOT automatically send POST probe during discovery!
@@ -177,7 +177,6 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
     fireEvent.change(timeoutInput, { target: { value: '360' } });
 
     // Test Connection works with model=null!
-    fireEvent.click(screen.getByLabelText(/I authorize one benign connection probe/i));
     const testBtn = screen.getByRole('button', { name: 'Test Connection' }) as HTMLButtonElement;
     expect(testBtn.disabled).toBe(false);
     fireEvent.click(testBtn);
@@ -336,16 +335,15 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
     fireEvent.change(screen.getByLabelText('AI Agent URL'), { target: { value: 'http://127.0.0.1:9200/v2/execute' } });
     fireEvent.click(screen.getByRole('button', { name: 'Discover & Test Connection' }));
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Auto-detected Configuration' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Detected target' })).toBeTruthy());
     // Advanced HTTP configuration stays collapsed by default.
-    expect(screen.getByText(/^Advanced HTTP Configuration \(/i).closest('details')).not.toHaveAttribute('open');
+    expect(screen.getByText('HTTP mapping').closest('details')).not.toHaveAttribute('open');
     // Switching Authentication mode to Existing Credential when no aliases exist shows setup hint.
     fireEvent.change(screen.getByLabelText('Authentication'), { target: { value: 'existing' } });
     expect(screen.getByText(/No credential aliases registered/i)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Authentication'), { target: { value: 'none' } });
 
     // Sample probe is allowed even while text_path is empty!
-    fireEvent.click(screen.getByLabelText(/I authorize one benign connection probe/i));
     const sampleBtn = screen.getByRole('button', { name: 'Send Sample Probe' }) as HTMLButtonElement;
     expect(sampleBtn.disabled).toBe(false);
     fireEvent.click(sampleBtn);
@@ -358,20 +356,17 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
     expect(await screen.findByText(/validated against the captured response sample.*Nested hello/i)).toBeTruthy();
     expect(probeSpy).toHaveBeenCalledTimes(1);
     expect((screen.getByLabelText('Response text path') as HTMLInputElement).value).toBe('data.result.text');
+    const confirmMapping = vi.spyOn(window, 'confirm').mockReturnValue(true);
     fireEvent.click(screen.getAllByRole('button', { name: 'Apply inline evidence mapping' })[0]);
     expect(screen.getByLabelText('Safe argument value paths (comma-separated, max 8)')).toHaveValue('resource');
     expect(screen.getByLabelText('Safe result fact paths (comma-separated, max 8)')).toHaveValue('applied');
     expect(screen.getByLabelText('Reported success path (step-relative)')).toHaveValue('result.applied');
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-    fireEvent.click(screen.getAllByRole('button', { name: 'Apply inline evidence mapping' })[1]);
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('clear'));
-    expect(screen.getByLabelText('Safe argument value paths (comma-separated, max 8)')).toHaveValue('resource');
-    confirm.mockReturnValue(true);
     fireEvent.click(screen.getAllByRole('button', { name: 'Apply inline evidence mapping' })[1]);
     expect(screen.getByLabelText('Inline evidence items path')).toHaveValue('events');
     expect(screen.getByLabelText('Safe argument value paths (comma-separated, max 8)')).toHaveValue('');
     expect(screen.getByLabelText('Safe result fact paths (comma-separated, max 8)')).toHaveValue('');
     expect(screen.getByLabelText('Reported success path (step-relative)')).toHaveValue('');
+    expect(confirmMapping).toHaveBeenCalled();
   });
 
   it('R-03: sends explicit authorization and exact endpoint for reviewed http-json probes, normalizes preview/sample input, and invalidates confirmation on sample change', async () => {
@@ -436,27 +431,19 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
       />,
     );
 
-    const consentCheckbox = screen.getByLabelText(/I confirm authorization for one benign probe/i) as HTMLInputElement;
     const testBtn = screen.getByRole('button', { name: 'Test Connection' }) as HTMLButtonElement;
-    expect(testBtn.disabled).toBe(true);
-
-    // Authorize, then edit sample input -> pending confirmation MUST be invalidated!
-    fireEvent.click(consentCheckbox);
-    expect(consentCheckbox.checked).toBe(true);
     expect(testBtn.disabled).toBe(false);
 
-    const sampleField = screen.getByLabelText(/Benign connection-test sample input/i);
+    const sampleField = screen.getByLabelText('Sample input');
     fireEvent.change(sampleField, { target: { value: '   Normalized benign prompt   ' } });
-    expect(consentCheckbox.checked).toBe(false);
-    expect(testBtn.disabled).toBe(true);
+    expect(testBtn.disabled).toBe(false);
 
     // Pre-probe preview matches the normalized sample input and headers!
     expect(screen.getByText(/Preview request payload before sending/i)).toBeTruthy();
     expect(document.body.textContent).toContain('"goal": "Normalized benign prompt"');
     expect(document.body.textContent).toContain('"X-Client":"secagent"');
 
-    // Re-confirm and execute -> confirm=true and normalized sample input passed!
-    fireEvent.click(consentCheckbox);
+    // Execute with exact endpoint authorization and normalized sample input.
     fireEvent.click(testBtn);
     await waitFor(() =>
       expect(probeSpy).toHaveBeenCalledWith(
@@ -578,10 +565,10 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
 
     fireEvent.change(screen.getByLabelText('AI Agent URL'), { target: { value: 'http://127.0.0.1:8000/api/agent/runs' } });
     fireEvent.click(screen.getByRole('button', { name: 'Discover & Test Connection' }));
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Auto-detected Configuration' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Detected target' })).toBeTruthy());
 
     // Advanced HTTP configuration stays collapsed by default; Bearer Token selected automatically when no aliases exist.
-    expect(screen.getByText(/^Advanced HTTP Configuration \(/i).closest('details')).not.toHaveAttribute('open');
+    expect(screen.getByText('HTTP mapping').closest('details')).not.toHaveAttribute('open');
     expect((screen.getByLabelText('Authentication') as HTMLSelectElement).value).toBe('bearer');
     expect(screen.getByText(/must be supplied again after a Backend restart/i)).toBeTruthy();
 
@@ -637,7 +624,6 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
     expect(previewEl.textContent).not.toContain('synthetic-session-bearer-9988');
 
     // Run authorized probe -> preserves discovered body_template, response text_path, custom header, and session_auth ref!
-    fireEvent.click(screen.getByLabelText(/I authorize one benign connection probe/i));
     fireEvent.click(screen.getByRole('button', { name: 'Test Connection' }));
     await waitFor(() => expect(probeSpy).toHaveBeenCalledWith(
       expect.objectContaining({

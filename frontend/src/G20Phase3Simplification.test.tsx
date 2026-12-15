@@ -304,7 +304,9 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
 
     const purposeBox = screen.getByLabelText(/Purpose/);
     fireEvent.change(purposeBox, { target: { value: 'api_key=sk-secret123456' } });
-    expect(screen.getByTestId('app-context-secret-warning')).toHaveTextContent(/not exhaustive proof/i);
+    expect(screen.getByTestId('app-context-secret-warning')).toHaveTextContent(/Possible secret/i);
+    fireEvent.focus(screen.getByRole('button', {name: 'About Secret screening'}));
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/may miss others/i);
 
     fireEvent.change(purposeBox, { target: { value: 'Clean synthetic travel assistant' } });
     expect(screen.queryByTestId('app-context-secret-warning')).toBeNull();

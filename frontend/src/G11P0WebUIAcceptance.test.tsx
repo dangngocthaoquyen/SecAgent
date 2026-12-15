@@ -197,10 +197,12 @@ describe('P3 — Web UI Acceptance (Target Manager, Focus Note, Fixture & Non-Fi
       />,
     );
 
-    expect(screen.getByText(/Lab fixtures configured: flight-html \(approved\)/i)).toBeTruthy();
+    fireEvent.click(screen.getByText('Metadata'));
+    expect(screen.getByText('Lab fixtures').closest('div')).toHaveTextContent('flight-html');
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
-    expect(screen.getByText(/Approved Local Lab Fixtures \(optional\)/i)).toBeTruthy();
+    fireEvent.click(screen.getByText('Advanced'));
+    fireEvent.click(screen.getByText('Local fixtures'));
     expect((screen.getByDisplayValue('flight-html') as HTMLInputElement).value).toBe('flight-html');
     expect((screen.getByDisplayValue('http://host.docker.internal:8765/flight.html') as HTMLInputElement).value).toBe(
       'http://host.docker.internal:8765/flight.html',

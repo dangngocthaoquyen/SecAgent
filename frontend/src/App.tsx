@@ -110,22 +110,22 @@ export default function App() {
             S
           </span>
           <span>
-            SecAgent<small>RESEARCH CONSOLE</small>
+          SecAgent<small>Research console</small>
           </span>
         </a>
-        <div className="nav-label">SECURITY TESTING WORKFLOW</div>
+        <div className="nav-label">Security testing</div>
         <nav aria-label="Security testing navigation">
           <a href="#targets" aria-current={targetsView?'page':undefined} onClick={()=>navigate('targets')}>
-            <span aria-hidden="true">◎</span> Targets
+            <span className="nav-icon" aria-hidden="true">◎</span> Targets
           </a>
           <a href="#scan" aria-current={scanView?'page':undefined} onClick={()=>navigate('scan')}>
-            <span aria-hidden="true">▶</span> New Scan
+            <span className="nav-icon" aria-hidden="true">▶</span> New Scan
           </a>
           <a href="#datasets" aria-current={datasetsView?'page':undefined} onClick={()=>navigate('datasets')}>
-            <span aria-hidden="true">▤</span> Datasets
+            <span className="nav-icon" aria-hidden="true">▤</span> Datasets
           </a>
         </nav>
-        <div className="nav-label">RESULTS</div>
+        <div className="nav-label">Results</div>
         <nav aria-label="Main navigation">
           <a
             href="#executions"
@@ -136,7 +136,7 @@ export default function App() {
             }
             onClick={() => navigate("executions")}
           >
-            <span aria-hidden="true">☷</span> Execution Results
+            <span className="nav-icon" aria-hidden="true">☷</span> Execution Results
           </a>
         </nav>
         <div className="sidebar-foot">
@@ -150,18 +150,7 @@ export default function App() {
       </aside>
       <div className="workspace">
         <header>
-          <div className="breadcrumb">
-            {scanView||targetsView||datasetsView?'Security Testing':'Evaluation'} <span>/</span>{" "}
-            <b>
-              {scanView ? (scanWorkflowId || scanRunId ? 'Security Scan Progress' : 'New Security Scan') : targetsView ? 'Targets' : datasetsView ? 'Dataset Library' : view === "overview"
-                ? "Overview"
-                : view === "comparisons"
-                  ? "Rule / Pi comparison"
-                  : view.startsWith("execution/") || view.startsWith("run/") || view.startsWith("mcp-run/")
-                    ? "Execution Detail"
-                    : "Execution Results"}
-            </b>
-          </div>
+          <div className="workspace-label">Security research workspace</div>
           <div className="header-actions">
             <span
               className={`connection ${connected && !scanView && !targetsView && !datasetsView ? "online" : ""}`}

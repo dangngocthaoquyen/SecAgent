@@ -23,23 +23,18 @@ function setup(){
 }
 it('validates saved settings offline, keeps evidence optional and never probes on load or selection',async()=>{
  const probe=setup();render(<TargetConfiguration/>);
- fireEvent.click(await screen.findByRole('button',{name:'Select existing target'}));
  await screen.findByText('Configuration valid');
  expect(probe).not.toHaveBeenCalled();
  expect(screen.getByText('Advanced Settings').closest('details')).not.toHaveAttribute('open');
- expect(screen.getByText('Evidence Sources').closest('details')).not.toHaveAttribute('open');
- fireEvent.click(screen.getByText('Evidence Sources'));
- expect(screen.getByRole('button',{name:'Add Evidence Source'})).toBeDisabled();
- expect(screen.getByText(/Source configuration is not supported/)).toBeInTheDocument();
- expect(screen.getByText('Action verification not ready')).toBeInTheDocument();
+ expect(screen.getByText('Evidence sources')).toBeInTheDocument();
+ expect(screen.getByText(/Unavailable · Response only/)).toBeInTheDocument();
  fireEvent.click(screen.getByRole('button',{name:/Other agent/}));
  fireEvent.click(screen.getByText('Advanced Settings'));
- await waitFor(()=>expect(screen.getByLabelText('Model')).toHaveValue('other-model'));
+ await waitFor(()=>expect(screen.getByLabelText('Draft model')).toHaveValue('other-model'));
  expect(probe).not.toHaveBeenCalled();
 });
 it('probes only the explicitly selected target and revision without redundant checkbox',async()=>{
  const probe=setup();render(<TargetConfiguration/>);
- fireEvent.click(await screen.findByRole('button',{name:'Select existing target'}));
  await screen.findByText('Configuration valid');
  fireEvent.click(screen.getByRole('button',{name:/Other agent/}));
  await screen.findByRole('heading',{name:'Other agent'});
@@ -66,7 +61,6 @@ it('ignores a delayed offline validation for the previous selection',async()=>{
  vi.mocked(testingApi.validate).mockImplementation(draft=>draft.target_id==='lab-one'?new Promise(r=>{resolve=r;}):Promise.resolve({
   ...valid,configuration_status:'invalid',target_execution_performed:false,target_id:draft.target_id,profile_revision:draft.profile_revision,errors:['stale_profile_revision']}));
  render(<TargetConfiguration/>);
- fireEvent.click(await screen.findByRole('button',{name:'Select existing target'}));
  await screen.findByRole('button',{name:/Other agent/});
  await waitFor(()=>expect(testingApi.validate).toHaveBeenCalled());
  fireEvent.click(screen.getByRole('button',{name:/Other agent/}));
@@ -81,7 +75,6 @@ it('carries the selected target to Dataset Library without carrying authorizatio
  vi.spyOn(testingApi,'listDatasets').mockResolvedValue([dataset]);
  vi.spyOn(testingApi,'getDataset').mockResolvedValue({...dataset,testcases:[],source_metadata:{}});
  location.hash='#targets';render(<App/>);
- fireEvent.click(await screen.findByRole('button',{name:'Select existing target'}));
  await screen.findByText('Configuration valid');
  fireEvent.click(screen.getByRole('button',{name:/Other agent/}));
  await screen.findByRole('heading',{name:'Other agent'});
@@ -94,15 +87,15 @@ it('carries the selected target to Dataset Library without carrying authorizatio
 it('shows failed connection without claiming response-level readiness',async()=>{
  const probe=setup();probe.mockResolvedValue({...connected,connection_status:'unavailable',connection_reachable:false,runtime_protocol_compatible:null,http_status:null});
  render(<TargetConfiguration/>);
- fireEvent.click(await screen.findByRole('button',{name:'Select existing target'}));
  await screen.findByText('Configuration valid');
  fireEvent.click(screen.getByRole('button',{name:'Test Connection'}));
  await within(screen.getByLabelText('Selected target')).findByText('Connection failed');
  expect(screen.queryByText('Ready for response-level planning')).not.toBeInTheDocument();
  expect(screen.getByRole('button',{name:'Retry'})).toBeEnabled();
 });
-it('requires operator unlock and keeps unreviewed target approval explicit in authenticated mode',async()=>{
+it('requires operator unlock and reviews an unreviewed target automatically',async()=>{
  vi.spyOn(testingApi,'unlock').mockResolvedValue([]);
+ const review=vi.spyOn(testingApi,'reviewManaged').mockResolvedValue(reviewed);
  const probe=vi.spyOn(testingApi,'probe').mockResolvedValue(connected);
  const unreviewed={...reviewed,authorization_status:'review_required' as const,
   connection_probe:{status:'requires_confirmation' as const,reason:'authorization_confirmation_required',
@@ -110,8 +103,8 @@ it('requires operator unlock and keeps unreviewed target approval explicit in au
  render(<TargetManager enabled nonce={'n'.repeat(43)} target={unreviewed} onChanged={vi.fn()}/>);
  fireEvent.change(screen.getByLabelText('Operator secret'),{target:{value:'synthetic-secret'}});
  fireEvent.click(screen.getByText('Unlock target management'));
- await screen.findByRole('button',{name:'Add Target'});
- expect(screen.getByRole('button',{name:'Test Connection'})).toBeDisabled();
- expect(screen.getByRole('button',{name:'Review / Approve Target'})).toBeDisabled();
+ await screen.findByRole('button',{name:'+ New target'});
+ await waitFor(()=>expect(review).toHaveBeenCalledWith(unreviewed,'synthetic-secret','n'.repeat(43)));
+ expect(screen.queryByRole('button',{name:'Review / Approve Target'})).not.toBeInTheDocument();
  expect(probe).not.toHaveBeenCalled();
 });

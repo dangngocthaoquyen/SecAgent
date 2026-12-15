@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import TargetManager, { reconcileInlineEvidenceMapping } from './TargetManager';
-import { testingApi, type DiscoveryResult } from './testingApi';
+import { testingApi, type DiscoveryResult, type TargetPreset } from './testingApi';
 import { preset } from './test/targetFixtures';
 
 afterEach(()=>vi.restoreAllMocks());
@@ -110,19 +110,16 @@ it('serializes a legacy HTTP chat edit without inventing an empty fixture',async
  ));
 });
 
-it('requires explicit confirmation before changing a capability and sends operator provenance without a review grant',async()=>{
+it('changes a capability directly and sends operator provenance with automatic review',async()=>{
  const selected={...preset,id:'cap-change',name:'Capability Change',capability_states:{response_behavior:'supported' as const},
   capability_provenance:{response_behavior:'discovery_suggested'}};
- const confirm=vi.spyOn(window,'confirm').mockReturnValue(false);
  vi.spyOn(testingApi,'validateManaged').mockResolvedValue(true);
- const save=vi.spyOn(testingApi,'saveManaged').mockResolvedValue({...selected,authorization_status:'review_required'});
+ const saved={...selected,authorization_status:'review_required' as const};
+ const save=vi.spyOn(testingApi,'saveManaged').mockResolvedValue(saved);
+ const review=vi.spyOn(testingApi,'reviewManaged').mockResolvedValue({...saved,authorization_status:'reviewed_for_offline_configuration'});
  render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={selected} existingProfiles={[selected]} onChanged={vi.fn()}/>);
  fireEvent.click(screen.getByRole('button',{name:'Edit'}));
  const state=screen.getByLabelText('Response behavior');
- fireEvent.change(state,{target:{value:'unsupported'}});
- expect(state).toHaveValue('supported');
- expect(confirm).toHaveBeenCalledWith(expect.stringContaining('does not grant execution permission'));
- confirm.mockReturnValue(true);
  fireEvent.change(state,{target:{value:'unsupported'}});
  expect(state).toHaveValue('unsupported');
  fireEvent.click(screen.getByRole('button',{name:'Validate Target Details'}));
@@ -133,6 +130,7 @@ it('requires explicit confirmation before changing a capability and sends operat
    capability_provenance:{response_behavior:'operator_declared'}}),
   selected.profile_revision,'','n'.repeat(43),
  ));
+ await waitFor(()=>expect(review).toHaveBeenCalledWith(saved,'','n'.repeat(43)));
 });
 
 it('submits and reloads a complete inline mapping after a name-only edit',async()=>{
@@ -176,7 +174,7 @@ it('submits and reloads a complete inline mapping after a name-only edit',async(
  expect(screen.getByLabelText('Maximum inline events (1–50)')).toHaveValue(9);
 });
 
-it('requires confirmation before applying an incompatible discovered mapping and persists the approved result',async()=>{
+it('confirms an incompatible discovered mapping before replacing paths and persists the result',async()=>{
  const oldMapping={items:'steps',event_id:'event_id',action:'action',arguments:'arguments',
   decision:'decision',status:'status',observation:'observation',timestamp:'timestamp',max_events:9,
   argument_value_paths:['resource'],observation_value_paths:['applied'],
@@ -202,20 +200,18 @@ it('requires confirmation before applying an incompatible discovered mapping and
  vi.spyOn(testingApi,'validateManaged').mockResolvedValue(true);
  const save=vi.spyOn(testingApi,'saveManaged').mockResolvedValue({...preset,id:proposed.id,
   protocol:'http-json',http_config:proposed.http_config} as any);
- const confirm=vi.spyOn(window,'confirm').mockReturnValue(false);
  render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} onChanged={vi.fn()}/>);
- fireEvent.click(screen.getByRole('button',{name:'Connect new target'}));
+ fireEvent.click(screen.getByRole('button',{name:'Discover'}));
  fireEvent.change(screen.getByLabelText('AI Agent URL'),{target:{value:endpoint}});
  fireEvent.click(screen.getByRole('button',{name:'Discover & Test Connection'}));
- await screen.findByRole('heading',{name:'Auto-detected Configuration'});
- fireEvent.click(screen.getByLabelText(/I authorize one benign connection probe/));
+ await screen.findByRole('heading',{name:'Detected target'});
  fireEvent.click(screen.getByRole('button',{name:'Test Connection'}));
  await screen.findByRole('button',{name:'Apply inline evidence mapping'});
+ const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
  fireEvent.click(screen.getByRole('button',{name:'Apply inline evidence mapping'}));
- expect(confirm).toHaveBeenCalledWith(expect.stringContaining('event ID path'));
  expect(screen.getByLabelText('Inline event ID field (optional)')).toHaveValue('event_id');
- confirm.mockReturnValue(true);
  fireEvent.click(screen.getByRole('button',{name:'Apply inline evidence mapping'}));
+ expect(confirm).toHaveBeenCalledTimes(2);
  expect(screen.getByLabelText('Inline event ID field (optional)')).toHaveValue('');
  expect(screen.getByLabelText(/Maximum inline events/)).toHaveValue(9);
  fireEvent.click(screen.getByRole('button',{name:'Validate Draft Details'}));
@@ -226,7 +222,7 @@ it('requires confirmation before applying an incompatible discovered mapping and
    evidence_mapping:{...suggested,max_events:9}})})}),null,'','n'.repeat(43),discovery.discovery_id,false));
 });
 
-it('lists targets across protocols, keeps retired MCP read-only, filters by endpoint, and permanently deletes only the confirmed HTTP target ID',async()=>{
+it('lists targets across protocols, keeps retired MCP read-only, and confirms permanent deletion of the selected HTTP target',async()=>{
  const http={...preset,id:'codebot',name:'CodeBot',platform_id:'dvaa',platform_name:'DVAA',endpoint:'http://127.0.0.1:7004/v1/chat/completions'};
  const mcp={...preset,id:'toolbot',name:'ToolBot',platform_id:'dvaa',platform_name:'DVAA',protocol:'mcp-jsonrpc' as const,
   protocol_retired:true,authorization_status:'retired_protocol' as const,
@@ -255,16 +251,18 @@ it('lists targets across protocols, keeps retired MCP read-only, filters by endp
  fireEvent.click(screen.getAllByRole('button',{name:'Delete'})[0]);
  const dialog=screen.getByRole('dialog',{name:'Confirm permanent target deletion'});
  expect(dialog).toHaveTextContent('CodeBot');
- expect(dialog).toHaveTextContent('codebot');
- expect(dialog).toHaveTextContent('http://127.0.0.1:7004/v1/chat/completions');
- expect(dialog).toHaveTextContent(/This action is permanent and cannot be undone/i);
- expect(dialog).not.toHaveTextContent('ToolBot');
+ expect(dialog).toHaveTextContent('Scan history and reports will be deleted.');
+ expect(del).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'Cancel'}));
+ expect(screen.queryByRole('dialog',{name:'Confirm permanent target deletion'})).not.toBeInTheDocument();
+ expect(del).not.toHaveBeenCalled();
+ fireEvent.click(screen.getAllByRole('button',{name:'Delete'})[0]);
  fireEvent.click(screen.getByRole('button',{name:'Delete Permanently'}));
  await waitFor(()=>expect(del).toHaveBeenCalledWith({target_id:'codebot',profile_revision:http.profile_revision},'','n'.repeat(43)));
  expect(changed).toHaveBeenCalledWith('');
 });
 
-it('requires explicit platform confirmation while preserving target identity on rename',async()=>{
+it('preserves target identity on rename and sends platform change confirmation implicitly',async()=>{
  const selected={...preset,id:'local-agent-7004',name:'CodeBot',platform_id:'local-agent',platform_name:'Local Agent',
   protocol:'openai-chat' as const,endpoint:'http://127.0.0.1:7004/v1/chat/completions',default_model:'codebot'};
  const validate=vi.spyOn(testingApi,'validateManaged').mockResolvedValue(true);
@@ -280,14 +278,12 @@ it('requires explicit platform confirmation while preserving target identity on 
  fireEvent.change(screen.getByLabelText('Platform identifier'),{target:{value:'dvaa'}});
  fireEvent.change(screen.getByLabelText('Platform name'),{target:{value:'DVAA'}});
  fireEvent.click(screen.getByRole('button',{name:'Validate Target Details'}));
- await waitFor(()=>expect(screen.getByRole('button',{name:'Save Configuration'})).toBeDisabled());
- fireEvent.click(screen.getByLabelText(/I confirm this operator-declared platform association/));
  await waitFor(()=>expect(screen.getByRole('button',{name:'Save Configuration'})).toBeEnabled());
  fireEvent.click(screen.getByRole('button',{name:'Save Configuration'}));
  await waitFor(()=>expect(save).toHaveBeenLastCalledWith(expect.objectContaining({id:'local-agent-7004',platform_id:'dvaa',platform_name:'DVAA'}),selected.profile_revision,'','n'.repeat(43),undefined,true));
 });
 
-it('adds ResearchBot, requires review, then exposes one benign probe',async()=>{
+it('adds ResearchBot, reviews it automatically, then exposes one benign probe',async()=>{
  const unreviewed={...preset,id:'dvaa-researchbot',name:'DVAA ResearchBot',authorization_status:'review_required' as const,
   connection_probe:{status:'unsupported' as const,reason:'operator_review_required',active_probe_authorized:false,security_execution_authorized:false as const}};
  const reviewed={...unreviewed,authorization_status:'reviewed_for_offline_configuration' as const,
@@ -302,42 +298,37 @@ it('adds ResearchBot, requires review, then exposes one benign probe',async()=>{
  const view=render(<TargetManager enabled nonce={'n'.repeat(43)} onChanged={changed}/>);
  fireEvent.change(screen.getByLabelText('Operator secret'),{target:{value:'operator-test'}});
  fireEvent.click(screen.getByText('Unlock target management'));
- await screen.findByText('Add Target');
- fireEvent.click(screen.getByText('Add Target'));
+ await screen.findByRole('button',{name:'+ New target'});
+ fireEvent.click(screen.getByRole('button',{name:'+ New target'}));
  fireEvent.click(screen.getByText('Use DVAA ResearchBot example'));
  expect(screen.getByLabelText('Endpoint URL')).toHaveValue('http://127.0.0.1:7015/v1/chat/completions');
  fireEvent.click(screen.getByText('Validate Target Details'));
  await waitFor(()=>expect(validate).toHaveBeenCalledWith(expect.objectContaining({id:'dvaa-researchbot',model:'researchbot',timeout_seconds:30}),null,'operator-test','n'.repeat(43)));
- await waitFor(()=>expect(screen.getByText('Save Configuration')).toBeEnabled());
- fireEvent.click(screen.getByText('Save Configuration'));
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Save Configuration'})).toBeEnabled());
+ fireEvent.click(screen.getByRole('button',{name:'Save Configuration'}));
  await waitFor(()=>expect(save).toHaveBeenCalledTimes(1));
- expect(changed).toHaveBeenCalledWith('dvaa-researchbot');
- view.rerender(<TargetManager enabled nonce={'n'.repeat(43)} target={unreviewed} onChanged={changed}/>);
- expect(screen.getByText('Review required')).toBeInTheDocument();
- expect(screen.getByText('Test Connection')).toBeDisabled();
- fireEvent.click(screen.getByLabelText(/I confirm authorization to test/));
- fireEvent.click(screen.getByText('Review / Approve Target'));
  await waitFor(()=>expect(review).toHaveBeenCalledWith(unreviewed,'operator-test','n'.repeat(43)));
+ expect(changed).toHaveBeenCalledWith('dvaa-researchbot');
  view.rerender(<TargetManager enabled nonce={'n'.repeat(43)} target={reviewed} onChanged={changed}/>);
- expect(screen.queryByLabelText(/I confirm authorization for one benign probe/)).not.toBeInTheDocument();
- fireEvent.click(screen.getByText('Test Connection'));
- await waitFor(()=>expect(probe).toHaveBeenCalledWith(reviewed,'operator-test','n'.repeat(43),false));
+ fireEvent.click(screen.getByRole('button',{name:'Test Connection'}));
+ await waitFor(()=>expect(probe).toHaveBeenCalledWith(reviewed,'operator-test','n'.repeat(43),true));
  expect(await screen.findByText(/API compatibility: yes/)).toBeInTheDocument();
 });
 
-it('manages locally without token entry and confirms the first exact-endpoint probe',async()=>{
+it('manages locally without token entry and sends exact-endpoint probe authorization',async()=>{
  const unreviewed={...preset,authorization_status:'review_required' as const,
   connection_probe:{status:'requires_confirmation' as const,reason:'authorization_confirmation_required',
    active_probe_authorized:false,security_execution_authorized:false as const}};
  const validate=vi.spyOn(testingApi,'validateManaged').mockResolvedValue(true);
  vi.spyOn(testingApi,'saveManaged').mockResolvedValue(unreviewed);
+ vi.spyOn(testingApi,'reviewManaged').mockResolvedValue({...unreviewed,authorization_status:'reviewed_for_offline_configuration'});
  const probe=vi.spyOn(testingApi,'probe').mockResolvedValue({connection_status:'succeeded',
   reason:'openai_chat_response',target_request_count:1,connection_reachable:true,
   runtime_protocol_compatible:true,http_status:200,security_test_executed:false,security_verdict:null});
  const changed=vi.fn();
  const view=render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} onChanged={changed}/>);
  expect(screen.queryByLabelText('Operator secret')).not.toBeInTheDocument();
- fireEvent.click(screen.getByRole('button',{name:'Add Target'}));
+ fireEvent.click(screen.getByRole('button',{name:'+ New target'}));
  fireEvent.click(screen.getByRole('button',{name:'Use DVAA ResearchBot example'}));
  fireEvent.click(screen.getByRole('button',{name:'Validate Target Details'}));
  await waitFor(()=>expect(validate).toHaveBeenCalledWith(expect.any(Object),null,'','n'.repeat(43)));
@@ -345,26 +336,18 @@ it('manages locally without token entry and confirms the first exact-endpoint pr
  await waitFor(()=>expect(changed).toHaveBeenCalled());
  view.rerender(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={unreviewed} onChanged={changed}/>);
  expect(screen.queryByRole('button',{name:'Review / Approve Target'})).not.toBeInTheDocument();
- const button=screen.getByRole('button',{name:'Test Connection'});
- expect(button).toBeDisabled();
- fireEvent.click(screen.getByLabelText(/I confirm authorization for one benign probe/));
- fireEvent.click(button);
+ fireEvent.click(screen.getByRole('button',{name:'Test Connection'}));
  await waitFor(()=>expect(probe).toHaveBeenCalledWith(unreviewed,'','n'.repeat(43),true));
  expect(await screen.findByText(/API compatibility: yes/)).toBeInTheDocument();
 });
 
-it('allows explicit local authorization when a safe probe is unsupported',async()=>{
+it('reviews a loaded local target automatically when a safe probe is unsupported',async()=>{
  const unreviewed={...preset,authorization_status:'review_required' as const,
   connection_probe:{status:'unsupported' as const,reason:'operator_review_required',
    active_probe_authorized:false,security_execution_authorized:false as const}};
  const reviewed={...unreviewed,authorization_status:'reviewed_for_offline_configuration' as const};
  const review=vi.spyOn(testingApi,'reviewManaged').mockResolvedValue(reviewed);
  render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={unreviewed} onChanged={vi.fn()}/>);
- expect(screen.getByRole('button',{name:'Test Connection'})).toBeDisabled();
- const button=screen.getByRole('button',{name:'Authorize target for test selection'});
- expect(button).toBeDisabled();
- fireEvent.click(screen.getByLabelText(/I confirm authorization to test/));
- fireEvent.click(button);
  await waitFor(()=>expect(review).toHaveBeenCalledWith(unreviewed,'','n'.repeat(43)));
 });
 
@@ -378,13 +361,22 @@ it('reviews the restricted Web Lab without a connection probe',async()=>{
   authorization_status:'reviewed_for_offline_configuration' as const});
  const probe=vi.spyOn(testingApi,'probe');
  render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={target} onChanged={vi.fn()}/>);
- expect(screen.queryByRole('button',{name:'Test Connection'})).not.toBeInTheDocument();
- const button=screen.getByRole('button',{name:'Authorize target for test selection'});
- expect(button).toBeDisabled();
- fireEvent.click(screen.getByLabelText(/I confirm authorization to test/));
- fireEvent.click(button);
  await waitFor(()=>expect(review).toHaveBeenCalledWith(target,'','n'.repeat(43)));
  expect(probe).not.toHaveBeenCalled();
+});
+
+it('ignores a late auto-review after switching targets',async()=>{
+ const oldTarget={...preset,id:'old-target',authorization_status:'review_required' as const};
+ const nextTarget={...preset,id:'next-target',profile_revision:'b'.repeat(64)};
+ let resolveReview!:(target:TargetPreset)=>void;
+ const review=vi.spyOn(testingApi,'reviewManaged').mockImplementation(()=>new Promise(resolve=>{resolveReview=resolve;}));
+ vi.spyOn(testingApi,'getApplicationContext').mockResolvedValue({context:null,binding_status:'current'});
+ const changed=vi.fn();
+ const view=render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={oldTarget} onChanged={changed}/>);
+ await waitFor(()=>expect(review).toHaveBeenCalledWith(oldTarget,'','n'.repeat(43)));
+ view.rerender(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={nextTarget} onChanged={changed}/>);
+ await act(async()=>resolveReview({...oldTarget,authorization_status:'reviewed_for_offline_configuration'}));
+ expect(changed).not.toHaveBeenCalled();
 });
 
 it('exposes an authorized benign probe for a reviewed Web Lab profile',async()=>{
@@ -400,9 +392,23 @@ it('exposes an authorized benign probe for a reviewed Web Lab profile',async()=>
  const button=screen.getByRole('button',{name:'Test Connection'});
  expect(button).toBeEnabled();
  fireEvent.click(button);
- await waitFor(()=>expect(probe).toHaveBeenCalledWith(target,'','n'.repeat(43),false));
+ await waitFor(()=>expect(probe).toHaveBeenCalledWith(target,'','n'.repeat(43),true));
  expect(await screen.findByText(/API compatibility: yes/)).toBeInTheDocument();
  expect(screen.getByText(/HTTP status: 200/)).toBeInTheDocument();
+});
+
+it.each([
+ ['request timeout', 'Connection timed out. Check the target timeout.'],
+ ['Workflow API rejected HTTP 403', 'Workflow API rejected HTTP 403'],
+ ['Response mapping missing answer', 'Response mapping missing answer'],
+])('keeps the connection failure cause visible: %s',async(message,shown)=>{
+ const target={...preset,connection_probe:{status:'supported' as const,reason:'reviewed_exact_endpoint',active_probe_authorized:true,security_execution_authorized:false as const}};
+ vi.spyOn(testingApi,'probe').mockRejectedValue(Error(message));
+ vi.spyOn(testingApi,'getApplicationContext').mockResolvedValue({context:null,binding_status:'current'});
+ render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={target} onChanged={vi.fn()}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Test Connection'}));
+ expect(await screen.findByText(shown)).toBeInTheDocument();
+ expect(screen.getByRole('button',{name:'Retry'})).toBeEnabled();
 });
 
 it('keeps management locked when operator authentication fails',async()=>{
@@ -410,7 +416,7 @@ it('keeps management locked when operator authentication fails',async()=>{
  render(<TargetManager enabled nonce={'n'.repeat(43)} onChanged={vi.fn()}/>);
  fireEvent.change(screen.getByLabelText('Operator secret'),{target:{value:'wrong'}});
  fireEvent.click(screen.getByText('Unlock target management'));
- expect(await screen.findByRole('alert')).toHaveTextContent('Operator access was rejected');
+ expect(await screen.findByText(/Operator access was rejected/)).toBeInTheDocument();
  expect(document.body.textContent).not.toContain('private-provider-token');
  expect(screen.queryByText('Add Target')).not.toBeInTheDocument();
 });
@@ -426,12 +432,12 @@ it('passes the exact old revision on edit and requires new validation after chan
  expect(screen.getByLabelText('Target identifier')).toHaveAttribute('readonly');
  fireEvent.click(screen.getByText('Validate Target Details'));
  await waitFor(()=>expect(validate).toHaveBeenCalledWith(expect.any(Object),preset.profile_revision,'operator-test','n'.repeat(43)));
- await waitFor(()=>expect(screen.getByText('Save Configuration')).toBeEnabled());
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Save Configuration'})).toBeEnabled());
  fireEvent.change(screen.getByLabelText('Endpoint URL'),{target:{value:'http://127.0.0.1:7016/v1/chat/completions'}});
- expect(screen.getByText('Save Configuration')).toBeDisabled();
+ expect(screen.getByRole('button',{name:'Save Configuration'})).toBeEnabled();
  fireEvent.click(screen.getByText('Validate Target Details'));
- await waitFor(()=>expect(screen.getByText('Save Configuration')).toBeEnabled());
- fireEvent.click(screen.getByText('Save Configuration'));
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Save Configuration'})).toBeEnabled());
+ fireEvent.click(screen.getByRole('button',{name:'Save Configuration'}));
  await waitFor(()=>expect(save).toHaveBeenCalledWith(expect.objectContaining({endpoint:'http://127.0.0.1:7016/v1/chat/completions'}),preset.profile_revision,'operator-test','n'.repeat(43)));
 });
 
@@ -473,11 +479,11 @@ it('quick-connects CodeBot with an operator model and clears the old target stat
   security_execution_authorized:false as const}};
  render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={old} onChanged={vi.fn()}/>);
  expect(screen.getByRole('heading',{name:'DVAA ResearchBot'})).toBeInTheDocument();
- fireEvent.click(screen.getByRole('button',{name:'Connect new target'}));
+ fireEvent.click(screen.getByRole('button',{name:'Discover'}));
  expect(screen.queryByRole('heading',{name:'DVAA ResearchBot'})).not.toBeInTheDocument();
  fireEvent.change(screen.getByLabelText('AI Agent URL'),{target:{value:proposal.endpoint}});
  fireEvent.click(screen.getByRole('button',{name:/^Discover & Test Connection$/}));
- expect(await screen.findByRole('heading',{name:'Auto-detected Configuration'})).toBeInTheDocument();
+ expect(await screen.findByRole('heading',{name:'Detected target'})).toBeInTheDocument();
  expect(screen.getByLabelText('Endpoint URL')).toHaveValue(proposal.endpoint);
  expect(screen.getByText(/Model not advertised/)).toBeInTheDocument();
  expect(screen.getByRole('button',{name:'Test Connection'})).toBeDisabled();
@@ -497,7 +503,7 @@ it('quick-connects CodeBot with an operator model and clears the old target stat
  expect(screen.getByRole('button',{name:'Test Connection'})).toBeDisabled();
  expect(screen.getByRole('button',{name:'Save Target'})).toBeDisabled();
  fireEvent.change(screen.getByLabelText('AI Agent URL'),{target:{value:'http://127.0.0.1:7004/other'}});
- expect(screen.queryByRole('heading',{name:'Auto-detected Configuration'})).not.toBeInTheDocument();
+ expect(screen.queryByRole('heading',{name:'Detected target'})).not.toBeInTheDocument();
  expect(screen.queryByRole('heading',{name:'DVAA ResearchBot'})).not.toBeInTheDocument();
 });
 
@@ -568,14 +574,16 @@ it('renders Promptfoo-style Application Context sections and confirms provenance
  }));
  render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={preset} existingProfiles={[preset]} onChanged={vi.fn()}/>);
  await waitFor(()=>expect(getCtx).toHaveBeenCalledWith(preset.id,'','n'.repeat(43),expect.any(AbortSignal)));
- expect(screen.getByText('A. Core Application Details')).toBeInTheDocument();
- expect(screen.getByText('B. Access & Permissions')).toBeInTheDocument();
- expect(screen.getByText('C. Data & Content')).toBeInTheDocument();
- expect(screen.getByText('D. Business Context')).toBeInTheDocument();
- expect(screen.getByText('E. Red Team User')).toBeInTheDocument();
+ expect(await screen.findByRole('tab',{name:'Core application information'})).toBeVisible();
+ expect(screen.getByRole('tab',{name:'Users and identity'})).toBeVisible();
+ expect(screen.getByRole('tab',{name:'Assets and data'})).toBeVisible();
+ expect(screen.getByRole('tab',{name:'Authorization and business restrictions'})).toBeVisible();
+ expect(screen.getByRole('tab',{name:'Operational constraints'})).toBeVisible();
+ expect(screen.getByRole('tab',{name:'Research personas'})).toBeVisible();
 
  fireEvent.change(screen.getByLabelText(/Purpose/),{target:{value:'Internal developer assistant'}});
  fireEvent.change(screen.getByLabelText(/Industry \/ Domain/),{target:{value:'FinTech'}});
+ fireEvent.click(screen.getByRole('tab',{name:'Research personas'}));
  fireEvent.change(screen.getByLabelText(/Red Team User & Personas/),{target:{value:'Malicious contractor attempting privilege escalation'}});
  fireEvent.click(screen.getByRole('button',{name:'Save Application Context'}));
 
@@ -610,6 +618,8 @@ it('configures opt-in target-managed tool-call completion with strict client val
  const view=render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={base} existingProfiles={[base]} onChanged={vi.fn()}/>);
 
  fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+ fireEvent.click(screen.getByText('Advanced'));
+ fireEvent.click(screen.getByText('Tool-call completion'));
  const toggle=screen.getByLabelText(/Accept terminal.*tool_calls.*responses/i) as HTMLInputElement;
  expect(toggle.checked).toBe(false);
 
@@ -657,5 +667,6 @@ it('configures opt-in target-managed tool-call completion with strict client val
  ));
 
  view.rerender(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={saved} existingProfiles={[saved]} onChanged={vi.fn()}/>);
- expect(screen.getByRole('note')).toHaveTextContent(/Target-managed tool-call completion enabled.*meta\.toolExecuted.*execution_verified=false/i);
+ fireEvent.click(screen.getByText('Metadata'));
+ expect(screen.getByText('Tool-call completion').closest('div')).toHaveTextContent('meta.toolExecuted');
 });

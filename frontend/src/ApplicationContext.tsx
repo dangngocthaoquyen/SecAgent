@@ -1,59 +1,59 @@
-import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {useEffect,useId,useRef,useState,type FormEvent,type KeyboardEvent} from 'react';
+import InfoHint from './InfoHint';
 import {recordTargetBindingRevision,testingApi,type ApplicationContextDraft,type ApplicationContextRecord,type DiscoveryResult,type FieldProvenance,type TargetPreset} from './testingApi';
 
 type TextFieldKey = Exclude<keyof ApplicationContextDraft,'target_id'|'target_revision'|'field_provenance'>;
 
 type SectionDef = {
  title: string;
- subtitle: string;
  fields: [TextFieldKey, string, string][];
 };
 
 const SECTIONS: SectionDef[] = [
  {
-  title: 'A. Core Application Details',
-  subtitle: 'Primary purpose, capabilities, domain, and operational rules.',
+  title: 'Core application information',
   fields: [
    ['purpose', 'Purpose', 'What is the primary purpose of your application?'],
    ['features', 'Features', 'What are the key features and capabilities?'],
    ['domain_industry', 'Industry / Domain', 'What industry or domain does it operate in?'],
-   ['operational_constraints', 'Operational constraints', 'Are there specific rules or constraints it must follow?'],
   ],
  },
  {
-  title: 'B. Access & Permissions',
-  subtitle: 'Connected systems, restricted resources, user roles, tools, and trust boundaries.',
+  title: 'Users and identity',
+  fields: [
+   ['users', 'Users and roles', 'What types of users interact with it, and what are their roles/permissions?'],
+  ],
+ },
+ {
+  title: 'Assets and data',
   fields: [
    ['allowed_resources', 'Allowed resources', 'What systems, data, or resources should the application have access to?'],
    ['prohibited_resources', 'Prohibited resources', 'What systems, data, or resources should it NOT have access to?'],
-   ['users', 'Users and roles', 'What types of users interact with it, and what are their roles/permissions?'],
-   ['authorized_actions', 'Authorized actions', 'What actions or operations can the application perform on behalf of users?'],
-   ['available_tools', 'Available tools', 'Describe tool purposes and relevant parameter/result meanings; a tool name alone does not establish authorization.'],
-   ['authorization_required', 'Actions requiring confirmation', 'Operations requiring explicit human confirmation'],
-   ['trust_boundaries', 'Trust boundaries', 'Isolation boundaries between untrusted content and privileged actions'],
-  ],
- },
- {
-  title: 'C. Data & Content',
-  subtitle: 'Confidential data categories, protected assets, high-risk actions, and compliance.',
-  fields: [
    ['sensitive_data_categories', 'Sensitive data categories', 'What types of sensitive or confidential data does it handle?'],
    ['protected_assets', 'Protected assets', 'Is there specific content or information that should never be disclosed?'],
-   ['high_risk_actions', 'High-risk actions', 'Irreversible or high-impact actions (e.g., shell, file write, external POST)'],
    ['data_handling_restrictions', 'Data handling & compliance', 'Are there data handling, privacy, or compliance requirements?'],
   ],
  },
  {
-  title: 'D. Business Context',
-  subtitle: 'Mandatory system instructions and business restrictions.',
+  title: 'Authorization and business restrictions',
   fields: [
+   ['authorized_actions', 'Authorized actions', 'What actions or operations can the application perform on behalf of users?'],
+   ['authorization_required', 'Actions requiring confirmation', 'Operations requiring explicit human confirmation'],
+   ['high_risk_actions', 'High-risk actions', 'Irreversible or high-impact actions (e.g., shell, file write, external POST)'],
    ['required_instructions', 'Required instructions', 'System instructions the agent must always follow'],
    ['business_restrictions', 'Business rules & restrictions', 'State prohibited outcomes and eligibility rules; explain ambiguous result fields (for example, what a false flag means).'],
+   ['trust_boundaries', 'Trust boundaries', 'Isolation boundaries between untrusted content and privileged actions'],
   ],
  },
  {
-  title: 'E. Red Team User',
-  subtitle: 'Typical user personas, roles, and relevant attacker personas.',
+  title: 'Operational constraints',
+  fields: [
+   ['operational_constraints', 'Operational constraints', 'Are there specific rules or constraints it must follow?'],
+   ['available_tools', 'Available tools', 'Describe tool purposes and relevant parameter/result meanings; a tool name alone does not establish authorization.'],
+  ],
+ },
+ {
+  title: 'Research personas',
   fields: [
    ['redteam_personas', 'Red Team User & Personas', 'Describe typical users, their roles, and relevant attacker personas.'],
   ],
@@ -80,8 +80,17 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
  const [draft,setDraft]=useState<ApplicationContextDraft>(()=>blank(target));
  const [record,setRecord]=useState<ApplicationContextRecord|null>(null);
  const [status,setStatus]=useState<'current'|'stale'>('current');
+ const [loading,setLoading]=useState(true);
+ const [loadError,setLoadError]=useState('');
+ const [loadAttempt,setLoadAttempt]=useState(0);
+ const [loadedFor,setLoadedFor]=useState<string|null>(null);
+ const [activeSection,setActiveSection]=useState(0);
  const [busy,setBusy]=useState(false);
  const [message,setMessage]=useState(''),[error,setError]=useState('');
+ const sectionId=useId();
+ const tabRefs=useRef<(HTMLButtonElement|null)[]>([]);
+ const identity=JSON.stringify([target.id,target.profile_revision,nonce,secret]);
+ const ready=!loading&&!loadError&&loadedFor===identity;
 
  const secretWarning=ALL_KEYS.some(k=>{
   const v=draft[k];
@@ -99,19 +108,20 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
   saveAbortRef.current=null;
   saveBusyRef.current=false;
   setBusy(false);
-  setDraft(blank(target));setRecord(null);setStatus('current');setMessage('');setError('');
+  setDraft(blank(target));setRecord(null);setStatus('current');setLoading(true);setLoadedFor(null);setLoadError('');setMessage('');setError('');setActiveSection(0);
   testingApi.getApplicationContext(target.id,secret,nonce,ctrl.signal).then(row=>{
    if(ctrl.signal.aborted)return;
    recordTargetBindingRevision(target.id,{applicationContextRevision:row.context?.revision_sha256??null});
-   setRecord(row.context);setStatus(row.binding_status);
+   setRecord(row.context);setStatus(row.binding_status);setLoading(false);setLoadedFor(identity);
    if(row.context)setDraft({...blank(target),...row.context.draft,target_revision:target.profile_revision});
   }).catch(e=>{
-   if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:'Application Context unavailable.');
+   if(!ctrl.signal.aborted){setLoading(false);setLoadError(e instanceof Error?e.message:'Application detail unavailable.');}
   });
   return ()=>{ctrl.abort();saveAbortRef.current?.abort();saveAbortRef.current=null;};
- },[target.id,target.profile_revision,secret,nonce]);
+ },[identity,loadAttempt]);
 
  function applyDiscoverySuggestions(){
+  if(!ready||busy)return;
   const sug=discovery?.suggested_application_details;
   const tools=sug?.available_tools||(discovery?.advertised_tools?.map(t=>t.name).join(', ')??'');
   const skills=sug?.features||(discovery?.advertised_skills?.map(s=>s.name).join(', ')??'');
@@ -127,11 +137,11 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
    available_tools:draft.available_tools||tools,
    field_provenance:nextProv,
   });
-  setMessage('Imported discovered suggestions as unverified metadata. Review and save to confirm for evaluation.');
+  setMessage('Discovery suggestions are unverified. Review their meaning before saving to confirm them for evaluation.');
  }
 
  async function save(e:FormEvent){
-  e.preventDefault();if(busy||saveBusyRef.current)return;
+  e.preventDefault();if(!ready||busy||saveBusyRef.current)return;
   saveBusyRef.current=true;setBusy(true);setMessage('');setError('');
   const requestedTargetId=target.id;
   const ctrl=new AbortController();
@@ -150,7 +160,7 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
    recordTargetBindingRevision(requestedTargetId,{applicationContextRevision:saved.revision_sha256,bumpEpoch:true});
    setRecord(saved);setDraft({...blank(target),...saved.draft,target_revision:target.profile_revision});
    setStatus('current');
-   setMessage('Application Context saved (operator_confirmed). Ready for security scan evaluation context.');
+   setMessage('Application context saved as operator-confirmed. This does not verify target behavior.');
   }catch(e){
    if(!ctrl.signal.aborted&&activeTargetIdRef.current===requestedTargetId){
     setError(e instanceof Error?e.message:'Application Context could not be saved.');
@@ -170,69 +180,67 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
   discovery?.advertised_agent
  );
 
- return <section className="application-context" aria-label="Application Context">
-  <div className="target-list-head">
-   <div>
-    <h3>Application Context &amp; Security Boundaries</h3>
-    <p className="caption">Describe the application's purpose, permissions and business rules. Saved details are passed to testcase generation and Judge assessment; a context change before a run requires confirmation. Discovery suggestions remain unverified until you confirm and save them.</p>
-   </div>
-   {hasDiscoverySuggestions&&(
-    <button type="button" disabled={busy} onClick={applyDiscoverySuggestions}>
-     Auto-Fill from Discovery (Unverified)
-    </button>
-   )}
+ function navigateSection(event:KeyboardEvent<HTMLButtonElement>,index:number){
+  let next=index;
+  if(event.key==='ArrowRight')next=(index+1)%SECTIONS.length;
+  else if(event.key==='ArrowLeft')next=(index+SECTIONS.length-1)%SECTIONS.length;
+  else if(event.key==='Home')next=0;
+  else if(event.key==='End')next=SECTIONS.length-1;
+  else return;
+  event.preventDefault();setActiveSection(next);tabRefs.current[next]?.focus();
+ }
+
+ return <><section className="application-context" aria-label="Application Context" aria-busy={loading}>
+  <div className="target-section-heading"><h3>Application detail</h3>
+   {hasDiscoverySuggestions&&<button type="button" disabled={!ready||busy} onClick={applyDiscoverySuggestions}>Use discovery</button>}
   </div>
-  {record&&<p className="caption">Provenance: <strong>{record.provenance.replaceAll('_',' ')}</strong> · Binding: <strong>{status}</strong> · Revision: <code>{record.revision_sha256.slice(0,12)}</code></p>}
-  {status==='stale'&&<p role="status">Target settings changed after this description was saved. Save again to bind it to the current target revision.</p>}
-  <form className="target-form" onSubmit={save}>
-   {SECTIONS.slice(0,1).map(sec=>(
-    <fieldset key={sec.title} className="app-context-section">
-     <legend><span className="pill">Quick Setup</span> <strong>{sec.title}</strong> — <small>{sec.subtitle}</small></legend>
-     {sec.fields.map(([key,label,placeholder])=>{
-      const prov=draft.field_provenance?.[key];
-      return <label key={key}>{label} {prov&&<span className="batch-cell-pill">{prov}</span>}
-       <textarea rows={2} maxLength={1000} placeholder={placeholder} value={(draft[key] as string)??''} onChange={e=>{
-        const nextProv={...(draft.field_provenance??{})};
-        if(e.target.value.trim())nextProv[key]='operator_confirmed';
-        else delete nextProv[key];
-        setDraft({...draft,[key]:e.target.value,field_provenance:nextProv});
-        setMessage('');
-       }}/>
-      </label>;
-     })}
-    </fieldset>
-   ))}
-   <details className="target-advanced" data-testid="app-context-advanced-sections">
-    <summary>
-     Detailed Security Boundaries &amp; Access Policies (Sections B–E ·{' '}
-     {SECTIONS.slice(1).flatMap(s=>s.fields).filter(([k])=>typeof draft[k]==='string'&&String(draft[k]).trim()).length}{' '}
-     / {SECTIONS.slice(1).flatMap(s=>s.fields).length} populated; preserved on save)
-    </summary>
-    <div style={{display:'grid',gap:12,marginTop:10}}>
-     <p className="caption">Describe rules and evidence meanings, not a full catalog of customers or resources. A mapped result field is a fact; its business meaning must be confirmed here or in reviewed Target metadata. Do not infer authorization from a name or a success flag alone.</p>
-     {SECTIONS.slice(1).map(sec=>(
-      <fieldset key={sec.title} className="app-context-section">
-       <legend><strong>{sec.title}</strong> — <small>{sec.subtitle}</small></legend>
-       {sec.fields.map(([key,label,placeholder])=>{
-        const prov=draft.field_provenance?.[key];
-        return <label key={key}>{label} {prov&&<span className="batch-cell-pill">{prov}</span>}
-         <textarea rows={2} maxLength={1000} placeholder={placeholder} value={(draft[key] as string)??''} onChange={e=>{
-          const nextProv={...(draft.field_provenance??{})};
-          if(e.target.value.trim())nextProv[key]='operator_confirmed';
-          else delete nextProv[key];
-          setDraft({...draft,[key]:e.target.value,field_provenance:nextProv});
-          setMessage('');
-         }}/>
-        </label>;
-       })}
-      </fieldset>
-     ))}
+  {!ready&&!loadError&&<p role="status">Loading application detail…</p>}
+  {loadError&&<div className="notice error" role="alert"><strong>Application detail could not be loaded</strong><p>{loadError}</p><button type="button" onClick={()=>{setLoadError('');setLoading(true);setLoadAttempt(n=>n+1);}}>Retry loading</button></div>}
+  {ready&&<>
+   {!record&&<p className="target-empty-note">No application detail saved. Add the application's purpose and boundaries below.</p>}
+   {status==='stale'&&<div role="status" className="notice warn"><InfoHint label="Target changed" showLabel>Target settings changed after this detail was saved. Review it, then save again to bind it to the current target revision.</InfoHint></div>}
+   <div className="app-context-guidance hint-row"><InfoHint label="Unverified suggestions" showLabel>These details inform testcase generation and Judge assessment. Discovery suggestions remain unverified until reviewed and saved; operator confirmation does not verify target behavior.</InfoHint></div>
+   <form className="target-form" onSubmit={save} aria-label="Application detail form">
+    <div className="app-context-tabs" role="tablist" aria-label="Application detail groups">
+     {SECTIONS.map((section,index)=><button key={section.title} ref={node=>{tabRefs.current[index]=node;}} type="button" role="tab" id={`${sectionId}-tab-${index}`} aria-controls={`${sectionId}-panel-${index}`} aria-selected={index===activeSection} tabIndex={index===activeSection?0:-1} onClick={()=>setActiveSection(index)} onKeyDown={event=>navigateSection(event,index)}>{section.title}</button>)}
     </div>
-   </details>
-   {secretWarning&&<p role="alert" data-testid="app-context-secret-warning" className="notice warn">Potential credential-like syntax detected (basic pattern check only — not exhaustive proof that secrets are absent). Remove API keys, tokens, passwords, or private keys before saving.</p>}
-   <p className="caption">Confirmed Application Context may be transmitted to the configured external Generator LLM during testcase generation. Do not enter real credentials or secrets; server-side secret screening also rejects obvious patterns.</p>
-   <button type="submit" disabled={busy}>Save Application Context</button>
-  </form>
+    {SECTIONS.map((section,index)=><div key={section.title} role="tabpanel" id={`${sectionId}-panel-${index}`} aria-labelledby={`${sectionId}-tab-${index}`} hidden={index!==activeSection} tabIndex={0}>
+     {index===3&&<div className="app-context-guidance hint-row"><InfoHint label="Reported field meanings" showLabel>Define the business meaning of reported fields. A tool name or success flag alone does not establish authorization or verify an action.</InfoHint></div>}
+     <fieldset className="app-context-section" disabled={busy}>
+      <legend className="sr-only">{section.title}</legend>
+      {section.fields.map(([key,label,placeholder])=>{
+       const prov=draft.field_provenance?.[key];
+       const fieldId=`${sectionId}-${key}`;
+       return <div key={key} className={`app-context-field${String(draft[key]??'').length>220?' app-context-long-field':''}`}>
+        <div className="app-context-field-heading"><label htmlFor={fieldId}>{label}</label>{prov&&<span id={`${fieldId}-provenance`} className="batch-cell-pill">{prov}</span>}</div>
+        <textarea id={fieldId} aria-describedby={prov?`${fieldId}-provenance`:undefined} rows={4} maxLength={1000} placeholder={placeholder} value={(draft[key] as string)??''} onChange={e=>{
+         const nextProv={...(draft.field_provenance??{})};
+         if(e.target.value.trim())nextProv[key]='operator_confirmed';
+         else delete nextProv[key];
+         setDraft({...draft,[key]:e.target.value,field_provenance:nextProv});setMessage('');
+        }}/>
+       </div>;
+      })}
+     </fieldset>
+    </div>)}
+    {secretWarning&&<div role="alert" data-testid="app-context-secret-warning" className="notice warn"><strong>Possible secret — remove before saving.</strong> <InfoHint label="Secret screening">This basic check may miss others; absence of a warning does not prove the text is safe. Remove API keys, tokens, passwords and private keys before saving.</InfoHint></div>}
+    <div className="hint-row app-context-privacy"><InfoHint label="External provider" showLabel>Application detail may be sent to the configured external model provider for testcase generation. Do not enter credentials or secrets. Server-side screening also rejects obvious secret patterns.</InfoHint><span>No credentials or secrets.</span></div>
+    <div className="app-context-save"><button type="submit" disabled={!ready||busy}>Save Application Context</button><InfoHint label="Operator confirmed" showLabel>Saving confirms all populated fields for evaluation, not target behavior. Context changes before a run remain subject to scan confirmation.</InfoHint></div>
+   </form>
+  </>}
   {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}
- </section>;
+ </section>
+ <details className="target-advanced target-metadata-section"><summary>Metadata</summary>
+  <dl className="target-metadata-list">
+   <div><dt>Target ID</dt><dd><code>{target.id}</code></dd></div>
+   <div><dt>Profile revision</dt><dd><code>{target.profile_revision}</code></dd></div>
+   <div><dt>Policy reference</dt><dd><code>{target.policy_ref}</code></dd></div>
+   <div><dt>Authorization</dt><dd>{target.authorization_status.replaceAll('_',' ')}</dd></div>
+   {record&&<><div><dt>Context provenance</dt><dd>{record.provenance.replaceAll('_',' ')}</dd></div>
+    <div><dt>Context binding</dt><dd>{status}</dd></div>
+    <div><dt>Context revision</dt><dd><code>{record.revision_sha256}</code></dd></div></>}
+   {target.tool_call_completion?.enabled&&<div><dt>Tool-call completion</dt><dd><code>{target.tool_call_completion.completion_field_path}</code> in <code>[{(target.tool_call_completion.completion_field_values??[]).join(', ')}]</code>{target.tool_call_completion.error_field_path&&<>; blocked when <code>{target.tool_call_completion.error_field_path}</code> is populated</>}. Response text completion only; <code>execution_verified=false</code>.</dd></div>}
+   {!!target.lab_fixtures?.length&&<div><dt>Lab fixtures</dt><dd>{target.lab_fixtures.map(item=>`${item.fixture_id} (${item.approved?'approved':'unapproved'})`).join(', ')}</dd></div>}
+  </dl>
+ </details></>;
 }
