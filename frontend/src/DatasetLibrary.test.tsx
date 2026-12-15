@@ -1,9 +1,123 @@
 import {afterEach,expect,it,vi} from 'vitest';
-import {render,screen,fireEvent,waitFor} from '@testing-library/react';
+import {act,render,screen,fireEvent,waitFor,within} from '@testing-library/react';
 import DatasetLibrary from './DatasetLibrary';
 import ScanPreviewPanel from './ScanPreviewPanel';
-import {testingApi,type GenericRunPreview} from './testingApi';
+import {testingApi,consumeScanHandoff,type GenericRunPreview} from './testingApi';
 import {preset} from './test/targetFixtures';
+import {datasetRows,readingDataset,longDatasetName} from './test/datasetFixtures';
+
+function libraryMocks(){
+ vi.spyOn(testingApi,'health').mockResolvedValue({nonce:'n'.repeat(43),evaluationModes:['hybrid'],managementEnabled:true,controlledRunsEnabled:false,localSingleUser:true,piJudgeReady:false,judgeSetupReason:'credential_missing'});
+ vi.spyOn(testingApi,'targets').mockResolvedValue({targets:[preset],protocols:[]});
+ const list=vi.spyOn(testingApi,'listDatasets').mockResolvedValue(datasetRows.slice(0,3));
+ const detail=vi.spyOn(testingApi,'getDataset').mockResolvedValue(readingDataset);
+ return {list,detail};
+}
+
+function deferred<T>(){let resolve!:(value:T)=>void;let reject!:(error:Error)=>void;const promise=new Promise<T>((ok,fail)=>{resolve=ok;reject=fail;});return {promise,resolve,reject};}
+
+it('distinguishes loading, library failure and a confirmed empty library',async()=>{
+ const {list}=libraryMocks();const pending=deferred<typeof datasetRows>();
+ list.mockReturnValueOnce(pending.promise);
+ render(<DatasetLibrary/>);
+ await waitFor(()=>expect(list).toHaveBeenCalledOnce());
+ expect(screen.getByText('Loading dataset library…')).toBeVisible();
+ expect(screen.queryByText(/No datasets imported yet/)).not.toBeInTheDocument();
+ await act(async()=>pending.reject(new Error('Dataset service unavailable (503)')));
+ expect(screen.getByRole('alert')).toHaveTextContent('Library unavailable');
+ expect(screen.getByRole('alert')).toHaveTextContent('(503)');
+ expect(screen.queryByText(/No datasets imported yet/)).not.toBeInTheDocument();
+ list.mockResolvedValueOnce([]);
+ fireEvent.click(screen.getByRole('button',{name:'Refresh Library'}));
+ expect(await screen.findByText(/No datasets imported yet/)).toBeVisible();
+ expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+it('keeps full names, unknown provenance and original timestamps while using concise display labels',async()=>{
+ libraryMocks();render(<DatasetLibrary/>);
+ expect(await screen.findByText(longDatasetName)).toHaveAttribute('title',longDatasetName);
+ expect(screen.getByText('SecAgent')).toHaveAttribute('title','secagent_g11_generator');
+ expect(screen.getByText('Promptfoo')).toHaveAttribute('title','promptfoo');
+ expect(screen.getAllByText('synthetic_archive_source_with_a_long_unrecognized_identifier').length).toBeGreaterThan(0);
+ const missing=screen.getByRole('row',{name:/Reading collection 03/});
+ expect(within(missing).getAllByText('Not provided')).toHaveLength(3);
+ expect(screen.queryByText('Invalid Date')).not.toBeInTheDocument();
+ expect(document.querySelector('time')).toHaveAttribute('datetime',datasetRows[0].imported_at);
+ fireEvent.click(screen.getAllByRole('button',{name:'Inspect & Select'})[0]);
+ await screen.findByRole('heading',{name:/18 testcases/});
+ fireEvent.click(screen.getByText('Metadata & provenance'));
+ expect(screen.getByText(readingDataset.dataset_id)).toBeVisible();
+ expect(screen.getByText(readingDataset.file_sha256)).toBeVisible();
+ expect(screen.getByText(readingDataset.imported_at)).toBeVisible();
+ expect(screen.getByText(readingDataset.source_tool)).toBeVisible();
+});
+
+it('shows detail loading and errors while retaining the previous selection',async()=>{
+ const {detail}=libraryMocks();const pending=deferred<typeof readingDataset>();
+ detail.mockReturnValueOnce(pending.promise);
+ render(<DatasetLibrary/>);
+ fireEvent.click((await screen.findAllByRole('button',{name:'Inspect & Select'}))[0]);
+ expect(screen.getByText('Loading dataset detail…')).toBeVisible();
+ expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+ await act(async()=>pending.resolve(readingDataset));
+ fireEvent.click(screen.getByRole('checkbox',{name:'Select READING-1'}));
+ detail.mockRejectedValueOnce(new Error('Dataset not found (404)'));
+ fireEvent.click(screen.getAllByRole('button',{name:'Inspect & Select'})[0]);
+ expect(await screen.findByText('Dataset detail unavailable')).toBeVisible();
+ expect(screen.getByRole('alert')).toHaveTextContent('(404)');
+ expect(screen.getByRole('checkbox',{name:'Select READING-1'})).not.toBeChecked();
+ expect(screen.getByText('17 of 18 selected')).toBeVisible();
+ const handoff=screen.getByRole('link',{name:/Open Selected in New Scan/});
+ handoff.addEventListener('click',event=>event.preventDefault(),{once:true});
+ fireEvent.click(handoff);
+ expect(consumeScanHandoff()).toEqual({dataset_id:readingDataset.dataset_id,target_id:preset.id,
+  testcase_ids:readingDataset.testcases.slice(1).map(row=>row.testcase_id),source:'existing_dataset'});
+});
+
+it('keeps import validation, confirmation, busy states, original File and failure recovery',async()=>{
+ libraryMocks();const validation=deferred<typeof readingDataset>();const imported=deferred<{dataset:typeof readingDataset;created:boolean}>();
+ const validate=vi.spyOn(testingApi,'validateDataset').mockReturnValueOnce(validation.promise);
+ const save=vi.spyOn(testingApi,'importDataset').mockRejectedValueOnce(new Error('Import unavailable (503)')).mockReturnValueOnce(imported.promise);
+ render(<DatasetLibrary/>);
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Import JSON'})).toBeEnabled());
+ const file=new File(['{"synthetic":"reading notes"}'],'reading.json',{type:'application/json'});
+ fireEvent.change(screen.getByLabelText('Import dataset file'),{target:{files:[file]}});
+ expect(screen.getByText('Validating dataset…')).toBeVisible();
+ expect(screen.getByRole('button',{name:'Import JSON'})).toBeDisabled();
+ expect(save).not.toHaveBeenCalled();
+ await act(async()=>validation.resolve(readingDataset));
+ expect(validate).toHaveBeenCalledWith(file,file.name,'','n'.repeat(43));
+ fireEvent.click(screen.getByRole('button',{name:'Confirm & Import to Library'}));
+ expect(await screen.findByText('Import failed')).toBeVisible();
+ expect(screen.getByRole('button',{name:'Confirm & Import to Library'})).toBeEnabled();
+ fireEvent.click(screen.getByRole('button',{name:'Confirm & Import to Library'}));
+ expect(screen.getByText('Importing dataset…')).toBeVisible();
+ expect(screen.getByRole('button',{name:'Discard'})).toBeDisabled();
+ await act(async()=>imported.resolve({dataset:readingDataset,created:true}));
+ expect(screen.getByText('Dataset imported.')).toBeVisible();
+ expect(screen.queryByRole('button',{name:'Confirm & Import to Library'})).not.toBeInTheDocument();
+ expect(save.mock.calls.every(call=>call[0]===file)).toBe(true);
+ expect(screen.getAllByRole('checkbox').every(input=>(input as HTMLInputElement).checked)).toBe(true);
+});
+
+it('retains visible Judge requirements and exact unsupported-format and size errors',async()=>{
+ libraryMocks();const validate=vi.spyOn(testingApi,'validateDataset').mockRejectedValue(new Error('Unsupported format: expected JSON.'));
+ const save=vi.spyOn(testingApi,'importDataset');render(<DatasetLibrary/>);
+ expect(await screen.findByText('Judge setup required')).toBeVisible();
+ fireEvent.focus(screen.getByRole('button',{name:'About Shared Judge'}));
+ expect(screen.getByRole('tooltip')).toHaveTextContent('Judge credential is absent in this application process.');
+ fireEvent.keyDown(document,{key:'Escape'});
+ fireEvent.focus(screen.getByRole('button',{name:'About Import formats'}));
+ expect(screen.getByRole('tooltip')).toHaveTextContent('max 5 MB, up to 100 cases');
+ fireEvent.keyDown(document,{key:'Escape'});
+ fireEvent.change(screen.getByLabelText('Import dataset file'),{target:{files:[new File(['not json'],'notes.yaml')]}});
+ expect(await screen.findByText('Invalid dataset')).toBeVisible();
+ expect(screen.getByRole('alert')).toHaveTextContent('Unsupported format: expected JSON.');
+ const oversized=new File(['x'],'large.json');Object.defineProperty(oversized,'size',{value:5*1024*1024+1});
+ fireEvent.change(screen.getByLabelText('Import dataset file'),{target:{files:[oversized]}});
+ expect(await screen.findByText('Dataset file exceeds the 5 MB limit.')).toBeVisible();
+ expect(validate).toHaveBeenCalledOnce();expect(save).not.toHaveBeenCalled();
+});
 
 afterEach(()=>vi.restoreAllMocks());
 
@@ -101,9 +215,9 @@ it('renders dataset library and displays listed datasets',async()=>{
  });
 
  render(<DatasetLibrary nonce={'n'.repeat(43)}/>);
- expect(screen.getByRole('heading',{name:'Testcase Datasets'})).toBeInTheDocument();
+ expect(screen.getByRole('heading',{name:'Datasets',level:1})).toBeInTheDocument();
  expect(await screen.findByText('codebot_asi02.json')).toBeInTheDocument();
- expect(screen.getByText('Available Datasets (1)')).toBeInTheDocument();
+ expect(screen.getByText('1 dataset')).toBeInTheDocument();
 });
 
 it('inspects a dataset and selects testcases',async()=>{
