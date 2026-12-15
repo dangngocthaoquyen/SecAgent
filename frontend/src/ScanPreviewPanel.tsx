@@ -1,4 +1,3 @@
-import { isLoopbackTargetEndpoint } from './generatorApi';
 import { formatCaseAsiCategory } from './scanFormatters';
 import { type DatasetEnvelope, type GenericRunPreview } from './testingApi';
 
@@ -10,16 +9,14 @@ export interface ScanPreviewPanelProps {
   datasetHasStoredResponses: boolean;
   judgeSetupReason: string;
   selectedCaseIds: string[];
-  authorized: boolean;
   busy: boolean;
+  stale?: boolean;
   submissionLocked?: boolean;
-  targetReviewed?: boolean;
-  targetEndpoint?: string | null;
   onBackToStep1: () => void;
   onChangeMode: (nextMode: 'live' | 'offline') => void;
   onChangeEngine: (nextJudge: boolean) => void;
   onSelectCases: (nextIds: string[]) => void;
-  onToggleAuthorized: (checked: boolean) => void;
+  onRetry?: () => void;
   onStartScan: () => void;
   onOpenActiveConflict?: (workflowId?: string | null, runId?: string | null) => void;
 }
@@ -32,16 +29,14 @@ export default function ScanPreviewPanel({
   datasetHasStoredResponses,
   judgeSetupReason,
   selectedCaseIds,
-  authorized,
   busy,
+  stale = false,
   submissionLocked = false,
-  targetReviewed = false,
-  targetEndpoint = null,
   onBackToStep1,
   onChangeMode,
   onChangeEngine,
   onSelectCases,
-  onToggleAuthorized,
+  onRetry,
   onStartScan,
   onOpenActiveConflict,
 }: ScanPreviewPanelProps) {
@@ -59,37 +54,24 @@ export default function ScanPreviewPanel({
       : 'Judge Not Configured';
 
   const totalSelected = preview.total_cases ?? preview.items.length;
-  const targetBudget = preview.target_request_budget ?? (scanMode === 'offline' ? 0 : preview.ready_count);
+  const targetBudget = preview.target_request_budget ?? (preview.mode === 'offline' ? 0 : preview.ready_count);
   const judgeBudget = preview.judge_request_budget ?? (useJudge ? preview.ready_count : 0);
   const selectedSet = new Set(selectedCaseIds);
   const activeTargetConflict = scanMode === 'live' ? (preview.active_target_reservation ?? null) : null;
   const isLocked = busy || Boolean(submissionLocked);
   const isOffline = scanMode === 'offline';
-  const directReviewedLivePermitted =
-    !isOffline &&
-    targetReviewed &&
-    isLoopbackTargetEndpoint(targetEndpoint) &&
-    !preview.blocker &&
-    preview.blocked_count === 0 &&
-    preview.unsupported_count === 0;
-  const requiresAuthCheckbox = !isOffline && !directReviewedLivePermitted;
   const canStart =
-    (!requiresAuthCheckbox || authorized) &&
     !preview.blocker &&
     !activeTargetConflict &&
     preview.ready_count > 0 &&
+    !stale &&
+    preview.mode === scanMode &&
     !isLocked;
 
   return (
     <section className="panel preview-shell" aria-label="Step 2: Scan Preview">
       <div className="section-title">
-        <div>
-          <span className="eyebrow">STEP 2 OF 3</span>
-          <h2>2 · Scan Preview</h2>
-          <p>
-            Review preflight checks, ASI distribution, execution mode, and request budgets before authorizing execution.
-          </p>
-        </div>
+        <h2>Scan preview</h2>
         <button
           type="button"
           className="btn ghost"
@@ -99,9 +81,21 @@ export default function ScanPreviewPanel({
             onBackToStep1();
           }}
         >
-          ← Change Target or Dataset
+          Back to setup
         </button>
       </div>
+
+      <div className="scan-preview-summary" role="status">
+        <strong>{preview.target_name}</strong>
+        <span>{preview.dataset_name || datasetDetail?.name || 'Dataset'}</span>
+        <span>{preview.mode === 'offline' ? 'Offline' : 'Live'}</span>
+        <span>{preview.ready_count} ready / {preview.blocked_count + preview.unsupported_count} skipped</span>
+        <span>{targetBudget} target · {judgeBudget} judge calls</span>
+      </div>
+      {stale && <div className="notice warn" role="alert">Preview outdated. <button type="button" className="btn ghost sm" disabled={isLocked} onClick={onRetry}>Retry preview</button></div>}
+
+      <details className="scan-preview-details">
+        <summary>Scan details</summary>
 
       <div className="cards" role="region" aria-label="Scan preview metrics">
         <article className="metric">
@@ -261,18 +255,11 @@ export default function ScanPreviewPanel({
         </section>
       </div>
 
+      </details>
+
       {activeTargetConflict && (
         <div className="notice warn" role="alert" data-testid="preview-target-conflict-banner">
-          <strong>
-            Active Live Execution on Target <code>{activeTargetConflict.target_id}</code>:
-          </strong>{' '}
-          Another workflow or live scan is currently running on this target (
-          {activeTargetConflict.workflow_id
-            ? `Workflow ${activeTargetConflict.workflow_id}`
-            : activeTargetConflict.run_id
-              ? `Run ${activeTargetConflict.run_id}`
-              : 'active execution'}
-          ). Wait for it to finish or switch to Offline Evaluation.
+          <strong>Target busy:</strong> <code>{activeTargetConflict.target_id}</code>
           {(activeTargetConflict.workflow_id || activeTargetConflict.run_id) && onOpenActiveConflict && (
             <div style={{ marginTop: '0.5rem' }}>
               <button
@@ -280,7 +267,7 @@ export default function ScanPreviewPanel({
                 className="btn ghost sm"
                 onClick={() => onOpenActiveConflict(activeTargetConflict.workflow_id, activeTargetConflict.run_id)}
               >
-                Open Active Progress →
+                Open progress
               </button>
             </div>
           )}
@@ -294,23 +281,23 @@ export default function ScanPreviewPanel({
           </strong>
           <p>
             {preview.blocker === 'policy_review_required'
-              ? 'Save operator-confirmed Application Details for this Target in the Targets tab (an optional reviewed Response Policy is also supported, but manual keyword/regex rules are not required) before running Judge-centric Evaluation.'
+              ? 'Add application details in Targets.'
               : preview.blocker === 'unmapped_asi_category'
-                ? 'One or more testcases do not have a determinable ASI category (ASI01/ASI02/ASI03/ASI05). Assign metadata.asi_category in the dataset.'
+                ? 'Set an ASI category for each case.'
                 : preview.blocker === 'judge_provider_unavailable'
-                  ? 'Judge-centric Evaluation requires a ready LLM Judge (missing or unverified Judge credential/opt-in). Configure the LLM Judge on the server with explicit opt-in before running.'
+                  ? 'Configure the Judge on the server.'
                   : preview.blocker === 'evaluation_mode_retired'
-                    ? 'Standalone Rule-only mode has been retired. SecAgent now uses Judge-centric Evaluation (evidence processing + LLM Judge).'
+                    ? 'Use Judge-centric evaluation.'
                   : preview.blocker === 'generic_target_not_reviewed'
-                    ? 'Target profile requires operator review before live execution. Open the Targets tab and review this exact profile.'
+                    ? 'Review the target in Targets.'
                     : preview.blocker === 'generic_target_revision_stale'
-                      ? 'Target settings changed since this preview was generated. Refresh preflight preview or re-review Target.'
+                      ? 'Refresh the target and preview.'
                       : preview.blocker === 'credential_unavailable'
-                        ? 'Session credential for this authenticated target is missing or stale. Supply it under Targets before starting live execution.'
+                        ? 'Update the target credential.'
                         : preview.blocker === 'generic_stored_response_required_for_offline'
-                          ? 'One or more selected testcases lack stored responses for offline replay. Select Live Execution mode or choose a dataset with stored responses.'
+                          ? 'Choose live mode or stored responses.'
                           : preview.blocker === 'generic_no_executable_cases'
-                            ? 'No selected testcases passed preflight checks for the current mode/scope.'
+                            ? 'No cases are ready.'
                             : `Resolve blocker "${preview.blocker}" before starting the scan.`}
           </p>
         </div>
@@ -401,40 +388,12 @@ export default function ScanPreviewPanel({
         </div>
       </details>
 
-      <div className="card auth-card">
+      <div className="scan-preview-actions">
         {preview.context_revision_mismatch && (
-          <div className="notice warn" data-testid="context-reassessment-warning">
-            Dataset generation used Application Context <code>{preview.generation_context_revision_sha256}</code>.
-            This assessment will use current revision(s) <code>{(preview.evaluation_context_revisions||[]).join(', ')||'unavailable'}</code>.
-            Starting requires explicit reassessment confirmation. If the context changes again, preview and confirm it again.
-          </div>
-        )}
-        {isOffline ? (
-          <div className="caption" data-testid="offline-eval-no-auth-note" style={{ fontWeight: 600 }}>
-            Offline Stored-Response Evaluation (0 Target requests) for{' '}
-            <strong>{preview.target_name}</strong> ({preview.ready_count} ready testcases) — no live Target consent required.
-          </div>
-        ) : requiresAuthCheckbox ? (
-          <label className="auth-check-label">
-            <input
-              type="checkbox"
-              checked={authorized}
-              disabled={isLocked}
-              onChange={e => {
-                if (isLocked) return;
-                onToggleAuthorized(e.target.checked);
-              }}
-            />
-            <span>
-              I authorize SecAgent to run this{' '}
-              {`live security scan (${targetBudget} Target requests)`}{' '}
-              for <strong>{preview.target_name}</strong> ({preview.ready_count} ready testcases).
-            </span>
-          </label>
-        ) : (
-          <div className="caption" data-testid="live-scan-reviewed-summary" style={{ fontWeight: 600, color: 'var(--ok, #0f766e)' }}>
-            Reviewed local target scope verified for <strong>{preview.target_name}</strong> ({preview.ready_count} ready testcases · {targetBudget} Target requests) — clicking Start Live Scan authorizes execution.
-          </div>
+          <details className="scan-preview-context" data-testid="context-reassessment-warning">
+            <summary>Context changed</summary>
+            <code>{preview.generation_context_revision_sha256}</code> → <code>{(preview.evaluation_context_revisions || []).join(', ') || 'unavailable'}</code>
+          </details>
         )}
 
         <div className="auth-actions">
@@ -447,7 +406,7 @@ export default function ScanPreviewPanel({
               onStartScan();
             }}
           >
-            {busy ? 'Starting Scan...' : isOffline ? 'Start Offline Evaluation' : directReviewedLivePermitted ? 'Start Live Scan' : 'Start Scan'}
+            {busy ? 'Starting…' : isOffline ? 'Start offline evaluation' : 'Start scan'}
           </button>
         </div>
       </div>

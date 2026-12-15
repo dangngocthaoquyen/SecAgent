@@ -158,9 +158,8 @@ it('G20 P1.3: renders Unified Hybrid Evaluation in ScanPreviewPanel without stan
  };
  const {rerender}=render(
   <ScanPreviewPanel preview={basePreview} datasetDetail={null} scanMode="live" useJudge={true}
-   datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']}
-   authorized={false} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
-   onChangeEngine={()=>{}} onSelectCases={()=>{}} onToggleAuthorized={()=>{}} onStartScan={()=>{}}/>
+   datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
+   onChangeEngine={()=>{}} onSelectCases={()=>{}} onStartScan={()=>{}}/>
  );
  expect(screen.getByLabelText('Evaluation Engine')).toHaveValue('hybrid');
  expect(screen.queryByRole('option',{name:/Deterministic Rules/i})).not.toBeInTheDocument();
@@ -169,20 +168,18 @@ it('G20 P1.3: renders Unified Hybrid Evaluation in ScanPreviewPanel without stan
    <ScanPreviewPanel preview={{...basePreview,context_revision_mismatch:true,
       generation_context_revision_sha256:'a'.repeat(64),evaluation_context_revisions:['b'.repeat(64)]}}
     datasetDetail={null} scanMode="live" useJudge={true}
-    datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']}
-    authorized={false} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
-    onChangeEngine={()=>{}} onSelectCases={()=>{}} onToggleAuthorized={()=>{}} onStartScan={()=>{}}/>
+    datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
+    onChangeEngine={()=>{}} onSelectCases={()=>{}} onStartScan={()=>{}}/>
   );
-  expect(screen.getByTestId('context-reassessment-warning')).toHaveTextContent('explicit reassessment confirmation');
+  expect(screen.getByTestId('context-reassessment-warning')).toHaveTextContent('Context changed');
 
  rerender(
   <ScanPreviewPanel preview={{...basePreview,blocker:'policy_review_required',ready_count:0,blocked_count:1}}
    datasetDetail={null} scanMode="live" useJudge={true}
-   datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']}
-   authorized={false} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
-   onChangeEngine={()=>{}} onSelectCases={()=>{}} onToggleAuthorized={()=>{}} onStartScan={()=>{}}/>
+   datasetHasStoredResponses={false} judgeSetupReason="ready" selectedCaseIds={['c1']} busy={false} onBackToStep1={()=>{}} onChangeMode={()=>{}}
+   onChangeEngine={()=>{}} onSelectCases={()=>{}} onStartScan={()=>{}}/>
  );
- expect(screen.getByText(/manual keyword\/regex rules are not required/i)).toBeInTheDocument();
+ expect(screen.getByText('Add application details in Targets.')).toBeInTheDocument();
 });
 
 it('Phase 7B: never renders retired Hosted MCP or Direct MCP tabs even when historical mcp-jsonrpc targets exist',async()=>{

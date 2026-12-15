@@ -331,7 +331,7 @@ describe('G10.2 Simplified Interrupted Generic Scan Resume UX', () => {
       async_execution: true,
     });
     await waitFor(() => {
-      expect(screen.getByText(/Live Scan Progress:/i)).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Live scan' })).toBeTruthy();
       // Keeps original logical Scan ID visible throughout Resume!
       expect(screen.getAllByText(PARENT_RUN_ID).length).toBeGreaterThanOrEqual(1);
     });
@@ -965,7 +965,7 @@ describe('G10.2 Simplified Interrupted Generic Scan Resume UX', () => {
     mockBaseFetch({ runById: { [PARENT_RUN_ID]: rootWhileChildRunning } });
     render(<SecurityScanWizard initialRunId={PARENT_RUN_ID} />);
     await waitFor(() => {
-      expect(screen.getByText(/Current case:/i)).toBeTruthy();
+      expect(screen.getByText('Case')).toBeTruthy();
       expect(screen.getAllByText('TC0017').length).toBeGreaterThanOrEqual(1);
       expect(screen.getByText('Cumulative Target Requests')).toBeTruthy();
       expect(screen.getByText('Current Session Target Budget')).toBeTruthy();

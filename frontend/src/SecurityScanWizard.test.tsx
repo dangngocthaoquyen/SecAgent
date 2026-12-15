@@ -80,12 +80,14 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
    if(url.endsWith('/api/testing/generic-runs/preview')){
     const body=JSON.parse(String(init?.body??'{}')) as Record<string,unknown>;
     previewCalls.push(body);
+    if(previewCalls.length===2)return new Response(JSON.stringify({error:'temporary_preview_failure'}),{status:503});
     return new Response(JSON.stringify({
      workflow_schema_version:'1.0.0',mode:body.mode,target_id:savedTarget.id,target_name:savedTarget.name,
      dataset_id:datasetId,dataset_name:'codebot_promptfoo_report.json',asi_category:'auto',
      use_judge:true,pi_judge_ready:true,capability_states:{chat:'supported'},evidence_source_count:0,
      total_cases:2,asi_breakdown:{ASI02:2},has_stored_responses:true,available_modes:['live','offline'],
      ready_count:2,blocked_count:0,unsupported_count:0,target_request_budget:0,judge_request_budget:2,
+     active_target_reservation:{target_id:savedTarget.id,owner_kind:'generic_run',run_id:'c'.repeat(32)},
      policy_id:'appctx-codebot-chat',policy_revision_sha256:'4'.repeat(64),policy_review_status:'reviewed',
      blocker:null,
      items:[
@@ -121,7 +123,7 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   render(<SecurityScanWizard initialSource="existing_dataset"/>);
 
   // Step 1: Select Saved Target and Test Source
-  expect(await screen.findByRole('heading',{name:'1 · Select Target and Test Source'})).toBeInTheDocument();
+  expect(await screen.findByRole('heading',{name:'Target and test source'})).toBeInTheDocument();
   expect(screen.queryByLabelText(/Target Endpoint URL/i)).not.toBeInTheDocument();
   expect(screen.queryByLabelText(/Policy ID/i)).not.toBeInTheDocument();
 
@@ -132,7 +134,7 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   fireEvent.click(screen.getByRole('button',{name:/Continue to Scan Preview/}));
 
   // Step 2: Scan Preview
-  expect(await screen.findByRole('heading',{name:'2 · Scan Preview'})).toBeInTheDocument();
+  expect(await screen.findByRole('heading',{name:'Scan preview'})).toBeInTheDocument();
   expect(previewCalls).toHaveLength(1);
   expect(previewCalls[0]).toMatchObject({
    mode:'offline',
@@ -145,9 +147,18 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   expect(screen.getByText('2 Max Judge Calls')).toBeInTheDocument();
   expect(screen.getByText('ASI02: 2')).toBeInTheDocument();
 
-  // Offline evaluation needs no live authorization checkbox
+  fireEvent.click(screen.getByText(/Testcase Subset & Preflight Status/));
+  fireEvent.click(screen.getByRole('button',{name:'Select Ready Only (2)'}));
+  expect(await screen.findByRole('button',{name:'Retry preview'})).toBeEnabled();
+  expect(screen.getByText(/2 ready \/ 0 skipped/i)).toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'Start offline evaluation'})).toBeDisabled();
+  fireEvent.click(screen.getByRole('button',{name:'Retry preview'}));
+  await waitFor(()=>expect(previewCalls).toHaveLength(3));
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Start offline evaluation'})).toBeEnabled());
+
+  // Offline evaluation remains available while the target has another live reservation.
   expect(screen.queryByLabelText(/I authorize SecAgent to run this/)).not.toBeInTheDocument();
-  const startBtn=screen.getByRole('button',{name:'Start Offline Evaluation'});
+  const startBtn=screen.getByRole('button',{name:'Start offline evaluation'});
   expect(startBtn).toBeEnabled();
   fireEvent.click(startBtn);
 
@@ -279,12 +290,11 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   await waitFor(()=>expect(continueBtn).toBeEnabled());
   fireEvent.click(continueBtn);
 
-  expect(await screen.findByRole('heading',{name:'2 · Scan Preview'})).toBeInTheDocument();
+  expect(await screen.findByRole('heading',{name:'Scan preview'})).toBeInTheDocument();
   expect(screen.getByText('3 Ready')).toBeInTheDocument();
   expect(screen.getByText(/2 Unsupported/)).toBeInTheDocument();
 
-  fireEvent.click(screen.getByLabelText(/I authorize SecAgent to run this/));
-  fireEvent.click(screen.getByRole('button',{name:'Start Scan'}));
+  fireEvent.click(screen.getByRole('button',{name:'Start scan'}));
 
   expect(await screen.findByRole('heading',{name:/3 · Scan Results:/})).toBeInTheDocument();
   expect(screen.getByText(/Selected Cases:/)).toHaveTextContent('Selected Cases: 5 · Executed Cases: 3 · Skipped Cases: 2 · Total Cases: 3');
@@ -463,8 +473,8 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   await waitFor(()=>expect(continueBtn).toBeEnabled());
   fireEvent.click(continueBtn);
 
-  expect(await screen.findByRole('heading',{name:'2 · Scan Preview'})).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button',{name:/^Start (Offline Evaluation|Live Scan|Scan)$/}));
+  expect(await screen.findByRole('heading',{name:'Scan preview'})).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:/^Start (offline evaluation|scan)$/}));
 
   // Automatically recovers from Start timeout (including initial 404 retry), survives transient poll failure, and transitions to 3 · Scan Results!
   expect(await screen.findByRole('heading',{name:/3 · Scan Results:/},{timeout:5000})).toBeInTheDocument();
@@ -822,10 +832,10 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   await waitFor(()=>expect(continueUnready).toBeEnabled());
   fireEvent.click(continueUnready);
 
-  expect(await screen.findByRole('heading',{name:'2 · Scan Preview'})).toBeInTheDocument();
+  expect(await screen.findByRole('heading',{name:'Scan preview'})).toBeInTheDocument();
   expect(screen.getByLabelText('Evaluation Engine')).toHaveValue('hybrid');
   expect(screen.getByRole('option',{name:/Judge-centric Evaluation .*Credential Missing/})).toBeInTheDocument();
-  expect(screen.getByRole('button',{name:/^Start (Offline Evaluation|Live Scan|Scan)$/})).toBeDisabled();
+  expect(screen.getByRole('button',{name:/^Start (offline evaluation|scan)$/})).toBeDisabled();
   unmountUnready();
 
   // 2. Once Judge is ready, Start Scan saves pending submission to sessionStorage BEFORE startGenericRun resolves and does NOT race GET /submission/ during POST Start
@@ -834,8 +844,8 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   const continueBtn=await screen.findByRole('button',{name:/Continue to Scan Preview/});
   await waitFor(()=>expect(continueBtn).toBeEnabled());
   fireEvent.click(continueBtn);
-  expect(await screen.findByRole('heading',{name:'2 · Scan Preview'})).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button',{name:/^Start (Offline Evaluation|Live Scan|Scan)$/}));
+  expect(await screen.findByRole('heading',{name:'Scan preview'})).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:/^Start (offline evaluation|scan)$/}));
   await waitFor(()=>expect(startPostCount).toBe(1));
   expect(submissionGetCount).toBe(0);
   expect(sessionStorage.getItem('secagent_pending_generic_submission')).toContain(capturedSubId);
@@ -850,7 +860,7 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   fireEvent.click(screen.getByRole('button',{name:'Verify Submission Status'}));
 
   // 4. Polling fails 3 times (> maxPollRetries=2) -> displays Automatic Polling Stopped and Reconnect to Run button
-  expect(await screen.findByText(/Automatic Polling Stopped:/,{},{timeout:4000})).toBeInTheDocument();
+  expect(await screen.findByText('Updates paused',{},{timeout:4000})).toBeInTheDocument();
   const reconnectBtn=screen.getByRole('button',{name:'Reconnect to Run'});
   fireEvent.click(reconnectBtn);
 
@@ -861,7 +871,7 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
 
   // 6. Clicking New Scan resets location.hash to #scan and clears sessionStorage so F5 does not reopen the old Run
   fireEvent.click(screen.getByRole('button',{name:'New Scan'}));
-  expect(await screen.findByRole('heading',{name:'1 · Select Target and Test Source'})).toBeInTheDocument();
+  expect(await screen.findByRole('heading',{name:'Target and test source'})).toBeInTheDocument();
   expect(window.location.hash).toBe('#scan');
   expect(sessionStorage.getItem('secagent_active_generic_run_id')).toBeNull();
   expect(sessionStorage.getItem('secagent_pending_generic_submission')).toBeNull();
@@ -1239,7 +1249,7 @@ describe('SecurityScanWizard — Migrated G11.6 Generate & Run, Recovery, Judge-
     attempt+=1;
     const body=JSON.parse(String(init.body));
     retryIds.push(body.submission_id);
-    if(attempt===1)throw new DOMException('The operation was aborted','AbortError');
+    if(attempt===1)throw new DOMException('The operation timed out','TimeoutError');
     return new Response(JSON.stringify({workflow_schema_version:'1.0.0',workflow:{...recoveredWf,submission_id:body.submission_id}}),{status:201});
    }
    if(url.includes('/api/testing/generator/generate-and-run/submission/')){
@@ -1251,8 +1261,14 @@ describe('SecurityScanWizard — Migrated G11.6 Generate & Run, Recovery, Judge-
   const {unmount:unmount2}=render(<SecurityScanWizard initialSource="ai_generate"/>);
   const btn2=await screen.findByTestId('generate-and-run-submit-btn');
   await waitFor(()=>expect(btn2).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText('Focus note'),{target:{value:'alpha'}});
   fireEvent.click(btn2);
   await screen.findByTestId('pending-submission-recovery');
+  expect(btn2).toHaveTextContent('Retry Generate & Run (Same Submission ID)');
+  fireEvent.change(screen.getByLabelText('Focus note'),{target:{value:'omega'}});
+  expect(btn2).toHaveTextContent('Generate & Run');
+  expect(btn2).not.toHaveTextContent('Same Submission ID');
+  fireEvent.change(screen.getByLabelText('Focus note'),{target:{value:'alpha'}});
   expect(btn2).toHaveTextContent('Retry Generate & Run (Same Submission ID)');
   fireEvent.click(btn2);
   await screen.findByTestId('unified-workflow-pipeline-strip');

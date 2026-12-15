@@ -191,13 +191,11 @@ describe('G08 Universal HTTP Target & Assisted OpenAPI Discovery UI', () => {
         datasetHasStoredResponses={false}
         judgeSetupReason="judge_configuration_missing"
         selectedCaseIds={['C1']}
-        authorized={false}
         busy={false}
         onBackToStep1={() => {}}
         onChangeMode={() => {}}
         onChangeEngine={() => {}}
         onSelectCases={() => {}}
-        onToggleAuthorized={() => {}}
         onStartScan={() => {}}
       />,
     );

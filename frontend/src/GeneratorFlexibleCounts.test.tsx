@@ -471,7 +471,7 @@ describe('Generator Flexible Per-ASI Counts (Phase 1)', () => {
     fireEvent.click(asi03Check);
     fireEvent.change(asi05Input, { target: { value: '50' } });
     expect(screen.getByTestId('total-requested-count')).toHaveTextContent('Total: 50 / 50');
-    expect(submitBtn).not.toBeDisabled();
+    await waitFor(() => expect(submitBtn).not.toBeDisabled());
 
     fireEvent.click(submitBtn);
     await waitFor(() => expect(startSpy).toHaveBeenCalledTimes(1));

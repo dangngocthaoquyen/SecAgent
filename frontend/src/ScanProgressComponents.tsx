@@ -146,17 +146,7 @@ export function ScanProgressBar({
               : `Scan ${status.replaceAll('_', ' ')}`}
             {unified.isUnified && unified.resumeCount > 0 ? ` · Session ${unified.sessionCount}` : ''}
           </h2>
-          <p className="caption">
-            {isStopping
-              ? 'Cancellation requested on backend — no new testcases will be dispatched. Preserving completed results safely...'
-              : active
-                ? unified.isUnified
-                  ? `Continuing logical scan ${unified.logicalScanId.slice(0, 12)} (preserving previously completed results without re-running them).`
-                  : 'Results persist to disk incrementally as each testcase finishes. Re-opening this Run ID never replays payloads.'
-                : status === 'cancelled'
-                  ? 'Scan was cancelled. Completed testcase verdicts and reports remain persisted; unexecuted testcases were not evaluated.'
-                  : 'Scan execution finished and results are persisted.'}
-          </p>
+          {isStopping && <p className="caption">Stopping after the active step.</p>}
         </div>
         <div className="live-hero-pct" aria-live="polite" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
           <strong>{percent}%</strong>
@@ -181,10 +171,7 @@ export function ScanProgressBar({
 
       <div className="live-hero-foot">
         <strong>Executed: {executed}/{ready}</strong>
-        <span>
-          Selected: {selected} · Ready: {ready} · Executed: {executed}/{ready} · Skipped: {skipped}
-          {unified.isUnified ? ` · Sessions: ${unified.sessionCount}` : ''}
-        </span>
+        <span>{selected} selected · {skipped} skipped{unified.isUnified ? ` · ${unified.sessionCount} sessions` : ''}</span>
       </div>
 
       {isStopping && (
@@ -319,31 +306,38 @@ export function TechnicalDiagnosticsNotice({ record }: { record: GenericRunRecor
   );
 }
 
-export function CurrentTestcase({ record }: { record: GenericRunRecord }) {
+export function CurrentTestcase({ record, lastUpdatedAt }: { record: GenericRunRecord; lastUpdatedAt?: string | null }) {
   const unified = resolveUnifiedDisplay(record);
   const status = unified.logicalStatus;
   const active = status === 'preparing' || status === 'running';
+  const stageKey = `${unified.activeSessionId}:${unified.currentCaseId ?? ''}:${unified.currentStage ?? ''}`;
+  const [observedStage, setObservedStage] = useState({ key: stageKey, at: Date.now() });
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    setObservedStage({ key: stageKey, at: Date.now() });
+  }, [stageKey]);
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  const stageEvent = [...unified.activeSessionEvents].reverse().find(event =>
+    event.stage === unified.currentStage && event.case_id === unified.currentCaseId,
+  );
+  const eventAt = stageEvent ? Date.parse(stageEvent.at) : NaN;
+  const stageSince = Number.isFinite(eventAt) ? eventAt : observedStage.key === stageKey ? observedStage.at : Date.now();
+  const stageSeconds = Math.max(0, Math.floor((now - stageSince) / 1000));
+  const stageTime = `${Math.floor(stageSeconds / 60)}:${String(stageSeconds % 60).padStart(2, '0')}`;
 
   return (
     <section className="card" aria-label="Current testcase execution stage">
       {active ? (
         <>
-          <span className="eyebrow">
-            CURRENTLY EXECUTING{unified.isUnified && unified.resumeCount > 0 ? ` · RESUME SESSION #${unified.resumeCount}` : ''}
-          </span>
-          <h3>
-            Current case:{' '}
-            {unified.currentCaseId ? (
-              <code className="mono">{safeLabel(unified.currentCaseId)}</code>
-            ) : (
-              'Preparing next case'
-            )}
-          </h3>
-          <div className="batch-stage" style={{ marginTop: '0.6rem' }}>
-            <span className="running-indicator" aria-hidden="true" />
-            <span>
-              Stage: <strong>{readableStage(unified.currentStage)}</strong>
-            </span>
+          <div className="live-stage-grid">
+            <div><span>Case</span><strong className="mono">{unified.currentCaseId ? safeLabel(unified.currentCaseId) : 'Preparing'}</strong></div>
+            <div><span>Stage</span><strong>{readableStage(unified.currentStage)}</strong></div>
+            <div><span>Stage time</span><strong>{Number.isFinite(eventAt) ? '' : '≥ '}{stageTime}</strong></div>
+            <div><span>Last update</span><strong>{lastUpdatedAt ? new Date(lastUpdatedAt).toLocaleTimeString() : '—'}</strong></div>
           </div>
         </>
       ) : (

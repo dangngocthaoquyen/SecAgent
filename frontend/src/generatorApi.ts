@@ -1132,6 +1132,7 @@ async function generatorFetch<T>(
     secret?: string;
     body?: unknown;
     signal?: AbortSignal;
+    timeoutMs?: number;
   },
 ): Promise<T> {
   const headers: Record<string, string> = {};
@@ -1145,13 +1146,14 @@ async function generatorFetch<T>(
     headers['Content-Type'] = 'application/json';
   }
 
+  const deadline = AbortSignal.timeout(options.timeoutMs ?? 15_000);
   const res = await fetch(`/api/testing/generator/${path}`, {
     method: options.method,
     credentials: 'omit',
     cache: 'no-store',
     headers,
     body: options.method === 'POST' ? JSON.stringify(options.body ?? {}) : undefined,
-    signal: options.signal,
+    signal: options.signal ? AbortSignal.any([options.signal, deadline]) : deadline,
   });
 
   let parsed: unknown = null;
@@ -1227,6 +1229,7 @@ export const generatorApi = {
         secret,
         body: payload,
         signal,
+        timeoutMs: 45_000,
       },
     ).then((r) => r.readiness),
 
@@ -1244,6 +1247,7 @@ export const generatorApi = {
         secret,
         body: payload,
         signal,
+        timeoutMs: 45_000,
       },
     ).then((r) => r.workflow),
 

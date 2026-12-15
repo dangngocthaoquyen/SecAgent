@@ -1942,7 +1942,7 @@ describe('G20 Phase 4 R05 — UX Simplification', () => {
     // 2. Simplified Execution Preflight heading, compact Target Review, non-repetitive Judge alert, and collapsed safeguards
     expect(screen.getByRole('heading', { name: 'Execution Preflight' })).toBeInTheDocument();
     expect(screen.getByTestId('preflight-target-auth-status')).toHaveTextContent('Target: Reviewed');
-    expect(await screen.findByTestId('hybrid-judge-unavailable-alert')).toHaveTextContent(/server Judge credentials are missing/i);
+    expect(await screen.findByTestId('hybrid-judge-unavailable-alert')).toHaveTextContent(/Credentials missing/i);
     expect(screen.getByTestId('judge-readiness-status')).toHaveTextContent('Judge: Credentials Missing');
     expect(screen.getByTestId('generate-and-run-contract-details')).not.toHaveAttribute('open');
     // Unified Hybrid Evaluation: no retired rule_only option; submit stays blocked when Judge is unavailable
