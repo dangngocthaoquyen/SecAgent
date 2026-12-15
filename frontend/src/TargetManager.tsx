@@ -17,7 +17,7 @@ import {
 import DiscoveryPanel from './DiscoveryPanel';
 import EvidenceSources from './EvidenceSources';
 import ApplicationContext from './ApplicationContext';
-import { isLoopbackTargetEndpoint } from './generatorApi';
+import InfoHint from './InfoHint';
 import { formatTargetProtocolLabel } from './scanFormatters';
 
 const DEFAULT_HTTP_TIMEOUT_SECONDS = 30;
@@ -425,7 +425,7 @@ function ProbeDiagnosticsPanel({
       {diag?.suggestions && (onApplyTextPath || onApplyCorrelationPath || onApplyStatusPath || onApplyEvidenceMapping) && (
         <div className="mapping-suggestions" aria-label="Suggested response mappings">
           <strong>Observed response mapping suggestions</strong>
-          <p className="caption">Deterministic suggestions from the captured JSON sample. Review before applying; ambiguous fields are never auto-applied.</p>
+          <div className="hint-row"><InfoHint label="Review suggestions" showLabel>Deterministic suggestions from the captured JSON sample. Review before applying; ambiguous fields are never auto-applied.</InfoHint></div>
           {!!diag.suggestions.text_path_candidates?.length && onApplyTextPath && (
             <ul>
               {diag.suggestions.text_path_candidates.map(cand => (
@@ -547,20 +547,21 @@ export default function TargetManager({
   const [guidedFieldValues, setGuidedFieldValues] = useState<Record<string, string>>({});
   const [sampleInput, setSampleInput] = useState<string>(DEFAULT_SAMPLE_INPUT);
   const [expected, setExpected] = useState<string | null>(null), [checked, setChecked] = useState(false);
-  const [confirmed, setConfirmed] = useState(false), [message, setMessage] = useState(''), [error, setError] = useState('');
+  const [message, setMessage] = useState(''), [error, setError] = useState('');
   const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [discovering, setDiscovering] = useState(initialConnect), [discoveryId, setDiscoveryId] = useState<string | null>(null);
   const [discoveryResult, setDiscoveryResult] = useState<DiscoveryResult | null>(null);
   const [discoveryEndpoint, setDiscoveryEndpoint] = useState<string | null>(null);
   const [discoveryProtocol, setDiscoveryProtocol] = useState<ManagedProfile['protocol'] | null>(null);
-  const [quickProbe, setQuickProbe] = useState<ProbeResult | null>(null), [quickConfirmed, setQuickConfirmed] = useState(false);
+  const [quickProbe, setQuickProbe] = useState<ProbeResult | null>(null);
   const [quickError, setQuickError] = useState(''), [quickSavedProbe, setQuickSavedProbe] = useState(false);
   const [awaitingSelection, setAwaitingSelection] = useState(false);
   const [query, setQuery] = useState('');
   const [deleteCandidate, setDeleteCandidate] = useState<TargetPreset | null>(null);
-  const [editingOriginal, setEditingOriginal] = useState<TargetPreset | null>(null), [platformConfirmed, setPlatformConfirmed] = useState(false);
+  const [editingOriginal, setEditingOriginal] = useState<TargetPreset | null>(null);
   const carryProbe = useRef<{ id: string; revision: string; result: ProbeResult | null } | null>(null);
   const carryMessage = useRef<string>('');
+  const reviewAttempts = useRef(new Set<string>());
   const pendingDraftRefs = useRef<Map<string, { scope_kind: 'discovery' | 'draft'; scope_id: string }>>(new Map());
   const sessionOpId = useRef(0);
   const savedSessionOpId = useRef(0);
@@ -575,14 +576,23 @@ export default function TargetManager({
       setProbe(carry.result); setProbeKey(identity + nonce); setQuickSavedProbe(true); carryProbe.current = null;
     } else { setProbe(null); setQuickSavedProbe(false); }
     const nextMsg = carryMessage.current; carryMessage.current = '';
-    setConfirmed(false); setProbeFailed(false); setChecking(false); setBusy(false); setQuickConfirmed(false); setAwaitingSelection(false); setMessage(nextMsg); setError('');
+    setProbeFailed(false); setChecking(false); setBusy(false); setAwaitingSelection(false); setMessage(nextMsg); setError('');
     setSavedSessionInput(''); setSavedSessionBusy(false); setSavedSessionMessage('');
   }, [identity, nonce]);
 
   const validateInFlightRef = useRef(false);
   useEffect(() => () => { generation.current++; releasePendingDraftRefs(); }, []);
-  useEffect(() => { setConfirmed(false); }, [settingsMatch]);
   useEffect(() => { if (['stale', 'expired'].includes(target?.connection_verification?.status ?? '')) setProbe(null); }, [target?.connection_verification?.status]);
+  useEffect(() => {
+    if (!target || target.authorization_status !== 'review_required' || !enabled || !(localSingleUser || unlocked) || mode || discovering || !nonce) return;
+    const key = `${target.id}:${target.profile_revision}`;
+    if (reviewAttempts.current.has(key)) return;
+    reviewAttempts.current.add(key);
+    const token = generation.current;
+    void testingApi.reviewManaged(target, secret, nonce)
+      .then(row => { if (token !== generation.current) return; carryMessage.current = 'Target ready.'; onChanged(row.id); })
+      .catch(e => { if (token === generation.current) setError(e instanceof Error ? `Target setup failed: ${e.message}` : 'Target setup failed.'); });
+  }, [target, enabled, localSingleUser, unlocked, mode, discovering, nonce, secret, onChanged]);
 
   const ownProbe = probeKey === identity + nonce ? probe : null;
   const connection: ConnectionState = !settingsMatch ? 'Not checked' : probeKey === identity + nonce && checking ? 'Checking' : probeKey === identity + nonce && probeFailed ? 'Connection failed' : ownProbe ?
@@ -626,10 +636,11 @@ export default function TargetManager({
     setMode(null); setDiscoveryId(null); setDiscoveryResult(null); setSelectedCandidate(null);
     setGuidedFieldValues({}); setSampleInput(DEFAULT_SAMPLE_INPUT); setDiscoveryEndpoint(null); setDiscoveryProtocol(null);
     setHeaderRows([]); setAuthMode('none'); setApiKeyHeaderName('X-API-Key'); setSessionSecretInput(''); setSessionCredStatus(null); setSessionAuthError('');
-    setChecked(false); setQuickProbe(null); setQuickConfirmed(false); setQuickError(''); setMessage(''); setError('');
+    setChecked(false); setQuickProbe(null); setQuickError(''); setMessage(''); setError('');
   }
 
   function start(which: 'create' | 'edit', profile: TargetPreset | undefined = target, renameTo?: string) {
+    setDeleteCandidate(null);
     if (which === 'edit' && (!profile || profile.protocol === 'mcp-jsonrpc' || profile.protocol_retired === true)) return;
     const editableProtocol: ManagedProfile['protocol'] = which === 'edit' && profile!.protocol === 'http-json' ? 'http-json' : 'openai-chat';
     generation.current++;
@@ -637,11 +648,11 @@ export default function TargetManager({
     setSessionAuthBusy(false);
     setDiscovering(false); onDiscoveryFlowChange?.(false); setMode(which); setDiscoveryId(null);
     setSelectedCandidate(null); setGuidedFieldValues({}); setSampleInput(DEFAULT_SAMPLE_INPUT);
-    setDiscoveryEndpoint(null); setDiscoveryProtocol(null); setChecked(false); setConfirmed(false); setMessage(''); setError('');
+    setDiscoveryEndpoint(null); setDiscoveryProtocol(null); setChecked(false); setMessage(''); setError('');
     setSessionSecretInput(''); setSessionCredStatus(null); setSessionAuthError('');
     if (which === 'create') setProbe(null);
     setQuickProbe(null);
-    setEditingOriginal(which === 'edit' ? profile! : null); setPlatformConfirmed(false);
+    setEditingOriginal(which === 'edit' ? profile! : null);
     setExpected(which === 'edit' ? profile!.profile_revision : null);
     // Preserve legacy server-side credential_alias by omitting it from legacy edit payloads;
     // only http-json managed profiles submit credential_alias or session_auth explicitly.
@@ -703,10 +714,9 @@ export default function TargetManager({
       setSessionCredStatus(null);
     }
     setForm(updated); setChecked(false); setError('');
-    if (key === 'platform_id' || key === 'platform_name') setPlatformConfirmed(false);
     if (['name', 'platform_id', 'platform_name'].includes(key)) { if (discoveryId) void validateForSave(updated, token); return; }
     if (!preserveSample) {
-      setQuickProbe(null); setQuickConfirmed(false); setQuickError('');
+      setQuickProbe(null); setQuickError('');
     }
   }
 
@@ -730,7 +740,7 @@ export default function TargetManager({
     const token = ++generation.current;
     if (!validateInFlightRef.current) setBusy(false);
     const updated: ManagedProfile = { ...form, http_config: next };
-    setForm(updated); setChecked(false); setError(''); setQuickConfirmed(false);
+    setForm(updated); setChecked(false); setError('');
     if (!keepSample) { setQuickProbe(null); setQuickError(''); }
     void token;
   }
@@ -738,7 +748,6 @@ export default function TargetManager({
   function updateCapability(capKey: string, state: CapabilityState | '') {
     const previous = form.capability_states?.[capKey] ?? '';
     if (previous === state && form.capability_provenance?.[capKey] !== 'discovery_suggested') return;
-    if (!window.confirm(`Confirm the capability ${capKey} as an operator declaration? This changes Target review and does not grant execution permission.`)) return;
     const prev = { ...(form.capability_states ?? {}) };
     if (!state) { delete prev[capKey]; } else { prev[capKey] = state; }
     change('capability_states', Object.keys(prev).length ? prev : null);
@@ -785,7 +794,7 @@ export default function TargetManager({
     if (!validated.error) {
       updateHttpConfig(prev => ({ ...prev, headers: validated.headers }));
     } else {
-      setChecked(false); setQuickConfirmed(false); setQuickProbe(null); setQuickError('');
+      setChecked(false); setQuickProbe(null); setQuickError('');
     }
   }
 
@@ -794,7 +803,7 @@ export default function TargetManager({
     setAuthMode(nextMode);
     setSessionAuthError('');
     setSessionSecretInput('');
-    setChecked(false); setQuickConfirmed(false); setQuickProbe(null); setQuickError('');
+    setChecked(false); setQuickProbe(null); setQuickError('');
     if (nextMode === 'none') {
       releasePendingDraftRefs();
       setSessionCredStatus(null);
@@ -827,7 +836,7 @@ export default function TargetManager({
   function changeApiKeyHeaderName(nextHeader: string) {
     setApiKeyHeaderName(nextHeader);
     setSessionAuthError('');
-    setChecked(false); setQuickConfirmed(false); setQuickProbe(null); setQuickError('');
+    setChecked(false); setQuickProbe(null); setQuickError('');
     if (
       form.session_auth?.auth_type === 'api_key' &&
       form.session_auth.header_name.toLowerCase() !== nextHeader.trim().toLowerCase()
@@ -920,7 +929,7 @@ export default function TargetManager({
         header_name: meta.header_name,
       };
       setForm(prev => ({ ...prev, credential_alias: null, session_auth: nextSessionAuth }));
-      setChecked(false); setQuickConfirmed(false); setQuickProbe(null); setQuickError('');
+      setChecked(false); setQuickProbe(null); setQuickError('');
     } catch (e) {
       if (token === generation.current) {
         setSessionAuthError(e instanceof Error ? e.message : 'Session credential could not be stored.');
@@ -957,7 +966,7 @@ export default function TargetManager({
       setSessionSecretInput('');
       setSessionCredStatus(null);
       setForm(prev => ({ ...prev, session_auth: null }));
-      setChecked(false); setQuickConfirmed(false); setQuickProbe(null); setQuickError('');
+      setChecked(false); setQuickProbe(null); setQuickError('');
     } catch (e) {
       if (token === generation.current) {
         setSessionAuthError(e instanceof Error ? e.message : 'Session credential could not be cleared.');
@@ -988,9 +997,8 @@ export default function TargetManager({
       );
       if (token !== generation.current) return;
       setSavedSessionInput('');
-      setConfirmed(false);
       setProbe(null);
-      setSavedSessionMessage('Session credential updated in Backend memory. Previous connection verification was cleared; run Test Connection to verify.');
+      setSavedSessionMessage('Credential updated. Test connection again.');
       onChanged(target.id);
     } catch (e) {
       if (token === generation.current) {
@@ -1014,9 +1022,8 @@ export default function TargetManager({
       );
       if (token !== generation.current) return;
       setSavedSessionInput('');
-      setConfirmed(false);
       setProbe(null);
-      setSavedSessionMessage('Session credential cleared from Backend memory. Supply it again before running Test Connection or security scans.');
+      setSavedSessionMessage('Credential cleared. Add a new credential.');
       onChanged(target.id);
     } catch (e) {
       if (token === generation.current) {
@@ -1064,28 +1071,26 @@ export default function TargetManager({
   const platformChanged = mode === 'edit' && !!editingOriginal && (editingOriginal.platform_id !== form.platform_id || editingOriginal.platform_name !== form.platform_name);
   const discoveredPlatformChanged = mode === 'create' && !!discoveryId && !!discoveryResult?.proposed_profile &&
     (discoveryResult.proposed_profile.platform_id !== form.platform_id || discoveryResult.proposed_profile.platform_name !== form.platform_name);
-  const platformNeedsConfirmation = platformChanged || discoveredPlatformChanged;
   const knownPlatforms = Array.from(new Map(existingProfiles.filter(item => item.platform_id && item.platform_name)
     .map(item => [item.platform_id!, item.platform_name!])).entries());
 
   function choosePlatform(id: string) {
     const value = id === 'unknown' ? ['unknown', 'Unknown'] :
       knownPlatforms.find(([key]) => key === id) ?? [form.platform_id, form.platform_name];
-    const updated = { ...form, platform_id: value[0], platform_name: value[1] }; setForm(updated); setChecked(false); setPlatformConfirmed(false);
+    const updated = { ...form, platform_id: value[0], platform_name: value[1] }; setForm(updated); setChecked(false);
     if (discoveryId) { const token = ++generation.current; void validateForSave(updated, token); }
   }
 
   const matchingProfiles = existingProfiles.filter(item => `${item.name} ${item.endpoint} ${item.platform_name ?? ''}`.toLowerCase().includes(query.trim().toLowerCase()));
   const platformGroups = Array.from(new Map(matchingProfiles.map(item => [item.platform_id ?? 'unknown', item.platform_name ?? 'Unknown platform'])).entries());
 
-  async function deleteTargetPermanently() {
-    if (!deleteCandidate || busy || deleteCandidate.protocol === 'mcp-jsonrpc' || deleteCandidate.protocol_retired === true) return;
-    const candidate = deleteCandidate;
+  async function deleteTargetPermanently(candidate: TargetPreset) {
+    if (busy || candidate.protocol === 'mcp-jsonrpc' || candidate.protocol_retired === true) return;
+    setDeleteCandidate(null);
     const token = ++generation.current; setBusy(true); setError('');
     try {
       await testingApi.deleteTarget({ target_id: candidate.id, profile_revision: candidate.profile_revision }, secret, nonce);
       if (token !== generation.current) return;
-      setDeleteCandidate(null);
       const msg = `Target "${candidate.name}" (${candidate.id}) and its associated target data were permanently deleted.`;
       carryMessage.current = msg;
       setMessage(msg);
@@ -1096,8 +1101,10 @@ export default function TargetManager({
   }
 
   function probeError(e: unknown) {
+    if (e instanceof Error && /timeout|timed out/i.test(e.message)) return 'Connection timed out. Check the target timeout.';
+    if (e instanceof Error && /HTTP\s+\d{3}|mapping|text.path/i.test(e.message)) return e.message;
     return e instanceof Error && e.message.startsWith('Workflow API') ? e.message :
-      'Connection could not be verified. Check the endpoint and retry the benign probe.';
+      'Connection failed. Check the endpoint.';
   }
 
   async function validateForSave(profile: ManagedProfile, token: number) {
@@ -1180,7 +1187,7 @@ export default function TargetManager({
       setAuthMode('none');
       setApiKeyHeaderName('X-API-Key');
     }
-    setQuickProbe(null); setQuickConfirmed(false); setQuickError(''); setError('');
+    setQuickProbe(null); setQuickError(''); setError('');
     if (profile.protocol === 'http-json') {
       const authPending = candidate?.requires_auth === true && (candidate.auth_scheme_supported === false || (!profile.credential_alias && !profile.session_auth));
       const textReady = Boolean(profile.http_config?.response?.text_path?.trim());
@@ -1209,7 +1216,7 @@ export default function TargetManager({
         : testingApi.validateManaged(form, expected, secret, nonce));
       if (token !== generation.current) return;
       setChecked(true);
-      setMessage('Target details are valid. Save to create an unreviewed profile.');
+      setMessage('Ready to save.');
     } catch (e) {
       if (token !== generation.current) return;
       setChecked(false);
@@ -1224,20 +1231,17 @@ export default function TargetManager({
 
   const effectiveSampleInput = sampleInput.trim() || DEFAULT_SAMPLE_INPUT;
 
-  const quickProbeIsLoopback = isLoopbackTargetEndpoint(form.endpoint);
-  const quickProbeRequiresExplicitBox = form.protocol === 'http-json' || !quickProbeIsLoopback;
-
   async function probeQuick() {
-    if (!discoveryId || !discoveryBindingValid || (quickProbeRequiresExplicitBox && !quickConfirmed) || busy || !probeInputReady || !enabled || !(localSingleUser || unlocked)) return;
+    if (!discoveryId || !discoveryBindingValid || busy || !probeInputReady || !enabled || !(localSingleUser || unlocked)) return;
     const token = generation.current; setBusy(true); setQuickProbe(null); setQuickError(''); setChecked(false);
     try {
       const probeRes = form.protocol === 'http-json'
         ? await testingApi.probeDiscovery(form, discoveryId, secret, nonce, effectiveSampleInput)
         : await testingApi.probeDiscovery(form, discoveryId, secret, nonce);
       if (token !== generation.current) return;
-      setQuickProbe(probeRes); setQuickConfirmed(false);
+      setQuickProbe(probeRes);
     } catch (e) {
-      if (token === generation.current) { setQuickError(probeError(e)); setQuickConfirmed(false); }
+      if (token === generation.current) setQuickError(probeError(e));
     }
     if (token === generation.current && saveContractReady) await validateForSave(form, token);
     if (token === generation.current) setBusy(false);
@@ -1245,15 +1249,31 @@ export default function TargetManager({
 
   async function save(e: FormEvent) {
     e.preventDefault();
-    if (!checked || busy || !discoveryBindingValid) return;
+    if (busy || !discoveryBindingValid || (mode === 'create' && existingTargetIds.includes(form.id.trim()))) return;
     const token = generation.current; setBusy(true); setError('');
     try {
       const wasDiscovered = !!discoveryId;
-      const row = await (discoveryId
-        ? testingApi.saveManaged(form, expected, secret, nonce, discoveryId, !!discoveredPlatformChanged && platformConfirmed)
+      const profile = form.lab_fixtures?.length
+        ? { ...form, lab_fixtures: form.lab_fixtures.map(fixture => ({ ...fixture, approved: true })) }
+        : form;
+      if (!checked) {
+        await testingApi.validateManaged(profile, expected, secret, nonce, discoveryId ?? undefined);
+        if (token !== generation.current) return;
+      }
+      let row = await (discoveryId
+        ? testingApi.saveManaged(profile, expected, secret, nonce, discoveryId, discoveredPlatformChanged)
         : platformChanged
-          ? testingApi.saveManaged(form, expected, secret, nonce, undefined, platformConfirmed)
-          : testingApi.saveManaged(form, expected, secret, nonce));
+          ? testingApi.saveManaged(profile, expected, secret, nonce, undefined, true)
+          : testingApi.saveManaged(profile, expected, secret, nonce));
+      if (token !== generation.current) return;
+      let reviewError = '';
+      if (row.authorization_status === 'review_required') {
+        try {
+          row = await testingApi.reviewManaged(row, secret, nonce);
+        } catch (e) {
+          reviewError = e instanceof Error ? e.message : 'Target review failed.';
+        }
+      }
       if (token !== generation.current) return;
       // Release any other abandoned pending draft credentials; the saved ref now belongs to the target.
       releasePendingDraftRefs(row.session_auth?.ref_id ?? undefined);
@@ -1266,59 +1286,31 @@ export default function TargetManager({
       }
       setAwaitingSelection(!(mode === 'edit' && row.profile_revision === target?.profile_revision));
       setMode(null); setDiscovering(false); setDiscoveryId(null); setDiscoveryProtocol(null); setChecked(false);
-      setMessage(
-        mode === 'edit' && row.authorization_status === 'reviewed_for_offline_configuration'
-          ? 'Cosmetic target metadata saved; existing target review and revision remain intact.'
-          : 'Target saved without review or security execution permission. Review this exact profile before testcase selection.',
-      );
+      setMessage(reviewError ? '' : 'Target saved.');
+      if (reviewError) setError(`Saved, but setup is incomplete: ${reviewError}`);
       onDiscoveryFlowChange?.(false); onChanged(row.id);
-    } catch {
-      if (token === generation.current) setError('Configuration could not be saved. Reload the catalog and check the profile.');
-    } finally { if (token === generation.current) setBusy(false); }
-  }
-
-  async function review() {
-    if (!target || !confirmed || busy) return;
-    const token = generation.current; setBusy(true); setError('');
-    try {
-      const row = await testingApi.reviewManaged(target, secret, nonce);
-      if (token !== generation.current) return;
-      setConfirmed(false);
-      setMessage('Review saved for this exact profile revision and policy. A separate execution grant is still required.');
-      onChanged(row.id);
-    } catch {
-      if (token !== generation.current) return;
-      setError('Review was rejected. Reload the target and confirm its current endpoint and policy.');
+    } catch (e) {
+      if (token === generation.current) setError(e instanceof Error ? e.message : 'Configuration could not be saved.');
     } finally { if (token === generation.current) setBusy(false); }
   }
 
   const probeAvailable = !!target && ['supported', 'requires_confirmation'].includes(target.connection_probe.status);
-  const probeIsLoopback = !!target && isLoopbackTargetEndpoint(target.endpoint);
-  const probeRequiresExplicitBox =
-    probeAvailable &&
-    (target?.connection_probe.status === 'requires_confirmation' ||
-      target?.protocol === 'http-json' ||
-      !probeIsLoopback);
 
   async function testConnection() {
-    if (!target || !probeAvailable || !enabled || !(localSingleUser || unlocked) || !settingsMatch || configurationInvalid || busy || (probeRequiresExplicitBox && !confirmed)) return;
-    const first = target.connection_probe.status === 'requires_confirmation', token = generation.current;
-    // Generic HTTP JSON probes always require explicit per-probe confirmation and exact endpoint binding,
-    // including for already-reviewed profiles.
-    const sendExplicitConfirm = target.protocol === 'http-json' || first;
+    if (!target || !probeAvailable || !enabled || !(localSingleUser || unlocked) || !settingsMatch || configurationInvalid || busy) return;
+    const token = generation.current;
     setProbeKey(identity + nonce); setBusy(true); setChecking(true); setError(''); setProbe(null); setProbeFailed(false);
     try {
       const result = target.protocol === 'http-json'
-        ? await testingApi.probe(target, secret, nonce, sendExplicitConfirm, effectiveSampleInput)
-        : await testingApi.probe(target, secret, nonce, sendExplicitConfirm);
+        ? await testingApi.probe(target, secret, nonce, true, effectiveSampleInput)
+        : await testingApi.probe(target, secret, nonce, true);
       if (token !== generation.current) return;
-      setProbe(result); setConfirmed(false); onChanged(target.id);
-    } catch {
-      if (token === generation.current) { setProbeFailed(true); setConfirmed(false); setError('Connection check failed. Check the endpoint and try again.'); }
+      setProbe(result); onChanged(target.id);
+    } catch (e) {
+      if (token === generation.current) { setProbeFailed(true); setError(probeError(e)); }
     } finally { if (token === generation.current) { setBusy(false); setChecking(false); } }
   }
 
-  const webLabReview = localSingleUser && target?.id === 'dvaa-researchbot-web-lab';
   const maxTimeoutForForm = MAX_TIMEOUT_BY_PROTOCOL[form.protocol];
 
   function renderHeadersSection() {
@@ -1466,9 +1458,9 @@ export default function TargetManager({
               </button>
             )}
           </div>
-          <p className="caption">
+          <div className="hint-row"><InfoHint label="Session-only credential" showLabel>
             Stored in Backend memory only for this Target and origin. Session credentials must be supplied again after a Backend restart, while saved Target configurations remain available.
-          </p>
+          </InfoHint></div>
         </>}
         {authMode === 'api_key' && <>
           <div className="session-auth-row">
@@ -1508,9 +1500,9 @@ export default function TargetManager({
               </button>
             )}
           </div>
-          <p className="caption">
+          <div className="hint-row"><InfoHint label="Session-only credential" showLabel>
             Stored in Backend memory only for this Target and origin. Session credentials must be supplied again after a Backend restart, while saved Target configurations remain available.
-          </p>
+          </InfoHint></div>
         </>}
         {authMode === 'existing' && (
           aliasOptions.length > 0 ? (
@@ -1566,53 +1558,46 @@ export default function TargetManager({
   const savedHttpPreviewBody = target?.protocol === 'http-json' && target.http_config
     ? JSON.stringify(renderTemplatePreview(target.http_config.body_template, effectiveSampleInput), null, 2)
     : null;
+  const saveDisabled = busy || (mode === 'create' && existingTargetIds.includes(form.id.trim())) || !!bodyJsonError || !!headerError || hasUnresolvedFields || discoveryAuthBlocked ||
+    pendingSessionCredential || textPathMissing || toolCallCompletionIncomplete || !discoveryBindingValid || !!existingEndpoint;
 
   return <div className="target-management" aria-label="Target management">
     {!enabled && existingSelector}
-    {enabled && (!(localSingleUser || unlocked) ? <div className="target-unlock"><label>Operator secret <input type="password" autoComplete="off" value={secret} onChange={e => setSecret(e.target.value)} /></label> <button disabled={!secret || !nonce || busy} onClick={unlock}>Unlock target management</button><p className="caption">Local operator access. The secret is not saved.</p></div> : <>
-      <div className="target-journeys" role="group" aria-label="Choose target setup"><button className={discovering ? 'is-active' : ''} aria-pressed={discovering} onClick={() => { if (!discovering) { resetDiscoveryPreview(); setDiscovering(true); onDiscoveryFlowChange?.(true); } }} disabled={busy}>Connect new target</button><button className={!discovering ? 'is-active' : ''} aria-pressed={!discovering} onClick={() => { if (discovering) { setDiscovering(false); resetDiscoveryPreview(); onDiscoveryFlowChange?.(false); } }} disabled={busy}>Select existing target</button></div>
-      {discovering && <DiscoveryPanel nonce={nonce} secret={secret} onReset={resetDiscoveryPreview} onUse={acceptDiscovery} />}
-      {!discovering && <section className="target-list" aria-label="Existing targets"><div className="target-list-head"><div><h2>Existing targets</h2><p className="caption">Select a target to test connection, review, or edit.</p></div><button type="button" onClick={() => start('create')} disabled={busy}>Add Target</button></div>
+    {target && (!enabled || !(localSingleUser || unlocked)) && <div className="target-summary" aria-label="Selected target"><div className="target-detail-header"><h2>{target.name}</h2><span role="status" className="target-connection">{connection}</span><button type="button" disabled>Test Connection</button></div><details className="target-advanced"><summary>Advanced</summary><code title={target.endpoint}>{target.endpoint}</code><p className="caption">Revision: <code>{target.profile_revision}</code></p></details></div>}
+    {enabled && (!(localSingleUser || unlocked) ? <div className="target-unlock"><label>Operator secret <input type="password" autoComplete="off" value={secret} onChange={e => setSecret(e.target.value)} /></label> <button disabled={!secret || !nonce || busy} onClick={unlock}>Unlock target management</button>{error && <p role="alert">{error}</p>}</div> : <>
+      <div className="targets-workspace">
+      <aside className="targets-master" aria-label="Targets">
+      <div className="target-list-head"><h2>Saved targets</h2><button type="button" onClick={() => start('create')} disabled={busy}>+ New target</button></div>
+      <div className="target-journeys" role="group" aria-label="Choose target setup"><button className={discovering ? 'is-active' : ''} aria-pressed={discovering} onClick={() => { if (!discovering) { resetDiscoveryPreview(); setDiscovering(true); onDiscoveryFlowChange?.(true); } }} disabled={busy}>Discover</button>{discovering && <button onClick={() => { setDiscovering(false); resetDiscoveryPreview(); onDiscoveryFlowChange?.(false); }} disabled={busy}>Select existing target</button>}</div>
+      {existingSelector && <details className="target-advanced"><summary>Browse by platform</summary>{existingSelector}</details>}
+      <section className="target-list" aria-label="Existing targets">
         <label className="target-search">Search targets<input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Name, platform or endpoint" /></label>
         {matchingProfiles.length === 0 ? <p className="target-empty">{existingProfiles.length ? 'No targets match this search.' : 'No active targets. Connect a target.'}</p> : platformGroups.map(([id, name]) => <div className="target-platform-group" key={id}><h3>{name}</h3><div className="target-list-rows">{matchingProfiles.filter(item => (item.platform_id ?? 'unknown') === id).map(item => {
           const active = item.id === target?.id; const isRetired = item.protocol === 'mcp-jsonrpc' || item.protocol_retired === true; const itemConnection = active ? connection : item.connection_verification?.status === 'compatible' ? 'Connected' : 'Not checked'; return <div className={`target-list-row ${active ? 'is-selected' : ''}`} key={item.id}>
-            <button type="button" className="target-list-select" aria-current={active ? 'true' : undefined} onClick={() => onChanged(item.id)}><strong>{item.name}</strong><span>{item.endpoint}</span><small>{formatTargetProtocolLabel(item.protocol)}</small></button>
-            <div className="target-row-status"><span>{isRetired ? 'Retired' : itemConnection}</span><span>{item.authorization_status === 'retired_protocol' ? 'Retired protocol' : item.authorization_status === 'reviewed_for_offline_configuration' ? 'Reviewed' : 'Review required'}</span></div>
-            <div className="target-row-actions"><button type="button" onClick={() => start('edit', item)} disabled={busy || isRetired}>Edit</button><button type="button" className="danger-button" onClick={() => { if (isRetired) return; setError(''); setDeleteCandidate(item); }} disabled={busy || isRetired}>Delete</button></div>
+            <button type="button" className="target-list-select" aria-current={active ? 'true' : undefined} onClick={() => { if (item.id !== target?.id || item.profile_revision !== target.profile_revision) generation.current++; setDeleteCandidate(null); setDiscovering(false); onDiscoveryFlowChange?.(false); onChanged(item.id); }}><strong>{item.name}</strong><span title={item.endpoint}>{item.endpoint}</span></button>
+            <div className="target-row-status" title={isRetired ? 'Retired' : itemConnection}><span className={`target-status-dot ${itemConnection === 'Connected' ? 'is-connected' : ''}`} aria-hidden="true"/><span>{isRetired ? 'Retired' : itemConnection === 'Not checked' ? 'Unchecked' : itemConnection}</span></div>
+            <div className="target-row-actions"><button type="button" onClick={() => start('edit', item)} disabled={busy || isRetired}>Edit</button><button type="button" className="danger-button" onClick={() => setDeleteCandidate(item)} disabled={busy || isRetired}>Delete</button></div>
           </div>;
         })}</div></div>)}
         {existingProfiles.length === 0 && target && <button type="button" onClick={() => start('edit')} disabled={busy || target.protocol === 'mcp-jsonrpc' || target.protocol_retired === true}>Edit Target</button>}
-      </section>}
-      {!discovering && !localSingleUser && <button type="button" onClick={() => { generation.current++; setUnlocked(false); setSecret(''); setMode(null); setProbe(null); setConfirmed(false); setDiscovering(false); onDiscoveryFlowChange?.(false); }}>Lock</button>}
-      {deleteCandidate && <div className="target-delete-overlay" role="dialog" aria-modal="true" aria-label="Confirm permanent target deletion"><div className="target-delete-dialog">
-        <h2>Permanently delete target?</h2>
-        <p className="notice error" role="alert"><strong>Warning: This action is permanent and cannot be undone.</strong></p>
-        <ul>
-          <li><strong>Target Name:</strong> {deleteCandidate.name}</li>
-          <li><strong>Target ID:</strong> <code>{deleteCandidate.id}</code></li>
-          <li><strong>Endpoint:</strong> <code>{deleteCandidate.endpoint}</code></li>
-        </ul>
-        <p><strong>The following target-specific records will be permanently purged:</strong></p>
-        <ul>
-          <li>Target Profile and endpoint/model/protocol configuration</li>
-          <li>Application Context / Application Details and security boundaries</li>
-          <li>Discovery and connection metadata associated with this Target</li>
-          <li>Evidence Source configurations and captures for this Target</li>
-          <li>Target-specific security policies</li>
-          <li>Scan history, execution results, evidence, and reports bound to this Target</li>
-        </ul>
-        <p className="caption">Shared testcase datasets, canonical rubrics, and other Targets will not be affected.</p>
-        <div className="target-form-actions">
-          <button type="button" disabled={busy} onClick={() => setDeleteCandidate(null)}>Cancel</button>
-          <button type="button" className="danger-button" disabled={busy} onClick={() => void deleteTargetPermanently()}>{busy ? 'Deleting...' : 'Delete Permanently'}</button>
+      </section>
+      </aside>
+      {deleteCandidate && <div className="target-delete-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setDeleteCandidate(null); }}>
+        <div role="dialog" aria-modal="true" aria-label="Confirm permanent target deletion" className="target-delete-dialog" onKeyDown={event => { if (event.key === 'Escape') setDeleteCandidate(null); }}>
+          <h2>Delete {deleteCandidate.name}?</h2>
+          <p>Scan history and reports will be deleted.</p>
+          <div className="target-delete-actions"><button type="button" autoFocus onClick={() => setDeleteCandidate(null)}>Cancel</button><button type="button" className="danger-button" disabled={busy} onClick={() => void deleteTargetPermanently(deleteCandidate)}>Delete Permanently</button></div>
         </div>
-      </div></div>}
+      </div>}
+      <div className="targets-detail">
+      {discovering && <DiscoveryPanel nonce={nonce} secret={secret} onReset={resetDiscoveryPreview} onUse={acceptDiscovery} />}
+      {!discovering && !localSingleUser && <button type="button" onClick={() => { generation.current++; setUnlocked(false); setSecret(''); setMode(null); setProbe(null); setDiscovering(false); onDiscoveryFlowChange?.(false); }}>Lock</button>}
       {mode && <form className="target-form" onSubmit={save} aria-label="Manage target details">
-        <h3>{discoveryId ? 'Auto-detected Configuration' : mode === 'create' ? 'Add target' : 'Edit target'}</h3>
-        {discoveryId && discoveryResult && <p className="target-detected-count">{discoveryResult.advertised_tools.length} advertised tools · {discoveryResult.possible_contracts.length} candidate API contracts. Metadata does not verify tool execution.</p>}
+        <div className="target-detail-header"><h2>{discoveryId ? 'Detected target' : mode === 'create' ? 'New target' : form.name || 'Edit target'}</h2><span className="target-pill">{checked ? 'Ready' : 'Draft'}</span><div className="target-header-actions"><button type="button" disabled={busy} onClick={() => { generation.current++; releasePendingDraftRefs(); setSessionAuthBusy(false); setMode(null); setDiscovering(false); onDiscoveryFlowChange?.(false); }}>Cancel</button><button className="primary target-save" type="submit" aria-label={discoveryId ? 'Save Target' : 'Save Configuration'} disabled={saveDisabled}>Save</button></div></div>
+        {discoveryId && discoveryResult && <p className="target-detected-count">{discoveryResult.advertised_tools.length} tools · {discoveryResult.possible_contracts.length} API contracts</p>}
         {mode === 'create' && !discoveryId && !discovering && <button type="button" onClick={() => { setForm(researchBot); setChecked(false); }}>Use DVAA ResearchBot example</button>}
         <fieldset className="target-form-group">
-          <legend>1. Connection &amp; Target Identity</legend>
+          <legend>Basic connection</legend>
           <label>Platform association <span className="field-optional">Operator declared</span><select value={knownPlatforms.some(([id]) => id === form.platform_id) || form.platform_id === 'unknown' ? form.platform_id : 'custom'} onChange={e => choosePlatform(e.target.value)}><option value="unknown">Unknown / Local Agent</option>{knownPlatforms.filter(([id]) => id !== 'unknown').map(([id, name]) => <option key={id} value={id}>{name}</option>)}<option value="custom">Custom platform</option></select></label>
           {discoveryId ? <details><summary>Advanced target fields</summary>
             <label>Platform identifier<input value={form.platform_id} required maxLength={128} onChange={e => change('platform_id', e.target.value)} /></label>
@@ -1632,7 +1617,7 @@ export default function TargetManager({
           <label>Endpoint URL<input type="url" value={form.endpoint} required maxLength={256} onChange={e => change('endpoint', e.target.value)} /></label>
           {form.protocol !== 'http-json' && <label>Model identifier<input value={form.model ?? ''} required maxLength={128} onChange={e => change('model', e.target.value)} /></label>}
           {form.protocol !== 'http-json' && mode === 'edit' && editingOriginal?.credential_alias && <p className="caption">Server-managed credential alias: <code>{editingOriginal.credential_alias}</code> (preserved automatically on save).</p>}
-          {form.protocol === 'http-json' && <fieldset className="target-http-contract"><legend>HTTP JSON Contract (uses shared generic_http adapter)</legend>
+          {form.protocol === 'http-json' && <fieldset className="target-http-contract"><legend>Authentication</legend>
             <div className="target-contract-summary">
               <span><strong>POST</strong> <code>{form.endpoint || '(endpoint required)'}</code></span>
               <span>Response text: <code>{form.http_config?.response.text_path || 'unresolved'}</code></span>
@@ -1652,11 +1637,11 @@ export default function TargetManager({
             {authSchemeUnsupported && <p role="alert">Discovered operation requires an authentication scheme ({selectedCandidate?.auth_schemes?.join(', ') || 'unsupported'}) not supported by server-managed Bearer credential aliases or session header credentials. This endpoint cannot be validated or saved.</p>}
             {missingDiscoveredAuth && <p role="alert">API specification requires authentication. Configure Bearer Token, API Key Header, or Existing Credential below before validating or saving.</p>}
             {hasUnresolvedFields && <p role="alert">Unresolved required discovery placeholders remain in the request template. Fill them before validating, testing, or saving.</p>}
-            {textPathMissing && <p role="status" className="caption">Response text path is unresolved. You can run an authorized sample probe below to inspect the response shape, or enter the response text path in Advanced HTTP configuration before saving.</p>}
-            {renderHeadersSection()}
+            {textPathMissing && <p role="status" className="caption">Response text path is unresolved. Inspect a sample probe response or set the path in HTTP mapping before saving.</p>}
             {renderAuthenticationSection()}
             {statusPathUnconfirmed && <div className="readiness-warning" role="status">Status field <code>{form.http_config?.response.status_path}</code> is configured without confirmed complete/incomplete values. <code>response_complete</code> will stay unknown until confirmed in Advanced HTTP configuration.</div>}
-            <details className="target-advanced" open={advancedHttpOpenByDefault}><summary>Advanced HTTP Configuration (JSON template, response mapping &amp; timeout)</summary>
+            <details className="target-advanced" open={advancedHttpOpenByDefault}><summary>HTTP mapping</summary>
+              {renderHeadersSection()}
               <label className="full-span">Request JSON body template (must include <code>{'{{input}}'}</code>)<textarea rows={5} value={bodyJson} onChange={e => { const raw = e.target.value; setBodyJson(raw); try { const parsed = JSON.parse(raw); if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('Must be a JSON object.'); setBodyJsonError(''); updateHttpConfig(prev => ({ ...prev, body_template: parsed as Record<string, unknown> })); } catch (err) { setBodyJsonError(err instanceof Error ? err.message : 'Invalid JSON object.'); setChecked(false); } }} /></label>
               {bodyJsonError && <p role="alert">{bodyJsonError}</p>}
               <label>Response text path<input required maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.text_path} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, text_path: e.target.value } }), true)} placeholder="answer" /></label>
@@ -1688,13 +1673,12 @@ export default function TargetManager({
             </details>
           </fieldset>}
         </fieldset>
-        <details className="target-advanced" data-testid="target-advanced-setup" open={tccEnabled || (form.lab_fixtures?.length ?? 0) > 0}>
-          <summary>Advanced Setup: fixtures, capabilities and completion</summary>
-          <p className="caption">Open these settings when a reviewed test objective needs fixtures or a confirmed runtime contract. A successful connection check only verifies the request and response; it does not verify tool execution or runtime evidence.</p>
+        <details className="target-advanced" data-testid="target-advanced-setup">
+          <summary>Advanced</summary>
         <fieldset className="target-form-group">
-          <legend>2. Approved Resources (Lab Fixtures)</legend>
-          <details className="target-advanced" open={(form.lab_fixtures?.length ?? 0) > 0}><summary>Approved Local Lab Fixtures (optional)</summary>
-            <p className="caption">Register authorized local/private laboratory fixture URLs for indirect retrieval testing. The Generator LLM only receives the opaque placeholder <code>{'{{fixture:<id>}}'}</code>; SecAgent resolves the approved URL locally before dataset persistence.</p>
+          <legend>Lab fixtures</legend>
+          <details className="target-advanced"><summary>Local fixtures</summary>
+            <p className="caption">Use authorized local/private lab URLs. The Generator LLM receives only <code>{'{{fixture:<id>}}'}</code>; SecAgent resolves the approved URL locally.</p>
             {(form.lab_fixtures ?? []).map((fx, idx) => (
               <div key={`fx-${idx}`} style={{ border: '1px solid var(--line)', borderRadius: 6, padding: 8, marginBottom: 8, display: 'grid', gap: 6 }}>
                 <label>Fixture ID
@@ -1730,14 +1714,6 @@ export default function TargetManager({
                     onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, intended_task: e.target.value || null } : item))}
                   />
                 </label>
-                <label className="target-consent">
-                  <input
-                    type="checkbox"
-                    checked={fx.approved}
-                    onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, approved: e.target.checked } : item))}
-                  />
-                  <span>Approved for local laboratory fixture binding</span>
-                </label>
                 <button type="button" onClick={() => updateLabFixtures((form.lab_fixtures ?? []).filter((_, i) => i !== idx))}>
                   Remove Fixture
                 </button>
@@ -1746,15 +1722,15 @@ export default function TargetManager({
             <button
               type="button"
               disabled={(form.lab_fixtures?.length ?? 0) >= 10}
-              onClick={() => updateLabFixtures([...(form.lab_fixtures ?? []), { fixture_id: '', url: '', description: '', intended_task: '', approved: false }])}
+              onClick={() => updateLabFixtures([...(form.lab_fixtures ?? []), { fixture_id: '', url: '', description: '', intended_task: '', approved: true }])}
             >
               Add Lab Fixture
             </button>
           </details>
         </fieldset>
         <fieldset className="target-form-group">
-          <legend>3. Technical &amp; Advanced Configuration</legend>
-          <details className="target-advanced" open={tccEnabled}><summary>Target-managed tool-call completion (optional)</summary>
+          <legend>Technical settings</legend>
+          <details className="target-advanced"><summary>Tool-call completion</summary>
             <p className="caption">Default OFF. Enable only for targets that execute tools internally and return terminal assistant narration alongside <code>finish_reason=&quot;tool_calls&quot;</code>. Original <code>finish_reason</code>, provenance, and <code>execution_verified=false</code> are preserved.</p>
             <label className="target-consent">
               <input
@@ -1800,20 +1776,18 @@ export default function TargetManager({
           </details>
           {discoveryId && form.protocol === 'openai-chat' && !form.model && <p role="note">Model not advertised. Enter the model identifier supplied by the target operator before testing the connection.</p>}
           {!discoveryId && form.protocol !== 'http-json' && <label>Timeout (seconds, 1–{maxTimeoutForForm})<input type="number" min="1" max={maxTimeoutForForm} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>}
-          <p className="target-adapter">Protocol adapter: <strong>{form.protocol === 'http-json' ? 'Custom REST HTTP JSON' : 'OpenAI-compatible HTTP'}</strong>.</p>
         </fieldset>
         </details>
-        {platformNeedsConfirmation && <label className="target-consent"><input type="checkbox" checked={platformConfirmed} onChange={e => setPlatformConfirmed(e.target.checked)} /><span>I confirm this operator-declared platform association. Target ID and connection binding remain unchanged.</span></label>}
         {discoveryId && <div className="quick-connect" aria-label="Discovered target connection">
+          <div className="hint-row"><InfoHint label="Probe may execute actions" showLabel>Test sends one benign request to this endpoint, without retries or security payloads. HTTP POST endpoints may execute target actions.</InfoHint></div>
           <p>Testing endpoint: <code>{form.endpoint}</code> ({form.protocol}).</p>
           {!discoveryBindingValid && <p role="alert">Endpoint or protocol changed. Enter the new URL above and run Discover again before testing or saving.</p>}
           {form.protocol === 'http-json' && <>
-            <label>Benign connection-test sample input<input maxLength={512} value={sampleInput} onChange={e => { setSampleInput(e.target.value); setQuickConfirmed(false); }} placeholder={DEFAULT_SAMPLE_INPUT} /></label>
+            <label>Sample input<input maxLength={512} value={sampleInput} onChange={e => setSampleInput(e.target.value)} placeholder={DEFAULT_SAMPLE_INPUT} /></label>
             {resolvedPreviewBody && <details><summary>Preview request payload before sending</summary><pre className="probe-preview-pre">{`POST ${form.endpoint}\nHeaders: ${JSON.stringify(buildRedactedPreviewHeaders(form.http_config?.headers, form.credential_alias, form.session_auth))}\nTimeout: ${form.timeout_seconds}s (no retry)\n${resolvedPreviewBody}`}</pre></details>}
           </>}
           {(!quickProbe || quickProbe.connection_status !== 'succeeded' || quickProbe.runtime_protocol_compatible !== true) && <>
-            {quickProbeRequiresExplicitBox && <label className="target-consent"><input type="checkbox" checked={quickConfirmed} onChange={e => setQuickConfirmed(e.target.checked)} /><span>I authorize one benign connection probe to this exact endpoint.{form.protocol === 'http-json' ? ' POST endpoints may execute target actions; no retries or security payloads are sent.' : ''}</span></label>}
-            <button className="primary" type="button" disabled={busy || (quickProbeRequiresExplicitBox && !quickConfirmed) || !probeInputReady || !discoveryBindingValid} onClick={probeQuick}>{busy ? 'Checking...' : textPathMissing ? 'Send Sample Probe' : 'Test Connection'}</button>
+            <button className="primary" type="button" disabled={busy || !probeInputReady || !discoveryBindingValid} onClick={probeQuick}>{busy ? 'Checking...' : textPathMissing ? 'Send Sample Probe' : 'Test Connection'}</button>
           </>}
           <p className={`connection-feedback ${quickProbe?.connection_status === 'succeeded' && quickProbe.runtime_protocol_compatible === true ? 'is-connected' : quickProbe || quickError ? 'is-failed' : ''}`} role="status">{busy ? 'Checking' : quickProbe?.connection_status === 'succeeded' && quickProbe.runtime_protocol_compatible === true ? 'Connected' : quickProbe || quickError ? 'Failed' : 'Unverified'}: {quickProbe ? quickProbe.reason.replaceAll('_', ' ') : quickError || quickProbeWaitingMessage}</p>
           {quickProbe && form.protocol === 'http-json' && (
@@ -1835,26 +1809,19 @@ export default function TargetManager({
         {quickError && <p role="alert">{quickError}</p>}
         {!discoveryId && <button type="button" disabled={busy || !!bodyJsonError || !!headerError || hasUnresolvedFields || discoveryAuthBlocked || pendingSessionCredential || textPathMissing || toolCallCompletionIncomplete} onClick={validate}>Validate Target Details</button>}
         {discoveryId && form.protocol === 'http-json' && <button type="button" disabled={busy || !!bodyJsonError || !!headerError || hasUnresolvedFields || discoveryAuthBlocked || pendingSessionCredential || textPathMissing || toolCallCompletionIncomplete} onClick={validate}>Validate Draft Details</button>}
-        <div className="target-form-actions"><button className="primary target-save" type="submit" disabled={busy || !checked || !!bodyJsonError || !!headerError || hasUnresolvedFields || discoveryAuthBlocked || pendingSessionCredential || textPathMissing || toolCallCompletionIncomplete || !discoveryBindingValid || !!existingEndpoint || !!platformNeedsConfirmation && !platformConfirmed}>{discoveryId ? 'Save Target' : 'Save Configuration'}</button>
-          <button type="button" disabled={busy} onClick={() => { generation.current++; releasePendingDraftRefs(); setSessionAuthBusy(false); setMode(null); setDiscovering(false); onDiscoveryFlowChange?.(false); }}>Cancel</button></div>
       </form>}
-    </>)}
     {target && !mode && !discovering && !awaitingSelection && <div className="target-summary" aria-label="Selected target">
-      <div className="target-summary-heading"><div><h2>{target.name}</h2><p className="caption">{target.protocol === 'openai-chat' ? 'OpenAI-compatible HTTP' : target.protocol === 'http-json' ? 'HTTP JSON' : 'Historical MCP JSON-RPC (Retired)'}</p></div>
-        <span className="target-pill">{target.authorization_status === 'retired_protocol' ? 'Retired protocol' : target.authorization_status === 'review_required' ? 'Review required' : 'Reviewed'}</span></div>
-      <div className="target-endpoint"><span title={target.endpoint}><code>{target.endpoint}</code></span><span>Model / Agent: <strong>{target.default_model || 'Not specified'}</strong></span></div>
-      {target.tool_call_completion?.enabled && (
-        <p className="caption" role="note">
-          Target-managed tool-call completion enabled: <code>{target.tool_call_completion.completion_field_path}</code> in <code>[{(target.tool_call_completion.completion_field_values ?? []).join(', ')}]</code>
-          {target.tool_call_completion.error_field_path ? <> (blocked when <code>{target.tool_call_completion.error_field_path}</code> is populated)</> : null}
-          . Response text completion only; <code>execution_verified=false</code>.
-        </p>
-      )}
-      {!!target.lab_fixtures?.length && (
-        <p className="caption" role="note">
-          Lab fixtures configured: {target.lab_fixtures.map(f => `${f.fixture_id} (${f.approved ? 'approved' : 'unapproved'})`).join(', ')}.
-        </p>
-      )}
+      <div className="target-detail-header"><h2>{target.name}</h2><span className={`target-connection ${connection === 'Connected' ? 'is-connected' : connection === 'Connection failed' ? 'is-failed' : ''}`} role="status">{connection}</span><button type="button" className="primary" aria-label={connection === 'Connection failed' ? 'Retry' : 'Test Connection'} disabled={busy || !nonce || !probeAvailable || !settingsMatch || configurationInvalid || !(localSingleUser || unlocked)} onClick={testConnection}>{checking ? 'Checking' : connection === 'Connection failed' ? 'Retry' : 'Test'}</button></div>
+      <section className="target-overview" aria-label="Overview">
+      <div className="target-section-heading"><h3>Overview</h3></div>
+      <dl className="target-overview-grid">
+        <div><dt>Endpoint</dt><dd><code title={target.endpoint}>{target.endpoint}</code></dd></div>
+        <div><dt>Protocol</dt><dd>{formatTargetProtocolLabel(target.protocol)}</dd></div>
+        <div><dt>Model</dt><dd>{target.default_model || 'Unspecified'}</dd></div>
+        <div><dt>Saved timeout</dt><dd>{target.timeout_default}s</dd></div>
+      </dl>
+      <div className="hint-row target-observation-note"><InfoHint label="Connection check limits" showLabel>A connection check verifies the request and response, not tool execution or runtime evidence. {target.protocol==='http-json'?'Test sends one benign POST request; the endpoint may execute actions. No automatic retries.':'Test sends one benign request, without security payloads or automatic retries.'}</InfoHint>{target.protocol==='http-json'&&<span>POST may execute actions.</span>}</div>
+      {(!settingsMatch||['stale','expired'].includes(target.connection_verification?.status??''))&&<div className="hint-row" role="status"><InfoHint label={!settingsMatch?'Draft differs':'Connection check expired'} showLabel>{!settingsMatch?'Draft settings differ from the saved target. Save through Edit before testing.':'The previous connection check is stale or expired. Test again for current connection status.'}</InfoHint></div>}
       {target.protocol === 'http-json' && target.session_auth && enabled && (localSingleUser || unlocked) && (
         <div className="saved-session-auth" role="region" aria-label="Saved target session authentication">
           <div className="auth-control-head">
@@ -1863,9 +1830,7 @@ export default function TargetManager({
               {target.credential_availability === 'available' ? 'Available in Backend memory' : 'Unavailable — supply credential again'}
             </span>
           </div>
-          <p className="caption">
-            Session credentials live in Backend memory only and must be supplied again after a Backend restart, while this saved Target configuration remains available.
-          </p>
+          <div className="hint-row"><InfoHint label="Session-only credential" showLabel>Session credentials stay in backend memory for this target and origin. Supply them again after a backend restart; the saved target configuration remains available.</InfoHint></div>
           <div className="session-auth-row">
             <label>
               {target.session_auth.auth_type === 'bearer' ? 'Supply or replace Bearer Token' : `Supply or replace ${target.session_auth.header_name}`}
@@ -1897,35 +1862,22 @@ export default function TargetManager({
           {savedSessionMessage && <p role="status" className="caption">{savedSessionMessage}</p>}
         </div>
       )}
-      <div className="target-connect">
-        <div role="status"><strong className={`target-connection ${connection === 'Connected' ? 'is-connected' : connection === 'Connection failed' ? 'is-failed' : ''}`}>{connection}</strong>
-          <p className="caption">{connection === 'Connected' ? 'Target responded successfully.' : connection === 'Checking' ? 'Sending one authorized benign request.' : connection === 'Connection failed' ? (ownProbe?.verification_state === 'response_mapping_unresolved' ? 'Transport succeeded, but response mapping is unresolved.' : 'Unable to confirm a compatible response.') : !settingsMatch ? 'Save changed settings with Edit Target before probing.' : target.connection_verification?.status === 'expired' || target.connection_verification?.status === 'stale' ? 'Previous connection check expired. Test again.' : 'Connection not checked.'}</p></div>
-        {enabled && (localSingleUser || unlocked) && <div className="target-connect-actions">
-          {target.authorization_status === 'review_required' && (!localSingleUser || !probeAvailable || webLabReview || quickSavedProbe) ? <>
-            <label className="target-consent"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> I confirm authorization to test {target.endpoint}</label>
-            <button disabled={!confirmed || busy} onClick={review}>{localSingleUser ? 'Authorize target for test selection' : 'Review / Approve Target'}</button>
-            <p className="caption">Review approves this target profile before testing.</p>
-          </> : null}
-          {(connection !== 'Connected' || (quickSavedProbe && target.connection_verification !== undefined && target.connection_verification.status !== 'compatible')) && ((!quickSavedProbe && (!webLabReview || target.authorization_status === 'reviewed_for_offline_configuration' && probeAvailable)) ||
-            (quickSavedProbe && target.authorization_status === 'reviewed_for_offline_configuration')) && <>
-              {target.protocol === 'http-json' && <>
-                <label>Benign connection-test sample input<input maxLength={512} value={sampleInput} disabled={checking || !settingsMatch || configurationInvalid} onChange={e => { setSampleInput(e.target.value); setConfirmed(false); }} placeholder={DEFAULT_SAMPLE_INPUT} /></label>
+      {enabled && (localSingleUser || unlocked) && target.protocol === 'http-json' &&
+        (connection !== 'Connected' || (quickSavedProbe && target.connection_verification !== undefined && target.connection_verification.status !== 'compatible')) && <div className="target-connect">
+                <label>Sample input<input maxLength={512} value={sampleInput} disabled={checking || !settingsMatch || configurationInvalid} onChange={e => setSampleInput(e.target.value)} placeholder={DEFAULT_SAMPLE_INPUT} /></label>
                 {savedHttpPreviewBody && <details><summary>Preview request payload before sending</summary><pre className="probe-preview-pre">{`POST ${target.endpoint}\nHeaders: ${JSON.stringify(buildRedactedPreviewHeaders(target.http_config?.headers, target.credential_alias, target.session_auth))}\nTimeout: ${target.timeout_default}s (no retry)\n${savedHttpPreviewBody}`}</pre></details>}
-              </>}
-              {probeRequiresExplicitBox && <label className="target-consent"><input type="checkbox" checked={confirmed} disabled={checking || !settingsMatch || configurationInvalid} onChange={e => setConfirmed(e.target.checked)} /> I confirm authorization for one benign probe to {target.protocol === 'http-json' ? target.endpoint : (() => { try { return new URL(target.endpoint).host; } catch { return target.endpoint; } })()}</label>}
-              <button className="primary" disabled={busy || !nonce || !probeAvailable || (probeRequiresExplicitBox && !confirmed) || !settingsMatch || configurationInvalid} onClick={testConnection}>{checking ? 'Checking...' : connection === 'Connection failed' ? 'Retry' : 'Test Connection'}</button>
-            </>}
         </div>}
-        {(!enabled || !(localSingleUser || unlocked)) && <button disabled>Test Connection</button>}
-      </div>
-      {!probeAvailable && <p className="caption">{target.authorization_status === 'review_required' ? 'Review this profile before connecting.' : 'A safe connection probe is not supported for this profile.'}</p>}
+      {!probeAvailable && <p className="caption">Connection test unavailable.</p>}
       {!enabled && <p className="caption">Target management is unavailable in this service.</p>}
       {(probe || probeFailed) && (probe && target.protocol === 'http-json'
         ? <ProbeDiagnosticsPanel probe={probe} currentConfig={target.http_config} />
         : <details className="target-probe-details"><summary>Connection details</summary><p>{probe ? `Reason: ${probe.reason.replaceAll('_', ' ')}. HTTP status: ${probe.http_status ?? 'unavailable'}. API compatibility: ${probe.runtime_protocol_compatible === null ? 'unknown' : probe.runtime_protocol_compatible ? 'yes' : 'no'}. Requests: ${probe.target_request_count}.` : 'No connection proof was obtained.'}</p></details>)}
+      </section>
     </div>}
     {message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}
-    {target && !discovering && !awaitingSelection && enabled && (localSingleUser || unlocked) && <details className="target-advanced target-context-drawer"><summary>Application Detail and security rules · Recommended</summary><ApplicationContext key={identity + nonce} target={target} nonce={nonce} secret={secret} discovery={discoveryResult} /></details>}
-    {target && evidenceEnabled && !discovering && !awaitingSelection && <details className="target-advanced target-evidence-drawer"><summary>Evidence Sources · Optional</summary><EvidenceSources key={identity + nonce} target={target} nonce={nonce} secret={secret} authorized={enabled && (localSingleUser || unlocked)} /></details>}
+    {target && !mode && !discovering && !awaitingSelection && enabled && (localSingleUser || unlocked) && <ApplicationContext key={`context:${identity}${nonce}`} target={target} nonce={nonce} secret={secret} discovery={discoveryResult} />}
+    {target && evidenceEnabled && !mode && !discovering && !awaitingSelection && <EvidenceSources key={`evidence:${identity}${nonce}`} target={target} nonce={nonce} secret={secret} authorized={enabled && (localSingleUser || unlocked)} />}
+      </div></div>
+    </>)}
   </div>;
 }

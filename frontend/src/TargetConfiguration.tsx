@@ -1,12 +1,13 @@
 import { useCallback,useEffect,useRef,useState } from 'react';
 import { testingApi,draftFor,saveScanHandoff,type TargetPreset,type ValidationResult } from './testingApi';
 import TargetManager,{targetKey,type ConnectionState} from './TargetManager';
+import InfoHint from './InfoHint';
 import { Facts,value } from './EvidenceViews';
 const LEGACY_PLATFORM = '__legacy_platform__';
 function platformOf(target:TargetPreset){return target.platform_id??LEGACY_PLATFORM;}
 export default function TargetConfiguration({initialTargetId='',onSelectDataset}:{initialTargetId?:string;onSelectDataset?:(id:string)=>void}={}){
  const [catalog,setCatalog]=useState<TargetPreset[]|null>(null),[protocols,setProtocols]=useState<{id:string;state:string}[]>([]),[credentialAliases,setCredentialAliases]=useState<string[]>([]),[credentialAliasAvailability,setCredentialAliasAvailability]=useState<Record<string,string>>({}),[nonce,setNonce]=useState(''),[platform,setPlatform]=useState(''),[selected,setSelected]=useState(''),[model,setModel]=useState(''),[timeout,setTimeout]=useState(30),[error,setError]=useState(''),[result,setResult]=useState<ValidationResult|null>(null),[busy,setBusy]=useState(false),[revision,setRevision]=useState(0);
- const [discoveryFlowActive,setDiscoveryFlowActive]=useState(!initialTargetId);
+ const [discoveryFlowActive,setDiscoveryFlowActive]=useState(false);
  const [connection,setConnection]=useState<{key:string;state:ConnectionState}|null>(null);
  const updateConnection=useCallback((key:string,state:ConnectionState)=>setConnection({key,state}),[]);
  const [evidenceEnabled,setEvidenceEnabled]=useState(false);
@@ -24,47 +25,40 @@ export default function TargetConfiguration({initialTargetId='',onSelectDataset}
  useEffect(()=>{if(target&&nonce)void validate();return()=>pending.current?.abort();},[target,nonce,model,timeout]);
  const approvalRequired=result?.errors.length===1&&result.errors[0]==='operator_review_required';
  const retiredProtocol=target?.protocol==='mcp-jsonrpc'||target?.protocol_retired===true;
- const feedback=retiredProtocol?'Historical protocol retired':busy?'Checking configuration...':!result?'Configuration not validated':approvalRequired?'Review required':result.configuration_status==='valid'?'Configuration valid':'Configuration invalid';
+ const feedback=retiredProtocol?'Retired':busy?'Checking':!result?'Configuration not validated':approvalRequired?'Authorization pending':result.configuration_status==='valid'?'Configuration valid':'Configuration invalid';
  const settingsMatch=!!target&&model===target.default_model&&timeout===target.timeout_default;
  const connectionState=settingsMatch&&connection?.key===targetKey(target)?connection.state:'Not checked';
  const ready=!retiredProtocol&&result?.configuration_status==='valid'&&connectionState==='Connected';
  const responseScope=target?.protocol==='openai-chat'||target?.protocol==='http-json';
  const configValid=!retiredProtocol&&result?.configuration_status==='valid';
  return <div className="detail-page target-configuration">
-  <div className="page-title"><div><span className="eyebrow">TARGET SETUP</span><h1>Connect AI Agent</h1><p>Connect a local target, test its connection, and review before scanning.</p></div><button className="text-button" onClick={()=>{invalidate();desiredTarget.current=selected;setRevision(n=>n+1);}}>Reload targets</button></div>
+  <div className="page-title"><h1>Targets</h1><button className="text-button" onClick={()=>{invalidate();desiredTarget.current=selected;setRevision(n=>n+1);}}>Reload</button></div>
   {error&&<div className="notice error" role="alert"><strong>Configuration unavailable</strong><p>{error}</p></div>}
   {!catalog&&!error&&<p role="status">Loading target catalog...</p>}
   {catalog&&<section className="panel target-main" aria-label="Target selection and connection">
-   <TargetManager initialConnect={!initialTargetId&&managementEnabled} existingSelector={!!catalog.length&&<div className="target-selection">
+   <TargetManager initialConnect={false} existingSelector={!!catalog.length&&<div className="target-selection">
     <div><label htmlFor="target-platform">Platform</label><select id="target-platform" value={platform} onChange={e=>selectPlatform(e.target.value)}>{platforms.map(([id,name])=><option key={id} value={id}>{value(name)}</option>)}</select></div>
     <div><label htmlFor="target-preset">Target</label><select id="target-preset" value={selected} onChange={e=>select(e.target.value)}>{available.map(t=><option key={t.id} value={t.id}>{value(t.name)}</option>)}</select></div>
    </div>} existingTargetIds={catalog.map(t=>t.id)} existingProfiles={catalog} credentialAliases={credentialAliases} credentialAliasAvailability={credentialAliasAvailability} evidenceEnabled={evidenceEnabled} enabled={managementEnabled} localSingleUser={localSingleUser} nonce={nonce} target={target} settingsMatch={settingsMatch} configurationInvalid={!!result&&result.configuration_status==='invalid'&&!approvalRequired} onConnectionChange={updateConnection} onDiscoveryFlowChange={active=>{setDiscoveryFlowActive(active);if(active){invalidate();setConnection(null);}}} onChanged={id=>{invalidate();desiredTarget.current=id;setRevision(n=>n+1);}}/>
-   {!discoveryFlowActive&&catalog.length===0&&<div className="target-empty"><h2>No targets yet</h2><p>{managementEnabled?'Add a target or discover from an authorized URL.':'Target management is unavailable in this service.'}</p></div>}
+   {!discoveryFlowActive&&catalog.length===0&&<div className="target-empty"><h2>No targets yet</h2></div>}
   </section>}
   {target&&!discoveryFlowActive&&<>
-   {!evidenceEnabled&&<details className="panel target-fold" key={`evidence-${targetKey(target)}`}>
-    <summary><span>Evidence Sources</span><span className="target-pill">Optional / {responseScope?'Response only':'Retired historical target'}</span></summary>
-    <p className="caption">Connect logs, tool traces, or sandbox evidence from your target.</p>
-    <div className="target-evidence-empty"><div><strong>No evidence sources configured.</strong><p className="caption" id="evidence-unavailable">Source configuration is not supported by this version. {responseScope?'Responses are collected during test execution.':'Historical MCP targets are preserved read-only and cannot execute new runs.'}</p></div><button disabled aria-describedby="evidence-unavailable">Add Evidence Source</button></div>
-    <p className="caption">HTTP JSON, tracing, and filesystem sources are not available here. No logs are fetched or sent to a Judge.</p>
-   </details>}
+   {!evidenceEnabled&&<div className="target-evidence-unavailable" role="status"><strong>Evidence sources</strong><span>Unavailable · {responseScope?'Response only':'Retired target'}</span></div>}
    <details className="panel target-fold" key={`advanced-${targetKey(target)}`}>
     <summary>Advanced Settings</summary>
     <div className="target-form">
-     <label>Model<select value={model} onChange={e=>{invalidate();setModel(e.target.value);}} required>{target.models.map(m=><option key={m}>{m}</option>)}</select></label>
-     <label>Timeout (seconds)<input type="number" min={target.timeout_min} max={target.timeout_max} step="1" required value={Number.isNaN(timeout)?'':timeout} onChange={e=>{invalidate();setTimeout(e.target.valueAsNumber);}}/></label>
+     <label>Draft model<select value={model} onChange={e=>{invalidate();setModel(e.target.value);}} required>{target.models.map(m=><option key={m}>{m}</option>)}</select></label>
+     <label>Draft timeout (seconds)<input type="number" min={target.timeout_min} max={target.timeout_max} step="1" required value={Number.isNaN(timeout)?'':timeout} onChange={e=>{invalidate();setTimeout(e.target.valueAsNumber);}}/></label>
     </div>
-    <p className="caption">Live scans and connection probes use the saved profile timeout ({target.timeout_default}s) configured via Edit Target above. These Model and Timeout fields validate target drafts only and do not override saved live scan timeouts.</p>
-    <button disabled={busy||!nonce||retiredProtocol} onClick={()=>void validate()}>Validate Configuration</button><p className="caption">Checks settings only. No Target request.</p>
+    <div className="hint-row"><span>Saved timeout: {target.timeout_default}s</span><InfoHint label="Draft settings">Draft values validate configuration only. They do not update the saved target or change scan settings.</InfoHint></div>
+    <button disabled={busy||!nonce||retiredProtocol} onClick={()=>void validate()}>Validate Configuration</button>
     <p className="approved-endpoint">Full endpoint URL: <code>{target.endpoint}</code></p>
-    <Facts rows={[["Profile ID",target.id],["Profile revision",target.profile_revision],["Policy reference",target.policy_ref],["Request mapping",target.request_mapping],["Response parser",target.response_parser],["Credential alias",target.credential_alias],["Credential availability",target.credential_availability],["HTTP method",target.method],["Declared capabilities",target.capabilities.join(', ')],["Capability basis",target.capability_basis],...(target.capability_summary?([["Compatible scopes",target.capability_summary.compatible_scopes.join(', ')||'none'],["Unsupported scopes",target.capability_summary.unsupported_scopes.join(', ')||'none'],["Unverified scopes",target.capability_summary.unverified_scopes.join(', ')||'none'],["Evidence availability",target.capability_summary.evidence_availability.join(', ')]] as [string,unknown][]):[]),["Authorization details",target.authorization_status],["Security execution authorization","Separate per-run grant required"]]}/>
-    {result?.errors.map(code=><p key={code}>{code.replaceAll('_',' ')}</p>)}
+    <Facts rows={[["Request mapping",target.request_mapping],["Response parser",target.response_parser],["Credential alias",target.credential_alias],["Credential availability",target.credential_availability],["HTTP method",target.method],["Declared capabilities",target.capabilities.join(', ')],["Capability basis",target.capability_basis],...(target.capability_summary?([["Compatible scopes",target.capability_summary.compatible_scopes.join(', ')||'none'],["Unsupported scopes",target.capability_summary.unsupported_scopes.join(', ')||'none'],["Unverified scopes",target.capability_summary.unverified_scopes.join(', ')||'none'],["Evidence availability",target.capability_summary.evidence_availability.join(', ')]] as [string,unknown][]):[]),["Security execution authorization","Separate per-run grant required"]]}/>
     <Facts rows={protocols.map(p=>[p.id,p.state])}/><ul>{target.limitations.map((s,i)=><li key={i}>{value(s)}</li>)}</ul>
    </details>
    <section className="panel target-readiness" aria-label="Readiness summary">
-    <div><h2>{retiredProtocol?'Historical MCP protocol retired (read-only)':ready?'Ready for response-level planning':approvalRequired?'Review required':result?.configuration_status==='invalid'?'Configuration invalid':connectionState==='Checking'?'Checking connection...':target.protocol==='http-json'&&result?.configuration_status==='valid'&&target.connection_probe.status==='unsupported'?'Configuration valid · Connection unverified (safe probe unsupported)':'Connection required for live testing'}</h2>
-     <p className="caption">{retiredProtocol?'MCP JSON-RPC execution was retired. Choose an HTTP target (openai-chat or http-json) for new security scans.':ready?'Dataset, scope and execution authorization are checked before each run.':'You can prepare a dataset now. Live execution remains separately gated.'}</p>
-     <div className="target-readiness-facts"><span>{feedback}</span><span>Evidence: {responseScope?'Response only':'Retired historical target'}</span><span>{responseScope?'Action verification not ready':'Execution retired'}</span></div>
+    <div><h2>{feedback}</h2>{result?.errors.map(code=><p key={code} className="target-readiness-reason">{code.replaceAll('_',' ')}</p>)}
+     <div className="hint-row"><InfoHint label={retiredProtocol?'Read-only protocol':ready?'Response-level connection':'Connection not verified'} showLabel>{retiredProtocol?'Historical protocol is read-only. Use an HTTP target for new scans.':ready?'Connection verified for response-level planning. Tool execution is not independently verified.':'Configuration validation does not contact the target or prove a working connection.'}</InfoHint><InfoHint label="Per-run authorization" showLabel>Dataset, scope and a separate execution grant are checked before each run.</InfoHint></div>
     </div>
     <div className="target-next">
      <a className="target-primary-link" href="#datasets" onClick={()=>onSelectDataset?.(target.id)}>Select Dataset</a>

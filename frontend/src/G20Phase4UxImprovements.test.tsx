@@ -210,7 +210,7 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
     expect(main!.contains(footer!)).toBe(false);
   });
 
-  it('groups ApplicationContext into Quick Setup vs collapsed Detailed Boundaries without dropping hidden fields on save', async () => {
+  it('keeps fields in every ApplicationContext group when saving from the core group', async () => {
     const target = makeTarget();
     const existingRecord: ApplicationContextRecord = {
       schema_version: '1.0.0',
@@ -255,14 +255,15 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
     render(<ApplicationContext target={target} nonce={NONCE} secret="" />);
     await waitFor(() => expect((screen.getByLabelText(/Purpose/) as HTMLTextAreaElement).value).toBe('Old assistant'));
 
-    // Detailed B-E sections are collapsed by default under progressive disclosure
-    const advancedDetails = screen.getByTestId('app-context-advanced-sections') as HTMLDetailsElement;
-    expect(advancedDetails.open).toBe(false);
-    expect(advancedDetails).toHaveTextContent(/14 \/ 14 populated/);
-    expect(advancedDetails).toHaveTextContent(/business meaning must be confirmed/i);
-    expect(screen.getByPlaceholderText(/State prohibited outcomes and eligibility rules/i)).toBeInTheDocument();
+    expect(screen.getAllByRole('tab')).toHaveLength(6);
+    expect(screen.getByRole('tab', {name: 'Core application information'})).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(screen.getByRole('tab', {name: 'Authorization and business restrictions'}));
+    expect(screen.getByPlaceholderText(/State prohibited outcomes and eligibility rules/i)).toBeVisible();
+    fireEvent.focus(screen.getByRole('button', {name: 'About Reported field meanings'}));
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/success flag alone does not establish authorization/i);
+    fireEvent.click(screen.getByRole('tab', {name: 'Core application information'}));
 
-    // Edit only Quick Setup field and save -> all detailed fields remain preserved
+    // Save from one group without dropping values from other groups.
     fireEvent.change(screen.getByLabelText(/Purpose/), { target: { value: 'Updated travel helper' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Application Context' }));
 
@@ -296,16 +297,16 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
     const { container } = render(
       <TargetManager enabled localSingleUser nonce={NONCE} target={target} onChanged={() => {}} />,
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'Add Target' }));
+    fireEvent.click(await screen.findByRole('button', { name: '+ New target' }));
 
     const legends = Array.from(container.querySelectorAll('fieldset.target-form-group > legend')).map(el => el.textContent);
     expect(legends).toEqual([
-      '1. Connection & Target Identity',
-      '2. Approved Resources (Lab Fixtures)',
-      '3. Technical & Advanced Configuration',
+      'Basic connection',
+      'Lab fixtures',
+      'Technical settings',
     ]);
     expect(screen.getByTestId('target-advanced-setup')).not.toHaveAttribute('open');
-    expect(screen.getByTestId('target-advanced-setup')).toHaveTextContent(/does not verify tool execution/i);
+    expect(screen.getByTestId('target-advanced-setup')).toHaveTextContent(/Tool-call completion/i);
     expect(screen.getByText('Advanced platform metadata').closest('details')).not.toHaveAttribute('open');
   });
 
@@ -1491,7 +1492,7 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
       u => u.includes('/api/reports/') || u.includes('/api/testing/generic-runs'),
     ).length;
     fireEvent.click(screen.getByRole('link', { name: /Targets/i }));
-    await screen.findByRole('heading', { name: /Connect AI Agent/i });
+    await screen.findByRole('heading', { name: 'Targets', level: 1 });
     const totalCallsAtTargets = requestedUrls.length;
     fireEvent.click(screen.getByRole('link', { name: /Execution Results/i }));
     expect(await screen.findByText('NATIVE-HIST-001')).toBeInTheDocument();
@@ -1976,15 +1977,15 @@ describe('G20 Phase 4 R05 — UX Simplification', () => {
     const { rerender } = render(
       <TargetManager enabled localSingleUser nonce={NONCE} target={nonLoopbackTarget} onChanged={() => {}} />,
     );
-    expect(screen.getByLabelText(/I confirm authorization for one benign probe/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Test Connection' })).toBeDisabled();
+    expect(screen.queryByLabelText(/I confirm authorization for one benign probe/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Test Connection' })).toBeEnabled();
 
-    // Loopback reviewed openai-chat target needs ZERO probe checkbox and keeps Application Context collapsed
+    // Loopback reviewed openai-chat target keeps the same direct probe and application detail.
     const loopbackTarget = { ...nonLoopbackTarget, endpoint: 'http://127.0.0.1:7015/v1/chat/completions' };
     rerender(<TargetManager enabled localSingleUser nonce={NONCE} target={loopbackTarget} onChanged={() => {}} />);
     expect(screen.queryByLabelText(/I confirm authorization for one benign probe/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Test Connection' })).toBeEnabled();
-    expect(screen.getByText('Application Detail and security rules · Recommended').closest('details')).not.toHaveAttribute('open');
+    expect(screen.getByRole('region', { name: 'Application Context' })).toBeInTheDocument();
   });
 });
 

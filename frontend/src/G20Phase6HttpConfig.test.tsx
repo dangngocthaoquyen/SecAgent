@@ -161,14 +161,15 @@ describe('G20 Phase 6 HTTP target labels, timeouts, and configuration clarity', 
     );
 
     // Target list rows use canonical protocol labels (including read-only historical MCP)
-    expect(screen.getByText('HTTP Chat')).toBeInTheDocument();
-    expect(screen.getByText('HTTP JSON')).toBeInTheDocument();
-    expect(screen.getByText('Historical MCP (Retired)')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /ResearchBot/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Custom REST Agent/ })).toBeInTheDocument();
+    expect(screen.getByText('Retired')).toBeInTheDocument();
 
     // Open Add Target form: default openai-chat has max=120, and mcp-jsonrpc is not selectable
-    fireEvent.click(screen.getByRole('button', { name: 'Add Target' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ New target' }));
     const protocolSelect = screen.getByLabelText('Protocol') as HTMLSelectElement;
     expect(Array.from(protocolSelect.options).map(o => o.value)).toEqual(['openai-chat', 'http-json']);
+    fireEvent.click(screen.getByText('Advanced'));
     const timeoutInput = screen.getByLabelText(/Timeout \(seconds, 1–120\)/) as HTMLInputElement;
     expect(timeoutInput.max).toBe('120');
 
@@ -192,6 +193,7 @@ describe('G20 Phase 6 HTTP target labels, timeouts, and configuration clarity', 
 
     // Switching to http-json exposes 1-600 limit
     fireEvent.change(protocolSelect, { target: { value: 'http-json' } });
+    fireEvent.click(screen.getByText('HTTP mapping'));
     const restTimeoutInput = screen.getByLabelText(/HTTP request timeout \(seconds, 1–600\)/) as HTMLInputElement;
     expect(restTimeoutInput.max).toBe('600');
   });
@@ -223,11 +225,9 @@ describe('G20 Phase 6 HTTP target labels, timeouts, and configuration clarity', 
     render(<TargetConfiguration initialTargetId={chatPreset.id} />);
 
     await waitFor(() => expect(validateDraft).toHaveBeenCalled());
-    expect(
-      screen.getByText(/Live scans and connection probes use the saved profile timeout \(90s\)/i),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/validate target drafts only/i),
-    ).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Advanced Settings'));
+    expect(screen.getByText(/Saved timeout: 90s/)).toBeInTheDocument();
+    fireEvent.focus(screen.getByRole('button', {name: 'About Draft settings'}));
+    expect(screen.getByRole('tooltip')).toHaveTextContent('They do not update the saved target or change scan settings.');
   });
 });

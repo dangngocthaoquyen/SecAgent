@@ -20,7 +20,7 @@ it('loads catalog and validates only via offline POST; changing options invalida
  expect(call[1]?.method).toBe('POST');expect(call[1]?.headers).toHaveProperty('X-SecAgent-Validation',workflowHealth.validation_nonce);
  expect(JSON.parse(String(call[1]?.body))).toMatchObject({target_id:'lab-one',timeout_seconds:30});
  expect(fetcher.mock.calls.every(([url])=>String(url).startsWith('/api/testing/'))).toBe(true);
- fireEvent.change(screen.getByLabelText('Model'),{target:{value:'alternate'}});
+ fireEvent.change(screen.getByLabelText('Draft model'),{target:{value:'alternate'}});
  expect(screen.queryByText('Configuration valid')).not.toBeInTheDocument();
  expect(screen.getByRole('button',{name:/Test Connection/})).toBeDisabled();
  expect(screen.queryByRole('button',{name:/Run Security Test/})).not.toBeInTheDocument();
@@ -48,8 +48,8 @@ it('switches platform and uses that agent’s own model and timeout without carr
  fireEvent.change(screen.getByLabelText('Platform'),{target:{value:'other-platform'}});
  expect(screen.getByRole('heading',{name:'Other platform agent'})).toBeInTheDocument();
  expect(screen.getByLabelText('Target').querySelectorAll('option')).toHaveLength(1);
- expect(screen.getByLabelText('Model')).toHaveValue('other-model');
- expect(screen.getByLabelText('Timeout (seconds)')).toHaveValue(12);
+ expect(screen.getByLabelText('Draft model')).toHaveValue('other-model');
+ expect(screen.getByLabelText('Draft timeout (seconds)')).toHaveValue(12);
  expect(screen.queryByText('Configuration valid')).not.toBeInTheDocument();
  expect(screen.getByRole('button',{name:'New Scan'})).toBeDisabled();
 });
@@ -68,16 +68,16 @@ it('resets model and timeout when selecting another agent on the same platform',
  mock({...catalog,targets:[catalog.targets[0],second]});render(<TargetConfiguration/>);
  await screen.findByLabelText('Target');
  fireEvent.change(screen.getByLabelText('Target'),{target:{value:'lab-two'}});
- expect(screen.getByLabelText('Model')).toHaveValue('second-model');
- expect(screen.getByLabelText('Timeout (seconds)')).toHaveValue(18);
- expect(screen.getAllByText('Review required').length).toBeGreaterThan(0);
+ expect(screen.getByLabelText('Draft model')).toHaveValue('second-model');
+ expect(screen.getByLabelText('Draft timeout (seconds)')).toHaveValue(18);
+ expect(screen.getByRole('button',{name:'New Scan'})).toBeDisabled();
 });
 it('selects a review-required preset without claiming connectivity',async()=>{
  mock(catalog,{...valid,target_id:'lab-two',configuration_status:'invalid',errors:['operator_review_required']});render(<TargetConfiguration/>);
  await screen.findByLabelText('Target');fireEvent.change(screen.getByLabelText('Target'),{target:{value:'lab-two'}});
- expect(screen.getAllByText('Review required').length).toBeGreaterThan(0);
- fireEvent.click(screen.getByText('Validate Configuration'));await waitFor(()=>expect(screen.getAllByText('Review required').length).toBeGreaterThan(0));
- expect(screen.getByText(/Connection not checked/)).toBeInTheDocument();
+ expect(screen.getByRole('button',{name:'New Scan'})).toBeDisabled();
+ fireEvent.click(screen.getByText('Validate Configuration'));await waitFor(()=>expect(screen.getByRole('button',{name:'New Scan'})).toBeDisabled());
+ expect(screen.getByText('Not checked')).toBeInTheDocument();
 });
 it.each(['unauthorized_endpoint','stale_profile_revision','credential_unavailable'])('shows offline invalid reason %s',async(code)=>{
  mock(catalog,{...valid,configuration_status:'invalid',errors:[code]});render(<TargetConfiguration/>);await screen.findByLabelText('Target');
@@ -102,7 +102,6 @@ it('keeps advanced metadata collapsed and refuses to invent a probe',async()=>{
  await screen.findByText('Configuration valid');
  expect(screen.getByRole('button',{name:'New Scan'})).toBeEnabled();
  expect(screen.getByRole('button',{name:'Test Connection'})).toBeDisabled();
- expect(screen.getByText('A safe connection probe is not supported for this profile.')).toBeInTheDocument();
  expect(fetcher.mock.calls.every(([url])=>!String(url).includes('connection-checks'))).toBe(true);
  fireEvent.click(screen.getByText('Advanced Settings'));expect(details.open).toBe(true);
 });

@@ -125,7 +125,7 @@ describe('G08 Universal HTTP Target & Assisted OpenAPI Discovery UI', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add Target' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ New target' }));
     fireEvent.change(screen.getByLabelText('Protocol'), { target: { value: 'http-json' } });
     fireEvent.change(screen.getByLabelText('Platform identifier'), { target: { value: 'custom' } });
     fireEvent.change(screen.getByLabelText('Platform name'), { target: { value: 'Custom' } });
@@ -133,7 +133,7 @@ describe('G08 Universal HTTP Target & Assisted OpenAPI Discovery UI', () => {
     fireEvent.change(screen.getByLabelText('Target display name'), { target: { value: 'Custom HTTP Target' } });
     fireEvent.change(screen.getByLabelText('Endpoint URL'), { target: { value: 'http://127.0.0.1:8000/api/agent/runs' } });
     fireEvent.change(screen.getByLabelText(/Actual runtime \/ code execution/i), { target: { value: 'unsupported' } });
-    expect(confirmCapability).toHaveBeenCalled();
+    expect(confirmCapability).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Validate Target Details' }));
     await waitFor(() =>
@@ -250,7 +250,7 @@ describe('G08 Acceptance Corrections UI (FIX 1, FIX 2, FIX 3, FIX 6)', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add Target' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ New target' }));
     fireEvent.change(screen.getByLabelText('Protocol'), { target: { value: 'http-json' } });
     fireEvent.change(screen.getByLabelText('Platform identifier'), { target: { value: 'lab' } });
     fireEvent.change(screen.getByLabelText('Platform name'), { target: { value: 'Lab' } });

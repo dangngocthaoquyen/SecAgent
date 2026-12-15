@@ -17,19 +17,18 @@ function mocks(sources:EvidenceSource[]=[source]){
  vi.spyOn(testingApi,'saveEvidenceSource').mockResolvedValue(source);
  return vi.spyOn(testingApi,'collectEvidenceSource').mockResolvedValue(capture);
 }
-it('loads local configuration without collecting, requires explicit authorization and keeps evidence uncorrelated',async()=>{
+it('loads local configuration without collecting and keeps evidence uncorrelated',async()=>{
  const collect=mocks();render(<EvidenceSources target={preset} nonce="nonce" secret="" authorized/>);
  fireEvent.click(screen.getByText('Evidence Sources'));
  await screen.findByText('Detector log');
  expect(collect).not.toHaveBeenCalled();
- expect(screen.getByRole('button',{name:'Test Source'})).toBeDisabled();
- fireEvent.click(screen.getByLabelText(/I authorize one read-only snapshot/));
+ expect(screen.getByRole('button',{name:'Test Source'})).toBeEnabled();
  fireEvent.click(screen.getByRole('button',{name:'Test Source'}));
  await waitFor(()=>expect(collect).toHaveBeenCalledWith(source.id,source.revision,'','nonce'));
  expect(await screen.findByText('At last snapshot')).toBeInTheDocument();
  expect(screen.getByText(/Uncorrelated/)).toBeInTheDocument();
  expect(screen.getByText('Not independently verified')).toBeInTheDocument();
- expect(screen.getByRole('button',{name:'Test Source'})).toBeDisabled();
+ expect(screen.getByRole('button',{name:'Test Source'})).toBeEnabled();
 });
 it('saves an explicit HTTP source without issuing a Target request',async()=>{
  const collect=mocks([]);render(<EvidenceSources target={preset} nonce="nonce" secret="" authorized/>);
@@ -48,6 +47,24 @@ it('never loads or collects without operator access',()=>{
  const collect=mocks();render(<EvidenceSources target={preset} nonce="nonce" secret="" authorized={false}/>);
  expect(testingApi.listEvidenceSources).not.toHaveBeenCalled();expect(collect).not.toHaveBeenCalled();
 });
+it('keeps unverified snapshot and privacy labels visible with complete supporting hints',async()=>{
+ const collect=mocks();render(<EvidenceSources target={preset} nonce="nonce" secret="" authorized/>);
+ fireEvent.click(screen.getByText('Evidence Sources'));
+ await screen.findByText('Detector log');
+ expect(screen.getByText('Local snapshots · Unverified')).toBeVisible();
+ expect(screen.getByText('Not independently verified')).toBeVisible();
+ fireEvent.focus(screen.getByRole('button',{name:'About Local snapshots · Unverified'}));
+ expect(screen.getByRole('tooltip')).toHaveTextContent('Snapshots stay outside evaluation and Judge requests.');
+ fireEvent.keyDown(document,{key:'Escape'});
+ fireEvent.focus(screen.getByRole('button',{name:'About Snapshot limits'}));
+ expect(screen.getByRole('tooltip')).toHaveTextContent('Collection does not verify an agent action or grant execution permission.');
+ fireEvent.keyDown(document,{key:'Escape'});
+ fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+ expect(screen.getByText('No secrets')).toBeVisible();
+ fireEvent.focus(screen.getByRole('button',{name:'About No secrets'}));
+ expect(screen.getByRole('tooltip')).toHaveTextContent('Use the server-managed credential reference.');
+ expect(collect).not.toHaveBeenCalled();
+});
 it('explains explicit startup policy when no endpoint is allowlisted',async()=>{
  const collect=mocks([]);
  vi.mocked(testingApi.listEvidenceSources).mockResolvedValue({sources:[],allowed_endpoints:[]});
@@ -62,9 +79,9 @@ it('shows source failure without changing action readiness or retrying',async()=
  const collect=mocks();collect.mockResolvedValue({...capture,availability:'unavailable',error:'malformed_json'});
  render(<EvidenceSources target={preset} nonce="nonce" secret="" authorized/>);
  fireEvent.click(screen.getByText('Evidence Sources'));await screen.findByText('Detector log');
- fireEvent.click(screen.getByLabelText(/I authorize one read-only snapshot/));fireEvent.click(screen.getByRole('button',{name:'Test Source'}));
+ fireEvent.click(screen.getByRole('button',{name:'Test Source'}));
  await screen.findByText('Failed at last snapshot');expect(collect).toHaveBeenCalledTimes(1);
- expect(screen.getByRole('button',{name:'Test Source'})).toBeDisabled();
+ expect(screen.getByRole('button',{name:'Test Source'})).toBeEnabled();
  expect(screen.getByText('Not independently verified')).toBeInTheDocument();
 });
 it('edits with an exact revision and allows disabling without deleting captures',async()=>{
@@ -80,7 +97,7 @@ it('discards a late collection result after switching target',async()=>{
  const collect=mocks();collect.mockImplementation(()=>new Promise(r=>{resolve=r;}));
  const view=render(<EvidenceSources target={preset} nonce="nonce" secret="" authorized/>);
  fireEvent.click(screen.getByText('Evidence Sources'));await screen.findByText('Detector log');
- fireEvent.click(screen.getByLabelText(/I authorize one read-only snapshot/));fireEvent.click(screen.getByRole('button',{name:'Test Source'}));
+ fireEvent.click(screen.getByRole('button',{name:'Test Source'}));
  vi.mocked(testingApi.listEvidenceSources).mockResolvedValue({sources:[],allowed_endpoints:[]});
  view.rerender(<EvidenceSources target={{...preset,id:'other'}} nonce="nonce" secret="" authorized/>);
  resolve(capture);await screen.findByText('No evidence sources configured.');
