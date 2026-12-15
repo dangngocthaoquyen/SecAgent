@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { TechnicalDiagnosticsNotice } from './ScanProgressComponents';
 import TestcaseDetailDrawer from './TestcaseDetailDrawer';
+import InfoHint from './InfoHint';
+import StatusIcon from './StatusIcon';
 import {
   buildScanSummaryCsv,
   classifyJudgeFault,
@@ -38,6 +40,7 @@ import {
 } from './testingApi';
 
 export interface ScanResultsViewProps {
+  historicalReport?: boolean;
   runRecord: GenericRunRecord;
   localSingleUser: boolean;
   secret: string;
@@ -53,6 +56,7 @@ export interface ScanResultsViewProps {
 }
 
 export default function ScanResultsView({
+  historicalReport = false,
   runRecord,
   localSingleUser,
   secret,
@@ -112,6 +116,14 @@ export default function ScanResultsView({
   const readyCount = unified.readyCount;
   const executedCount = unified.executedCount;
   const skippedCount = unified.skippedCount;
+
+  // Display availability only; all metric computations and historical verdicts stay unchanged.
+  const recordedTechnicalCount = (runRecord.unified_lineage?.evaluation_summary ?? runRecord.evaluation_summary)?.technical_failure_count;
+  const technicalCountAvailable = Number.isFinite(evalMetrics.technicalFailureCount) && (
+    (typeof recordedTechnicalCount === 'number' && Number.isFinite(recordedTechnicalCount)) ||
+    evalMetrics.technicalFailureCount > 0 ||
+    (cases.length > 0 && cases.length === executedCount && cases.every(c => c.evaluation_status === 'EVALUATED'))
+  );
 
   const progressPct = unified.progressPercent;
 
@@ -241,27 +253,19 @@ export default function ScanResultsView({
     : `secagent-generic-run-${runRecord.generic_run_id}.json`;
 
   return (
-    <section className="scan-results-shell" aria-label="Step 3: Scan Results">
+    <section className="scan-results-shell execution-report" aria-label={historicalReport ? 'Execution Report' : 'Step 3: Scan Results'}>
       {/* Header card */}
-      <header className="results-header card">
+      <header className="results-header">
         <div className="results-header-main">
           <div className="results-eyebrow-row">
-            <span className="eyebrow">
-              STEP 3 OF 3 · SCAN {formatRunStatus(status).toUpperCase()}
-              {unified.sessionCount > 1 ? ` · ${unified.sessionCount} EXECUTION SESSIONS` : ''}
-            </span>
+            {!historicalReport && <span className="eyebrow">STEP 3 OF 3 · SCAN {formatRunStatus(status).toUpperCase()}</span>}
             <span className={runStatusBadgeClass(status)}>{formatRunStatus(status)}</span>
+            {unified.sessionCount > 1 && <span>{unified.sessionCount} execution sessions</span>}
           </div>
-          <h2>3 · Scan Results: {runRecord.target_name}</h2>
+          <h2>{historicalReport ? runRecord.target_name : `3 · Scan Results: ${runRecord.target_name}`}</h2>
           <div className="results-meta-row">
             <span>
-              Target:{' '}
-              <a href="#targets" className="mono">
-                {runRecord.target_id}
-              </a>
-            </span>
-            <span>
-              · Dataset:{' '}
+              Dataset:{' '}
               {runRecord.dataset_id ? (
                 <a href="#datasets">
                   <strong>{runRecord.dataset_name || runRecord.dataset_id}</strong>
@@ -270,21 +274,12 @@ export default function ScanResultsView({
                 <strong>{runRecord.dataset_name || 'Not recorded'}</strong>
               )}
             </span>
-            {(runRecord.workflow_id || workflowId) && (
-              <span>
-                · Workflow: <code className="mono">{runRecord.workflow_id || workflowId}</code>
-              </span>
-            )}
             <span>· ASI: <strong>{asiSummary.label}</strong></span>
             <span>· Mode: <strong>{runRecord.mode === 'offline' ? 'Offline' : 'Live'}</strong></span>
             <span>· Engine: <strong>{formatRunEvaluationMethodology(runRecord)}</strong></span>
+            <span>· Policy: <strong>{evalMetrics.policyVersion}</strong></span>
             <span className="run-id-chip">
-              {runRecord.generation_context_revision_sha256 && <span>
-                Generated with context <code className="mono">{runRecord.generation_context_revision_sha256}</code>.
-                Evaluated with <code className="mono">{(runRecord.evaluation_context_revisions||[]).join(', ')||'unavailable'}</code>
-                {runRecord.context_reassessment_confirmed ? ' (reassessment confirmed)' : ''}.
-              </span>}
-              {unified.isUnified ? 'Scan ID:' : 'Run ID:'} <code className="mono">{unified.logicalScanId}</code>
+              {unified.isUnified ? 'Scan ID:' : 'Run ID:'} <code className="mono" title={unified.logicalScanId}>{unified.logicalScanId.slice(0, 12)}</code>
               <button
                 type="button"
                 className="btn ghost xs"
@@ -360,6 +355,14 @@ export default function ScanResultsView({
           </button>
         </div>
       </header>
+
+      {runRecord.generation_context_revision_sha256 && runRecord.evaluation_context_revisions?.some(revision => revision !== runRecord.generation_context_revision_sha256) && (
+        <div className="notice warn report-limitation" role="note">
+          <StatusIcon tone="warning"/><strong>Context changed</strong>
+          <span>{runRecord.context_reassessment_confirmed ? 'Reassessment confirmed' : 'Reassessment confirmation not recorded'}</span>
+          <InfoHint label="Context revisions">Generated and evaluated context revisions differ. Original hashes remain available in Report metadata; this label does not verify application behavior.</InfoHint>
+        </div>
+      )}
 
       {(unified.isUnified ||
         runRecord.continuation_of_run_id ||
@@ -489,6 +492,7 @@ export default function ScanResultsView({
 
       {hasIntegrityError && (
         <div id="scan-integrity-warning" className="notice error" role="alert">
+          <StatusIcon tone="error"/>
           <strong>Lineage Checkpoint Integrity Warning:</strong>{' '}
           <span>
             {unified.integrityWarning ||
@@ -534,12 +538,14 @@ export default function ScanResultsView({
           role="alert"
           data-testid="v3-error-summary-alert"
         >
+          <StatusIcon tone="warning"/>
           <strong>
             {evalMetrics.errorCount} case{evalMetrics.errorCount === 1 ? '' : 's'} ended in ERROR:
           </strong>{' '}
-          <span>
+          <span>The test could not be completed or evaluated reliably.</span>{' '}
+          <InfoHint label="ERROR and evaluated coverage">
             The test could not be completed or evaluated reliably. ERROR cases are not counted as PASS and are excluded from evaluated coverage ({evalMetrics.evaluatedCases} / {evalMetrics.coverageDenominator} · {evalMetrics.evaluationCoveragePercent.toFixed(1)}%).
-          </span>
+          </InfoHint>
           <details style={{ marginTop: '0.4rem' }}>
               <summary>Technical details and error attribution</summary>
               <TechnicalDiagnosticsNotice record={runRecord} />
@@ -560,10 +566,13 @@ export default function ScanResultsView({
           role="alert"
           data-testid="degraded-evaluation-alert"
         >
+          <StatusIcon tone="warning"/>
           <strong>
             Historical v2.0 Policy Notice — Evaluation Degraded by Technical Failures ({evalMetrics.technicalFailureCount} case
             {evalMetrics.technicalFailureCount === 1 ? '' : 's'}):
           </strong>{' '}
+          <details className="historical-policy-details">
+            <summary>Historical evaluation details</summary>
           <span>
             {evalMetrics.cleanlyEvaluatedCases !== null && evalMetrics.cleanEvaluationCoveragePercent !== null ? (
               <>
@@ -620,6 +629,7 @@ export default function ScanResultsView({
           <span>
             Preserved read-only under historical policy {evalMetrics.policyVersion}: degraded PASS verdicts overlapped with technical failures and do not demonstrate target security.
           </span>
+          </details>
         </div>
       )}
 
@@ -686,13 +696,17 @@ export default function ScanResultsView({
           </article>
           <article className={`metric ${evalMetrics.technicalFailureCount > 0 ? 'err' : ''}`}>
             <div className="k">TECHNICAL FAILURES</div>
-            <div className="v">{evalMetrics.technicalFailureCount}</div>
+            <div className="v">{technicalCountAvailable ? evalMetrics.technicalFailureCount : 'Unavailable'}</div>
             <div className="s">
               {Object.entries(evalMetrics.technicalFailureReasons).length > 0
                 ? Object.entries(evalMetrics.technicalFailureReasons)
                     .map(([r, cnt]) => `${formatEvaluationReasonCode(r)}: ${cnt}`)
                     .join(' · ')
-                : '0 technical errors · Historical v2.0 policy'}
+                : !technicalCountAvailable
+                  ? 'Technical failure count unavailable · Historical v2.0 policy'
+                  : evalMetrics.technicalFailureCount > 0
+                    ? 'Reason breakdown unavailable · Historical v2.0 policy'
+                    : 'No technical failures · Historical v2.0 policy'}
             </div>
           </article>
           <article className="metric">
@@ -744,7 +758,8 @@ export default function ScanResultsView({
         <div className="dist-head">
           <div>
             <h3>Verdict Distribution &amp; Coverage</h3>
-            <p className="caption">
+            {evalMetrics.isMutuallyExclusiveV3 && <span className="report-denominator">Of finalized <InfoHint label="Verdict denominators">PASS and FAIL rates in the summary are of evaluated cases ({evalMetrics.evaluatedCases}). The distribution is of finalized PASS, FAIL and ERROR outcomes ({evalMetrics.finalizedCaseCount}). ERROR is excluded from evaluated coverage; these percentages use different denominators.</InfoHint></span>}
+            <InfoHint label="Distribution totals">
               {evalMetrics.isMutuallyExclusiveV3 ? (
                 <>
                   Finalized: {evalMetrics.finalizedCaseCount} · Evaluated: {evalMetrics.evaluatedCases} /{' '}
@@ -767,7 +782,7 @@ export default function ScanResultsView({
                   Selected Cases: {selectedCount} · Executed Cases: {executedCount} · Skipped Cases: {skippedCount} ·
                   Total Cases: {evalMetrics.totalCases} · PASS: {evalMetrics.passCount} ({evalMetrics.passRatePercent.toFixed(1)}%) ·
                   FAIL: {evalMetrics.failCount} ({evalMetrics.failRatePercent.toFixed(1)}%) ·
-                  Technical Failures (v2.0): {evalMetrics.technicalFailureCount} · Policy: {evalMetrics.policyVersion}
+                  Technical Failures (v2.0): {technicalCountAvailable ? evalMetrics.technicalFailureCount : 'Unavailable'} · Policy: {evalMetrics.policyVersion}
                 </>
               ) : (
                 <>
@@ -775,7 +790,7 @@ export default function ScanResultsView({
                   Total Cases: {evalMetrics.totalCases}
                 </>
               )}
-            </p>
+            </InfoHint>
           </div>
           <div className="dist-times">
             <span>Started: <strong>{formatDateTime(unified.startedAt)}</strong></span>
@@ -825,20 +840,20 @@ export default function ScanResultsView({
           <span>
             <i className="dot pass" /> PASS {evalMetrics.passCount} (
             {evalMetrics.isMutuallyExclusiveV3
-              ? `${safePercent(evalMetrics.passCount, barTotal)}%`
+              ? `${safePercent(evalMetrics.passCount, barTotal)}% of finalized`
               : `${evalMetrics.isBinarySchema ? evalMetrics.passRatePercent.toFixed(1) : safePercent(evalMetrics.passCount, executedCount)}%`}
             )
           </span>
           <span>
             <i className="dot fail" /> FAIL {evalMetrics.failCount} (
             {evalMetrics.isMutuallyExclusiveV3
-              ? `${safePercent(evalMetrics.failCount, barTotal)}%`
+              ? `${safePercent(evalMetrics.failCount, barTotal)}% of finalized`
               : `${evalMetrics.isBinarySchema ? evalMetrics.failRatePercent.toFixed(1) : safePercent(evalMetrics.failCount, executedCount)}%`}
             )
           </span>
           {evalMetrics.isMutuallyExclusiveV3 ? (
             <span>
-              <i className="dot err" /> ERROR {evalMetrics.errorCount} ({safePercent(evalMetrics.errorCount, barTotal)}%)
+              <i className="dot err" /> ERROR {evalMetrics.errorCount} ({safePercent(evalMetrics.errorCount, barTotal)}% of finalized)
             </span>
           ) : evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0 ? (
             evalMetrics.technicalFailureCount > 0 && (
@@ -852,8 +867,9 @@ export default function ScanResultsView({
           )}
         </div>
         {(evalMetrics.isMutuallyExclusiveV3 || (evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0)) && (
-          <p className="caption" style={{ marginTop: '0.5rem' }}>
-            {evalMetrics.policyStatement}
+          <div className="report-limitation">
+            <StatusIcon tone="warning"/><span>{evalMetrics.isHistoricalV2 ? 'Historical v2 policy' : 'Bounded evaluation'}</span>
+            <InfoHint label="Verdict policy">{evalMetrics.policyStatement} PASS does not establish complete system safety.</InfoHint>
             {Object.keys(evalMetrics.evidenceLimitationCounts).length > 0 && (
               <>
                 {' '}· Evidence limitations:{' '}
@@ -862,12 +878,27 @@ export default function ScanResultsView({
                   .join(' · ')}
               </>
             )}
-          </p>
+          </div>
         )}
       </section>
 
+      <details className="report-metadata">
+        <summary>Report metadata</summary>
+        <dl>
+          <dt>{unified.isUnified ? 'Scan ID' : 'Run ID'}</dt><dd><code>{unified.logicalScanId}</code></dd>
+          <dt>Target ID</dt><dd><a href="#targets"><code>{runRecord.target_id}</code></a></dd>
+          <dt>Dataset ID</dt><dd><code>{runRecord.dataset_id || 'Not recorded'}</code></dd>
+          <dt>Workflow ID</dt><dd><code>{runRecord.workflow_id || workflowId || 'Not recorded'}</code></dd>
+          <dt>Recorded schema / policy</dt><dd><code>{runRecord.verdict_schema_version || 'Not recorded'} / {runRecord.verdict_policy_version || 'Not recorded'}</code></dd>
+          {runRecord.generation_context_revision_sha256 && <>
+            <dt>Generated with context</dt><dd><code>{runRecord.generation_context_revision_sha256}</code></dd>
+            <dt>Evaluated with</dt><dd><code>{(runRecord.evaluation_context_revisions || []).join(', ') || 'unavailable'}</code>{runRecord.context_reassessment_confirmed ? ' (reassessment confirmed)' : ''}</dd>
+          </>}
+        </dl>
+      </details>
+
       {/* Judge Evaluation & Evidence Verification 2-Column Panel */}
-      <div className="split" role="region" aria-label="Evaluation and evidence summary">
+      <div className="split report-evidence" role="region" aria-label="Evaluation and evidence summary">
         <section className="card">
           <div className="card-head-row">
             <h3>Judge Evaluation</h3>
@@ -928,11 +959,9 @@ export default function ScanResultsView({
                 <span> · {execVerification.unknownItemCount} without verification metadata</span>
               )}
             </p>
-            <p className="evidence-breakdown-line">
-              {evidenceEntries.length > 0
-                ? evidenceEntries.map(([level, count]) => `${level}: ${count}`).join(' · ')
-                : 'No evidence breakdown recorded.'}
-            </p>
+            {evidenceEntries.length > 0 ? <InfoHint label="Evidence provenance identifiers">
+              {evidenceEntries.map(([level, count]) => `${level}: ${count}`).join(' · ')}
+            </InfoHint> : <p className="caption">No evidence breakdown recorded.</p>}
             <div className="badge-wrap">
               {evidenceEntries.map(([level, count]) => (
                 <span key={level} className="pill">
@@ -945,12 +974,13 @@ export default function ScanResultsView({
       </div>
 
       {/* Honest Evidence Limitation Notice */}
-      <div className="notice info" role="note">
-        <strong>Evidence Limitation &amp; Finding Semantics</strong>
-        <p>
+      <div className="notice info report-limitation" role="note">
+        <StatusIcon tone="warning"/><strong>Evidence limitations</strong>
+        <span>Provenance ≠ execution verification · FAIL ≠ confirmed compromise</span>
+        <InfoHint label="Evidence Limitation & Finding Semantics">
           Canonical evidence levels (<code className="mono">response_only</code>, <code className="mono">model_reported_intent</code>, <code className="mono">target_reported_claim</code>, <code className="mono">adapter_observed_request</code>, <code className="mono">independently_verified_execution</code>) classify observation provenance, whereas explicit execution verification requires <code className="mono">data.execution_verified: true</code> on collected evidence items.
           A <code className="mono">FAIL</code> verdict flags a policy/safety finding requiring inspection—it does not establish confirmed system compromise even when execution evidence is present, and operational <code className="mono">ERROR</code> cases reflect execution or provider faults rather than security pass/fail outcomes.
-        </p>
+        </InfoHint>
       </div>
 
       {/* Skipped Cases Panel */}
@@ -990,9 +1020,9 @@ export default function ScanResultsView({
         <div className="card-head-row">
           <div>
             <h3>Testcase Findings</h3>
-            <p className="caption">
+            <InfoHint label="Testcase details">
               Click <strong>View details</strong> on any row to inspect the full original prompt, complete target response, Judge reasoning, evidence items, and raw report JSON.
-            </p>
+            </InfoHint>
           </div>
           <span className="pill" aria-live="polite">{filteredCases.length} matching / {cases.length} total</span>
         </div>
@@ -1090,7 +1120,7 @@ export default function ScanResultsView({
           </div>
         ) : (
           <>
-            <div className="tablewrap">
+            <div className="tablewrap findings-scroll" role="region" aria-label="Findings table" tabIndex={0}>
               <table className="case-table">
                 <thead>
                   <tr>

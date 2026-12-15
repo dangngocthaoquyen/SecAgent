@@ -263,7 +263,7 @@ describe('G15-P1 Frontend Stop/Cancel and Reload Recovery', () => {
     backendState = cancelledRec;
     await waitFor(
       () => {
-        expect(screen.getByText(/STEP 3 OF 3 · SCAN CANCELLED/i)).toBeInTheDocument();
+        expect(screen.getByText('Cancelled', {selector: '.results-header .badge'})).toBeInTheDocument();
       },
       { timeout: 3000 },
     );
@@ -276,7 +276,7 @@ describe('G15-P1 Frontend Stop/Cancel and Reload Recovery', () => {
     reloadStopping.unmount();
     render(<SecurityScanWizard initialRunId={RUN_ID} />);
     await waitFor(() => {
-      expect(screen.getByText(/STEP 3 OF 3 · SCAN CANCELLED/i)).toBeInTheDocument();
+      expect(screen.getByText('Cancelled', {selector: '.results-header .badge'})).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /Resume Scan/i })).toBeInTheDocument();
     });
   });

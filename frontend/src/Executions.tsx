@@ -9,6 +9,7 @@ import {
 } from "./api";
 import { Badge, Notice } from "./components";
 import DownloadReport from "./DownloadReport";
+import InfoHint from './InfoHint';
 import SavedRuns, { type HistoryTab, type SavedRunsSessionCache } from "./SavedRuns";
 
 export default function Executions({
@@ -142,7 +143,7 @@ export default function Executions({
       selectedDatasetAvailable={Boolean(summary)}
       selectedDatasetTotal={summary?.counts.recorded_execution_reports ?? 0}
       selectedDatasetCount={
-        data?.total ?? summary?.counts.recorded_execution_reports ?? 0
+        data?.total ?? summary?.counts.recorded_execution_reports ?? null
       }
       sessionCache={historyCache}
       onSessionCacheChange={onHistoryCacheChange}
@@ -153,15 +154,12 @@ export default function Executions({
       }}
       renderSelectedDataset={() => (
         <>
-          <div className="page-title">
-            <div>
-              <span className="eyebrow">SELECTED DATASET</span>
-              <h1>Execution results</h1>
-              <p>
+          <div className="section-title">
+              <h2>Selected Dataset</h2>
+              <InfoHint label="Selected dataset outcomes">
                 Historical security outcomes, kept separate from execution and
                 evidence status.
-              </p>
-            </div>
+              </InfoHint>
           </div>
 
           {snapshotLoading ? (

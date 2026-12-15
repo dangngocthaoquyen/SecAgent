@@ -248,7 +248,7 @@ describe('G10.2 Simplified Interrupted Generic Scan Resume UX', () => {
     mockBaseFetch({ runById: { [PARENT_RUN_ID]: completedRecord } });
     render(<SecurityScanWizard initialRunId={PARENT_RUN_ID} />);
     await waitFor(() => {
-      expect(screen.getByText(/Scan Results:/i)).toBeTruthy();
+      expect(screen.getByRole('heading', {name: 'Execution Report', level: 1})).toBeTruthy();
     });
     expect(screen.queryByRole('button', { name: 'Resume Scan' })).toBeNull();
   });
