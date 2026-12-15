@@ -662,7 +662,7 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
 
   // 1. Verify failed run renders STEP 3 OF 3 · SCAN FAILED (never SCAN COMPLETED or 100%) and preserves partial case
   const {unmount}=render(<SecurityScanWizard initialRunId={failedRunId}/>);
-  expect(await screen.findByText('STEP 3 OF 3 · SCAN FAILED')).toBeInTheDocument();
+  expect(await screen.findByText('Failed', {selector: '.results-header .badge'})).toBeInTheDocument();
   expect(screen.queryByText('STEP 3 OF 3 · SCAN COMPLETED')).not.toBeInTheDocument();
   expect(screen.getByText(/Scan FAILED \(33% · 1 of 3 ready cases executed\):/)).toBeInTheDocument();
   expect(screen.getByText(/persistence_integrity_failed/)).toBeInTheDocument();

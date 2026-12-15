@@ -236,7 +236,7 @@ describe("Execution detail and evidence semantics", () => {
     fireEvent.click(screen.getByRole("link", { name: "GH-WEB-001" }));
     await screen.findByRole("heading", { name: "GH-WEB-001" });
     fireEvent.click(screen.getByText("← Back to execution results"));
-    await screen.findByRole("heading", { name: "Execution results" });
+    await screen.findByRole("heading", { name: "Execution Results" });
     expect(screen.getByLabelText("Security verdict")).toHaveValue("FAIL");
     expect(
       fetcher.mock.calls.every(([url]) =>

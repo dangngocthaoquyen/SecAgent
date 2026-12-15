@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Summary } from "./api";
 import { Notice } from "./components";
+import InfoHint from './InfoHint';
 import Overview from "./Overview";
 import Executions from "./Executions";
 import type { SavedRunsSessionCache } from "./SavedRuns";
@@ -171,7 +172,8 @@ export default function App() {
           <div className="dataset-line">
             <span>
               Selected reporting dataset{" "}
-              {summary && <code>· {summary.snapshot_sha256.slice(0, 10)}</code>}
+              {summary && <code title={summary.snapshot_sha256}>· {summary.snapshot_sha256.slice(0, 10)}</code>}
+              {view === 'executions' && <InfoHint label="Reporting snapshot">Manifest reports are loaded when Reporting starts; click Reload API snapshot to refresh.</InfoHint>}
             </span>
             <button
               className="text-button"
@@ -184,9 +186,9 @@ export default function App() {
               Reload API snapshot
             </button>
           </div>
-          <p className="snapshot-help">
+          {view !== 'executions' && <p className="snapshot-help">
             Manifest reports are loaded when Reporting starts; click Reload API snapshot to refresh.
-          </p>
+          </p>}
           {(view === "executions" || view.startsWith("execution/")) && (
             <div hidden={view !== "executions"}>
               <Executions

@@ -1240,7 +1240,8 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
 
     // Opening an unrelated historical Run must NOT clear or overwrite the unresolved pendingSubmission
     rerender(<SecurityScanWizard initialRunId={unrelatedRunId} />);
-    expect(await screen.findByRole('heading', { name: /3 · Scan Results:/ })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Execution Report', level: 1 })).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Report metadata'));
     expect(screen.getByText(unrelatedRunId)).toBeInTheDocument();
     expect(JSON.parse(sessionStorage.getItem('secagent_pending_generic_submission') || 'null')?.submission_id).toBe(
       originalSubmissionId,
@@ -1261,7 +1262,7 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
     // Now allow Verify Submission Status to recover the original submission
     allowSubmissionRecovery = true;
     fireEvent.click(screen.getByRole('button', { name: 'Verify Submission Status' }));
-    expect(await screen.findByRole('heading', { name: /3 · Scan Results:/ })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Execution Report', level: 1 })).toBeInTheDocument();
     expect(await screen.findByText(recoveredRunId)).toBeInTheDocument();
     expect(sessionStorage.getItem('secagent_pending_generic_submission')).toBeNull();
     expect(screen.queryByRole('alert', { name: 'Pending Scan Submission Verification' })).not.toBeInTheDocument();

@@ -225,7 +225,7 @@ for (const width of [1536, 1024]) {
   test(`shared layout on Scan, Datasets and Results at ${width}px`, async ({page}, testInfo) => {
     await page.setViewportSize({width, height: 864});
     const calls = await mockWorkspace(page);
-    for (const [route, heading] of [['scan', 'New scan'], ['datasets', 'Datasets'], ['executions', 'Execution results']]) {
+    for (const [route, heading] of [['scan', 'New scan'], ['datasets', 'Datasets'], ['executions', 'Execution Results']]) {
       await page.goto(`/#${route}`);
       await expect(page.getByRole('heading', {name: heading, exact: true, level: 1})).toBeVisible();
       if (route === 'datasets') await expect(page.getByText('Synthetic research boundary cases')).toBeVisible();

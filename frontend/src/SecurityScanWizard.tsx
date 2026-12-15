@@ -1410,6 +1410,8 @@ export default function SecurityScanWizard({
  const isRunningWorkflow=Boolean(workflowSnapshot&&!TERMINAL_WORKFLOW_STATUSES.has(workflowSnapshot.status));
  const isRunningRecord=Boolean(runRecord&&(!TERMINAL_RUN_STATUSES.has(runRecord.status??'completed')||Boolean(runRecord.lineage_summary?.active_lineage_run_id)));
  const isAnyActiveInStep3=isRunningRecord||isRunningWorkflow;
+ // Presentation only: a loaded terminal record opened by ID is a historical report.
+ const historicalReport=Boolean(initialRunId&&step===3&&runRecord?.status&&TERMINAL_RUN_STATUSES.has(runRecord.status)&&runRecord.generic_run_id===activeRunId&&!isAnyActiveInStep3);
  const hasUnresolvedSubmission=Boolean(pendingSubmission);
  const isSubmissionLocked=busy||hasUnresolvedSubmission;
 
@@ -1458,13 +1460,13 @@ export default function SecurityScanWizard({
   <div className="detail-page scan-wizard-page">
    <div className="page-title">
     <div>
-      <h1>New scan</h1>
+      <h1>{historicalReport?'Execution Report':'New scan'}</h1>
     </div>
-    <div className="scan-stepper" role="navigation" aria-label="Scan steps">
+    {!historicalReport&&<div className="scan-stepper" role="navigation" aria-label="Scan steps">
       <span className={`step-badge ${step===1?'active':step>1?'done':''}`} aria-current={step===1?'step':undefined}>Setup</span>
       <span className={`step-badge ${step===2?'active':step>2?'done':''}`} aria-current={step===2?'step':undefined}>Preview</span>
       <span className={`step-badge ${step===3?'active':''}`} aria-current={step===3?'step':undefined}>{isAnyActiveInStep3?'Progress':'Results'}</span>
-    </div>
+    </div>}
    </div>
 
    {!canOperatorAct&&(
@@ -2126,6 +2128,7 @@ export default function SecurityScanWizard({
       />
      )}
      <ScanResultsView
+      historicalReport={historicalReport}
       runRecord={runRecord}
       localSingleUser={localSingleUser}
       secret={secret}

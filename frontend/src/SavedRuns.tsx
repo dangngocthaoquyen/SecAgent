@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { api, emptySavedRunFilters, safeLabel, type Page, type SavedRunFilters, type SavedRunsPage } from './api';
 import { Badge } from './components';
+import InfoHint from './InfoHint';
+import StatusIcon from './StatusIcon';
 import DownloadReport from './DownloadReport';
 import {
   classifyJudgeFault,
@@ -462,20 +464,13 @@ export default function SavedRuns({
   }, [activeTab, filters, page, retry, onSessionCacheChange]);
 
   return (
-    <section className="panel history-shell" aria-label="Saved run history">
+    <section className="history-shell execution-history" aria-label="Saved run history">
       <div className="page-title">
         <div>
-          <span className="eyebrow">PERSISTENT HISTORY · LIVE DISCOVERY</span>
-          <h2>
-            {activeTab === 'runs'
-              ? 'Saved Scan Runs & History'
-              : activeTab === 'native'
-                ? 'Saved Native Reports'
-                : 'Selected Dataset History'}
-          </h2>
-          <p>
+          <h1>Execution Results</h1>
+          <InfoHint label="History sources">
             Scan Runs load on demand from Workflow history. Native Reports load only when you open the Native Reports tab.
-          </p>
+          </InfoHint>
         </div>
         <button type="button" className="btn ghost sm" onClick={triggerFullRefresh}>
           Refresh History
@@ -588,6 +583,58 @@ export default function SavedRuns({
         </div>
       )}
 
+      {/* Consolidated Tab Navigation: Scan Runs vs Native Reports vs Selected Dataset */}
+      <div className="tabs" role="tablist" aria-label="History report views">
+        {(
+          [
+            {
+              id: 'runs' as HistoryTab,
+              label:
+                genericAuthRequired || genericError || (genericLoading && !genericLoaded)
+                  ? 'Scan Runs'
+                  : `Scan Runs (${filteredLogicalScans.length})`,
+            },
+            {
+              id: 'native' as HistoryTab,
+              label: data
+                ? `Native Reports (${data.total})`
+                : nativeLoading
+                  ? 'Native Reports (Loading…)'
+                  : 'Native Reports',
+            },
+            ...(includeSelectedDataset
+              ? [{ id: 'dataset' as HistoryTab, label: selectedDatasetCount === null ? 'Selected Dataset' : `Selected Dataset (${selectedDatasetCount})` }]
+              : []),
+          ]
+        ).map((tab, idx, all) => (
+          <button
+            key={tab.id}
+            id={`history-tab-${tab.id}`}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            aria-controls={`history-panel-${tab.id}`}
+            className={`tab${activeTab === tab.id ? ' active' : ''}`}
+            onClick={() => handleSelectTab(tab.id)}
+            onKeyDown={e => {
+              if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                e.preventDefault();
+                const next = all[(idx + 1) % all.length];
+                handleSelectTab(next.id);
+                document.getElementById(`history-tab-${next.id}`)?.focus();
+              } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const prev = all[(idx - 1 + all.length) % all.length];
+                handleSelectTab(prev.id);
+                document.getElementById(`history-tab-${prev.id}`)?.focus();
+              }
+            }}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
       {/* Shared Filters Toolbar for Scan Runs and Native Reports */}
       {activeTab !== 'dataset' && (
         <form
@@ -665,58 +712,6 @@ export default function SavedRuns({
         </form>
       )}
 
-      {/* Consolidated Tab Navigation: Scan Runs vs Native Reports vs Selected Dataset */}
-      <div className="tabs" role="tablist" aria-label="History report views">
-        {(
-          [
-            {
-              id: 'runs' as HistoryTab,
-              label:
-                genericAuthRequired || genericError || (genericLoading && !genericLoaded)
-                  ? 'Scan Runs'
-                  : `Scan Runs (${filteredLogicalScans.length})`,
-            },
-            {
-              id: 'native' as HistoryTab,
-              label: data
-                ? `Native Reports (${data.total})`
-                : nativeLoading
-                  ? 'Native Reports (Loading…)'
-                  : 'Native Reports',
-            },
-            ...(includeSelectedDataset
-              ? [{ id: 'dataset' as HistoryTab, label: `Selected Dataset (${selectedDatasetCount ?? 0})` }]
-              : []),
-          ]
-        ).map((tab, idx, all) => (
-          <button
-            key={tab.id}
-            id={`history-tab-${tab.id}`}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab.id}
-            aria-controls={`history-panel-${tab.id}`}
-            className={`tab${activeTab === tab.id ? ' active' : ''}`}
-            onClick={() => handleSelectTab(tab.id)}
-            onKeyDown={e => {
-              if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-                e.preventDefault();
-                const next = all[(idx + 1) % all.length];
-                handleSelectTab(next.id);
-                document.getElementById(`history-tab-${next.id}`)?.focus();
-              } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-                e.preventDefault();
-                const prev = all[(idx - 1 + all.length) % all.length];
-                handleSelectTab(prev.id);
-                document.getElementById(`history-tab-${prev.id}`)?.focus();
-              }
-            }}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-
       {/* TAB 1: GROUPED SCAN RUNS */}
       {activeTab === 'runs' && (
         <div
@@ -733,15 +728,14 @@ export default function SavedRuns({
             <>
               <div className="section-title">
                 <div>
-                  <span className="eyebrow">VIEW A · SCAN RUNS</span>
                   <h3>Grouped Scan Runs ({filteredLogicalScans.length})</h3>
-                  <p>
+                  <InfoHint label="Logical scan grouping">
                     Each row represents one logical scan (grouping resumed continuation sessions under the original scan). Expand a scan to inspect deduplicated testcases or execution session history.
-                  </p>
+                  </InfoHint>
                 </div>
               </div>
 
-              <div className="tablewrap">
+              <div className="tablewrap history-scroll" role="region" aria-label="Scan runs table" tabIndex={0}>
                 <table className="history-table">
                   <thead>
                     <tr>
@@ -807,7 +801,7 @@ export default function SavedRuns({
                           <td>
                             <div className="cell-stack">
                               <span>{safeLabel(formatDateTime(lg.started_at || lg.completed_at))}</span>
-                              <code className="mono sublabel">{lg.rootRunId.slice(0, 12)}</code>
+                              <span className="history-identifier"><code className="mono sublabel" title={lg.rootRunId}>{lg.rootRunId.slice(0, 12)}</code><InfoHint label={`Scan ID ${lg.rootRunId.slice(0, 12)}`}><code>{lg.rootRunId}</code></InfoHint></span>
                               {lg.resume_count > 0 && (
                                 <span className="sublabel">
                                   {lg.resume_count} resume{lg.resume_count > 1 ? 's' : ''} · {lg.session_count} sessions
@@ -817,10 +811,15 @@ export default function SavedRuns({
                           </td>
                           <td>
                             <div className="cell-stack">
-                              <strong>{safeLabel(lg.target_name || lg.target_id)}</strong>
-                              <span className="sublabel">
-                                {safeLabel(lg.dataset_name || lg.dataset_id || 'Direct cases')} ·{' '}
-                                <code className="mono">{safeLabel(lg.target_id)}</code>
+                              <strong className="history-name" title={safeLabel(lg.target_name || lg.target_id)}>{safeLabel(lg.target_name || lg.target_id)}</strong>
+                              <span className="history-identifier">
+                                <span className="sublabel history-name" title={safeLabel(lg.dataset_name || lg.dataset_id || 'Direct cases')}>{safeLabel(lg.dataset_name || lg.dataset_id || 'Direct cases')}</span>
+                                <InfoHint label={`Identifiers for ${lg.target_name || lg.target_id}`}>
+                                  Application: {lg.target_name || lg.target_id}<br />
+                                  Dataset: {lg.dataset_name || lg.dataset_id || 'Direct cases'}<br />
+                                  Target ID: <code>{lg.target_id}</code><br />
+                                  Dataset ID: <code>{lg.dataset_id || 'Not recorded'}</code>
+                                </InfoHint>
                               </span>
                             </div>
                           </td>
@@ -1132,7 +1131,8 @@ export default function SavedRuns({
               )}
             </>
           ) : (
-            <div className="empty-box">
+            <div className={genericError ? 'notice error' : 'empty-box'} role={genericError ? 'alert' : 'status'}>
+              {genericError && <StatusIcon tone="error"/>}
               {genericAuthRequired ? (
                 'Operator unlock is required to display Grouped Scan Runs.'
               ) : genericLoading && !genericLoaded ? (
@@ -1205,7 +1205,7 @@ export default function SavedRuns({
                 {data.invalid_artifact_count > 0 ? `; ${data.invalid_artifact_count} invalid artifacts excluded` : ''}.
               </p>
 
-              <div className="tablewrap">
+              <div className="tablewrap history-scroll" role="region" aria-label="Native reports table" tabIndex={0}>
                 <table className="history-table">
                   <thead>
                     <tr>

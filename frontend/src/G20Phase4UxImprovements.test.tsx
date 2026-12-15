@@ -465,7 +465,7 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
     vi.spyOn(testingApi, 'getGenericRun').mockResolvedValue(v3Run);
 
     render(<SavedRuns secret="" />);
-    expect(await screen.findByText('Saved Scan Runs & History')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', {name: 'Execution Results'})).toBeInTheDocument();
     expect(screen.getByText('v3')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'View Cases' }));
@@ -476,7 +476,7 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
     // Verify dynamic heading change & keyboard switching on History tabs
     const runsTab = screen.getByRole('tab', { name: /Scan Runs \(1\)/ });
     fireEvent.keyDown(runsTab, { key: 'ArrowRight' });
-    expect(await screen.findByText('Saved Native Reports')).toBeInTheDocument();
+    expect(await screen.findByRole('tab', {name: /Native Reports/})).toBeInTheDocument();
 
     // Ensure TestcaseDetailDrawer directly mounts without regressions
     render(
