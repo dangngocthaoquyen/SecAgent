@@ -1268,6 +1268,7 @@ export default function ScanResultsView({
         runRecord={runRecord}
         onClose={() => setSelectedCase(null)}
         returnFocusTo={lastTriggerRef.current}
+        historicalDegraded={evalMetrics.isHistoricalV2 && evalMetrics.technicalFailureCount > 0}
       />
     </section>
   );

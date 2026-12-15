@@ -80,7 +80,12 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 1536, height: 86
 for (const scenario of ['loading', 'empty', 'error']) test(`history ${scenario} is explicit`, async ({ page }) => {
   const unexpected = await mockReports(page, scenario); await page.goto('/#executions');
   if (scenario === 'loading') await expect(page.getByText(/Loading.*Scan Runs/i).first()).toBeVisible();
-  if (scenario === 'empty') await expect(page.getByText(/No.*scan runs/i).first()).toBeVisible();
+  if (scenario === 'empty') {
+    // Wait for the existing available-dataset fallback before selecting the empty source.
+    await expect(page.getByRole('tab', {name:/Selected Dataset/})).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('tab', {name:'Scan Runs (0)', exact:true}).click();
+    await expect(page.getByText(/No.*scan runs/i).first()).toBeVisible();
+  }
   if (scenario === 'error') {
     // Existing fallback selects the available reporting dataset; inspect the failed source explicitly.
     await expect(page.getByText('Workflow API unavailable').first()).toBeVisible();

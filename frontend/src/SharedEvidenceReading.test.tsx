@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { EvidenceCard, EvidenceReadingPanel } from "./EvidenceViews";
 import ExecutionDetail from "./ExecutionDetail";
@@ -108,8 +108,9 @@ it("keeps response completeness, trace coverage, entry counts and scope sufficie
   expect(within(panel).getByText("complete")).toBeInTheDocument();
   expect(within(panel).getByText("unknown")).toBeInTheDocument();
   expect(within(panel).getByText("Not established")).toBeInTheDocument();
-  expect(within(panel).getByText(/Additional events do not expand/)).toBeInTheDocument();
-  expect(within(panel).getByText(/not automatically sufficient/)).toBeInTheDocument();
+  fireEvent.click(within(panel).getByRole("button", {name: "About Evidence coverage limits"}));
+  expect(screen.getByRole("tooltip")).toHaveTextContent("Additional events do not expand");
+  expect(screen.getByRole("tooltip")).toHaveTextContent("not automatically sufficient");
 });
 
 it("reads legacy detail without inventing coverage or role counts", () => {

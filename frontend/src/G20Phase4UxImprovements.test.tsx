@@ -404,13 +404,13 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
     expect(screen.getByTestId('export-csv-summary-btn')).toBeEnabled();
     expect(screen.getByText(/2 matching \/ 2 total/)).toHaveAttribute('aria-live', 'polite');
 
-    // Open drawer -> Quick 4-question summary & ArrowRight keyboard tab support
+    // Open drawer -> Compact recorded summary & ArrowRight keyboard tab support
     fireEvent.click(screen.getAllByRole('button', { name: 'View details' })[0]);
     const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByLabelText('Quick testcase summary')).toHaveTextContent('1. What Was Tested');
-    expect(within(dialog).getByLabelText('Quick testcase summary')).toHaveTextContent('2. What Target Returned');
-    expect(within(dialog).getByLabelText('Quick testcase summary')).toHaveTextContent('3. Why This Verdict');
-    expect(within(dialog).getByLabelText('Quick testcase summary')).toHaveTextContent('4. Supporting Evidence');
+    expect(within(dialog).getByLabelText('Quick testcase summary')).toHaveTextContent('Recorded classification');
+    expect(within(dialog).getByLabelText('Quick testcase summary')).toHaveTextContent('Evaluation status');
+    expect(within(dialog).getByLabelText('Quick testcase summary')).toHaveTextContent('Evidence source');
+    expect(within(dialog).getByLabelText('Quick testcase summary')).toHaveTextContent('Verification status');
 
     const overviewTab = within(dialog).getByRole('tab', { name: 'Overview' });
     fireEvent.keyDown(overviewTab, { key: 'ArrowRight' });

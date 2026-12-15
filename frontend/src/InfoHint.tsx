@@ -10,6 +10,7 @@ export default function InfoHint({label, children, showLabel = false, descriptio
   const timer = useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const pinned = useRef(false);
   const [open, setOpen] = useState(false);
+  const [portalHost, setPortalHost] = useState<HTMLElement | null>(null);
   const [position, setPosition] = useState({left: 12, top: 12});
   const cancelClose = () => clearTimeout(timer.current);
   const close = () => { cancelClose(); pinned.current = false; setOpen(false); };
@@ -20,15 +21,19 @@ export default function InfoHint({label, children, showLabel = false, descriptio
     }, 120);
   };
   useEffect(() => () => clearTimeout(timer.current), []);
+  useLayoutEffect(() => {
+    // Keep help in the native modal's top layer and accessibility subtree.
+    setPortalHost(button.current?.closest('dialog') ?? document.body);
+  }, []);
   useEffect(() => {
     if (!open) return;
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); close(); } };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); close(); } };
     const outside = (event: PointerEvent) => {
       if (!button.current?.contains(event.target as Node) && !popup.current?.contains(event.target as Node)) close();
     };
-    document.addEventListener('keydown', escape);
+    document.addEventListener('keydown', escape, true);
     document.addEventListener('pointerdown', outside);
-    return () => { document.removeEventListener('keydown', escape); document.removeEventListener('pointerdown', outside); };
+    return () => { document.removeEventListener('keydown', escape, true); document.removeEventListener('pointerdown', outside); };
   }, [open]);
   useLayoutEffect(() => {
     if (!open) return;
@@ -56,7 +61,7 @@ export default function InfoHint({label, children, showLabel = false, descriptio
       onClick={() => { cancelClose(); if (pinned.current) close(); else { pinned.current = true; setOpen(true); } }}>
       <span aria-hidden="true">i</span>
     </button>
-    {createPortal(<span ref={popup} id={id} role="tooltip" hidden={!open} className="info-hint-popup" style={position}
-      onMouseEnter={cancelClose} onMouseLeave={leave}>{children}</span>, document.body)}
+    {portalHost && createPortal(<span ref={popup} id={id} role="tooltip" hidden={!open} className="info-hint-popup" style={position}
+      onMouseEnter={cancelClose} onMouseLeave={leave}>{children}</span>, portalHost)}
   </span>;
 }
