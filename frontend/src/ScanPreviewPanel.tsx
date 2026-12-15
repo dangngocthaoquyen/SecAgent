@@ -1,5 +1,6 @@
 import { formatCaseAsiCategory } from './scanFormatters';
 import { type DatasetEnvelope, type GenericRunPreview } from './testingApi';
+import StatusIcon from './StatusIcon';
 
 export interface ScanPreviewPanelProps {
   preview: GenericRunPreview;
@@ -92,7 +93,7 @@ export default function ScanPreviewPanel({
         <span>{preview.ready_count} ready / {preview.blocked_count + preview.unsupported_count} skipped</span>
         <span>{targetBudget} target · {judgeBudget} judge calls</span>
       </div>
-      {stale && <div className="notice warn" role="alert">Preview outdated. <button type="button" className="btn ghost sm" disabled={isLocked} onClick={onRetry}>Retry preview</button></div>}
+      {stale && <div className="notice warn" role="alert"><StatusIcon tone="warning"/>Preview outdated. <button type="button" className="btn ghost sm" disabled={isLocked} onClick={onRetry}>Retry preview</button></div>}
 
       <details className="scan-preview-details">
         <summary>Scan details</summary>
@@ -121,7 +122,7 @@ export default function ScanPreviewPanel({
       </div>
 
       <div className="split preflight-grid">
-        <section className="card">
+        <section className="scan-form-section">
           <div className="card-head-row">
             <h3>Execution Configuration</h3>
             <span className={`pill ${scanMode === 'offline' ? 'ok' : ''}`}>
@@ -181,11 +182,11 @@ export default function ScanPreviewPanel({
           </div>
         </section>
 
-        <section className="card">
+        <section className="scan-form-section">
           <div className="card-head-row">
             <h3>Preflight Checks &amp; ASI Distribution</h3>
             <span className={`pill ${preview.blocker ? 'fail' : 'ok'}`}>
-              {preview.blocker ? 'Action Required' : 'Preflight Clear'}
+              <StatusIcon tone={preview.blocker?'error':'ready'}/>{preview.blocker ? 'Action Required' : 'Preflight Clear'}
             </span>
           </div>
 
@@ -259,7 +260,7 @@ export default function ScanPreviewPanel({
 
       {activeTargetConflict && (
         <div className="notice warn" role="alert" data-testid="preview-target-conflict-banner">
-          <strong>Target busy:</strong> <code>{activeTargetConflict.target_id}</code>
+          <StatusIcon tone="warning"/><strong>Target busy:</strong> <code>{activeTargetConflict.target_id}</code>
           {(activeTargetConflict.workflow_id || activeTargetConflict.run_id) && onOpenActiveConflict && (
             <div style={{ marginTop: '0.5rem' }}>
               <button
@@ -277,7 +278,7 @@ export default function ScanPreviewPanel({
       {preview.blocker && (
         <div className="notice error" role="alert">
           <strong>
-            Preflight Blocker: <code>{preview.blocker}</code>
+            <StatusIcon tone="error"/>Preflight Blocker: <code>{preview.blocker}</code>
           </strong>
           <p>
             {preview.blocker === 'policy_review_required'
@@ -373,7 +374,7 @@ export default function ScanPreviewPanel({
                     <td><span className="pill">{formatCaseAsiCategory(item.asi_code || item.category)}</span></td>
                     <td>
                       <span className={`pill ${item.status === 'ready' ? 'ok' : item.status === 'blocked' ? 'fail' : 'warn'}`}>
-                        {item.status}
+                        <StatusIcon tone={item.status==='ready'?'ready':item.status==='blocked'?'error':'warning'}/>{item.status}
                       </span>
                     </td>
                     <td className="caption">{item.reason || 'Ready'}</td>
@@ -391,7 +392,7 @@ export default function ScanPreviewPanel({
       <div className="scan-preview-actions">
         {preview.context_revision_mismatch && (
           <details className="scan-preview-context" data-testid="context-reassessment-warning">
-            <summary>Context changed</summary>
+            <summary><StatusIcon tone="warning"/>Context changed</summary>
             <code>{preview.generation_context_revision_sha256}</code> → <code>{(preview.evaluation_context_revisions || []).join(', ') || 'unavailable'}</code>
           </details>
         )}

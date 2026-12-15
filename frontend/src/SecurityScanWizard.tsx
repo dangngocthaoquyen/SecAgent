@@ -2,6 +2,8 @@ import {useCallback,useEffect,useMemo,useRef,useState,type ChangeEvent} from 're
 import GenerateAndRunPrepPanel from './GenerateAndRunPrepPanel';
 import ScanPreviewPanel from './ScanPreviewPanel';
 import ScanResumePanel from './ScanResumePanel';
+import InfoHint from './InfoHint';
+import StatusIcon from './StatusIcon';
 import {
  BudgetUsage,
  CurrentTestcase,
@@ -1477,10 +1479,10 @@ export default function SecurityScanWizard({
     </section>
    )}
 
-   {error&&<div className="notice error" role="alert"><strong>Scan Notice:</strong> {error}</div>}
+   {error&&<div className="notice error" role="alert"><StatusIcon tone="error"/><strong>Scan Notice:</strong> {error}</div>}
    {pendingSubmission&&(
     <section className="panel notice warn" role="alert" aria-label="Pending Scan Submission Verification">
-     <strong>Submission Verification Required:</strong>{' '}
+     <StatusIcon tone="warning"/><strong>Submission Verification Required:</strong>{' '}
      A scan submission (ID: <code className="mono">{pendingSubmission.submission_id}</code>) for Target <strong>{pendingSubmission.target_name}</strong> (<code className="mono">{pendingSubmission.target_id}</code>) and Dataset <strong>{pendingSubmission.dataset_name}</strong> ({pendingSubmission.ready_count} ready cases, mode: <code className="mono">{pendingSubmission.mode.toUpperCase()}</code>) was initiated before the browser reloaded or lost connection.
      <p style={{marginTop:'0.5rem'}}>
       {verifyingSubmission
@@ -1534,7 +1536,7 @@ export default function SecurityScanWizard({
      {anyActiveExecution&&(
       <div className="notice warn" role="status" data-testid="scan-active-target-banner" style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:12,flexWrap:'wrap',marginBottom:'0.85rem'}}>
        <div>
-        <strong>Active Scan in Progress on Target <code className="mono">{anyActiveExecution.target_id}</code>:</strong>{' '}
+        <StatusIcon tone="warning"/><strong>Active Scan in Progress on Target <code className="mono">{anyActiveExecution.target_id}</code>:</strong>{' '}
         {anyActiveExecution.workflow_id
          ?<>Workflow <code className="mono">{anyActiveExecution.workflow_id}</code></>
          :anyActiveExecution.run_id
@@ -1560,7 +1562,7 @@ export default function SecurityScanWizard({
      )}
 
      {/* Shared Target Agent Selector */}
-     <div className="card" style={{marginBottom:'0.9rem'}}>
+     <div className="scan-form-section scan-target-section">
       <div className="card-head-row">
        <h3>Target Agent</h3>
        <a className="btn ghost sm" href="#targets">Add or Edit Target →</a>
@@ -1627,8 +1629,8 @@ export default function SecurityScanWizard({
      <div
       role="tablist"
       aria-label="Choose Test Source"
+      className="scan-source-tabs"
       data-testid="unified-test-source-selector"
-      style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(210px, 1fr))',gap:10,marginBottom:'0.95rem'}}
      >
       {([
         {id:'ai_generate' as TestSource,title:'Generate tests',desc:'Create and run new cases'},
@@ -1661,14 +1663,6 @@ export default function SecurityScanWizard({
            document.getElementById(`source-tab-${prev.id}`)?.focus();
           }
          }}
-         style={{
-          textAlign:'left',
-          whiteSpace:'normal',
-          padding:12,
-          borderRadius:10,
-          border:active?'2px solid var(--teal)':'1px solid var(--line)',
-          background:active?'var(--teal-soft)':'var(--surface)',
-         }}
         >
          <div style={{fontWeight:700}}>{src.title}</div>
          <div style={{fontSize:12,color:'var(--muted)',marginTop:4,fontWeight:400}}>{src.desc}</div>
@@ -1680,7 +1674,7 @@ export default function SecurityScanWizard({
      {/* Source 1: AI Generate New Testcases */}
      {testSource==='ai_generate'&&(
       <div
-       className="card"
+       className="scan-source-content"
        id="source-panel-ai_generate"
        role="tabpanel"
        aria-labelledby="source-tab-ai_generate"
@@ -1728,7 +1722,7 @@ export default function SecurityScanWizard({
      {/* Source 2: Use Existing Dataset */}
      {testSource==='existing_dataset'&&(
       <div id="source-panel-existing_dataset" role="tabpanel" aria-labelledby="source-tab-existing_dataset">
-       <div className="card">
+       <div className="scan-form-section">
         <div className="card-head-row">
          <div>
           <h3 style={{margin:0}}>Test Set Selection</h3>
@@ -1814,6 +1808,7 @@ export default function SecurityScanWizard({
        </div>
 
        <div className={`pill ${piJudgeReady&&judgeSetupReason!=='credential_missing'?'ok':'warn'}`} role="note" style={{marginTop:'0.9rem'}}>
+        <StatusIcon tone={piJudgeReady&&judgeSetupReason!=='credential_missing'?'ready':'warning'}/>
         {piJudgeReady&&judgeSetupReason!=='credential_missing'
          ?'Judge ready'
          :judgeSetupReason==='credential_missing'
@@ -1846,7 +1841,7 @@ export default function SecurityScanWizard({
      {/* Source 3: Inline Import Testcases */}
      {testSource==='import_dataset'&&(
       <div
-       className="card"
+       className="scan-source-content"
        id="source-panel-import_dataset"
        role="tabpanel"
        aria-labelledby="source-tab-import_dataset"
@@ -1855,9 +1850,9 @@ export default function SecurityScanWizard({
        <div className="card-head-row">
         <div>
          <h3 style={{margin:0}}>Import Testcase File</h3>
-         <p id="inline-import-help" className="caption" style={{margin:'4px 0 0'}}>
+         <div className="hint-row"><InfoHint label="Import formats" descriptionId="inline-import-help" showLabel>
           Upload a SecAgent JSON envelope or Promptfoo export (max 5 MB, up to 100 cases). The imported Test Set is selected automatically for Scan Preview.
-         </p>
+         </InfoHint></div>
         </div>
         <a className="btn ghost sm" href="#datasets">Open Dataset Library →</a>
        </div>
@@ -1875,7 +1870,7 @@ export default function SecurityScanWizard({
         {importBusy&&<span className="caption">Validating file…</span>}
        </div>
        {importPreview&&(
-        <div className="panel" data-testid="inline-import-preview" style={{marginTop:'0.75rem',padding:12}}>
+        <div className="scan-form-section" data-testid="inline-import-preview">
          <strong>Validated Preview: {importPreview.name}</strong>
          <p className="caption" style={{margin:'4px 0'}}>
           Source: <code>{importPreview.source_tool}</code> · Cases: <strong>{importPreview.total_testcases}</strong> · SHA-256: <code>{importPreview.file_sha256.slice(0,12)}</code>
@@ -1893,7 +1888,7 @@ export default function SecurityScanWizard({
       </div>
      )}
 
-     <details className="target-advanced" style={{marginTop:'1rem'}} aria-label="Recover or open saved Scan Run">
+     <details className="target-advanced scan-saved-runs" aria-label="Recover or open saved Scan Run">
       <summary>Open or Recover a Saved Generic Scan Run ({savedRuns.length} saved)</summary>
       <div className="inline-row" style={{marginTop:'0.6rem'}}>
        <label htmlFor="recover-run-id-input">Generic Run ID
@@ -1910,8 +1905,9 @@ export default function SecurityScanWizard({
        </button>
       </div>
       {savedRuns.length>0&&(
-       <div className="tablewrap" style={{marginTop:'0.65rem'}}>
+       <div className="tablewrap scan-history-scroll" tabIndex={0} role="region" aria-label="Saved scan runs table">
         <table className="history-table">
+         <colgroup><col style={{width:'17%'}}/><col style={{width:'23%'}}/><col style={{width:'9%'}}/><col style={{width:'8%'}}/><col style={{width:'22%'}}/><col style={{width:'10%'}}/><col style={{width:'11%'}}/></colgroup>
          <thead>
           <tr>
            <th>Run ID</th>
@@ -1926,8 +1922,8 @@ export default function SecurityScanWizard({
          <tbody>
           {savedRuns.slice(0,10).map(sr=>(
            <tr key={sr.generic_run_id}>
-            <td><code className="mono">{sr.generic_run_id}</code></td>
-            <td>{sr.target_name} (<code className="mono">{sr.target_id}</code>)</td>
+            <td><code className="mono scan-identifier" title={sr.generic_run_id}>{sr.generic_run_id}</code></td>
+            <td><strong className="scan-identifier" title={sr.target_name}>{sr.target_name}</strong><code className="mono scan-identifier sublabel" title={sr.target_id}>{sr.target_id}</code></td>
             <td><code className="mono">{sr.mode.toUpperCase()}</code></td>
             <td>{sr.executed_cases} / {sr.selected_cases}</td>
             <td>

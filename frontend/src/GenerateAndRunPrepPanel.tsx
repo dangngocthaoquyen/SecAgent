@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TargetPreset } from './testingApi';
 import GeneratorConfigForm from './GeneratorConfigForm';
+import StatusIcon from './StatusIcon';
 import {
   GeneratorApiError,
   SUPPORTED_ASI_CODES,
@@ -441,7 +442,7 @@ export default function GenerateAndRunPrepPanel({
           }}
         >
           <div style={{ fontSize: 13 }}>
-            <strong>Target busy:</strong> <code>{activeTargetConflict.target_id}</code>
+            <StatusIcon tone="warning"/><strong>Target busy:</strong> <code>{activeTargetConflict.target_id}</code>
           </div>
           {(activeTargetConflict.workflow_id || activeTargetConflict.run_id) && (
             <button
@@ -481,13 +482,12 @@ export default function GenerateAndRunPrepPanel({
       {/* Execution Preflight */}
       <section
         aria-label="Execution and authorization contract"
-        className="panel"
-        style={{ marginTop: 14, padding: 14 }}
+        className="scan-form-section scan-execution-preflight"
       >
         <h3 style={{ marginTop: 0 }}>Execution Preflight</h3>
         <div style={{ display: 'grid', gap: 10 }}>
           <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <label className="scan-evaluation-mode">
               <span>Evaluation Mode</span>
               <select
                 aria-label="Planned evaluation mode"
@@ -511,6 +511,7 @@ export default function GenerateAndRunPrepPanel({
                   color: judgeStatus.judge_ready ? 'var(--pass, #0f766e)' : 'var(--fail, #b91c1c)',
                 }}
               >
+                <StatusIcon tone={judgeStatus.judge_ready?'ready':'error'}/>
                 Judge:{' '}
                 {judgeStatus.judge_ready
                   ? `Ready (${judgeStatus.provider ?? 'judge'} / ${judgeStatus.model ?? 'default'})`
@@ -544,7 +545,7 @@ export default function GenerateAndRunPrepPanel({
                 fontSize: 13,
               }}
             >
-              <strong>Judge unavailable:</strong>{' '}
+              <StatusIcon tone="error"/><strong>Judge unavailable:</strong>{' '}
               {judgeStatus.reason === 'credential_missing'
                 ? 'Credentials missing.'
                 : `${judgeStatus.reason}.`}
@@ -694,16 +695,18 @@ export default function GenerateAndRunPrepPanel({
                       : 'var(--muted)',
             }}
           >
+            {readinessSummary.tone!=='neutral'&&(readinessSummary.tone==='ok'||readinessSummary.tone==='warn'||readinessSummary.tone==='fail')&&<StatusIcon tone={readinessSummary.tone==='ok'?'ready':readinessSummary.tone==='warn'?'warning':'error'}/>}
             {readinessSummary.label}
           </span>
-          {countError && <span style={{ color: 'var(--fail)', fontSize: 13 }}>{countError}</span>}
           {!isTargetReviewed && selectedTarget && (
             <span style={{ color: 'var(--fail)', fontSize: 13 }}>
+              <StatusIcon tone="error"/>
               Review and authorize this Target before starting live Generate &amp; Run.
             </span>
           )}
           {hasReadinessBlocker && (
             <span style={{ color: 'var(--fail)', fontSize: 13 }}>
+              <StatusIcon tone="error"/>
               One or more selected ASIs are blocked by readiness; resolve blockers before running.
             </span>
           )}
