@@ -2854,3 +2854,60 @@ dialog.detail-drawer::backdrop {
     grid-column: 1 / -1;
   }
 }
+
+.scan-preview-summary,
+.live-stage-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: baseline;
+}
+.scan-preview-summary {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+}
+.scan-preview-summary > span + span::before {
+  content: "·";
+  margin-right: 18px;
+  color: var(--muted);
+}
+.scan-preview-details > summary,
+.scan-preview-context > summary,
+.scan-setup-details > summary,
+.scan-progress-details > summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.scan-preview-details[open] {
+  padding-bottom: 8px;
+}
+.scan-preview-actions {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.scan-compact-note {
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+.live-stage-grid > div {
+  min-width: 125px;
+  display: grid;
+  gap: 4px;
+}
+.live-stage-grid span {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.live-stage-grid strong {
+  font-size: 1rem;
+}
+@media (max-width: 600px) {
+  .scan-preview-summary > span + span::before { content: none; }
+  .scan-preview-actions { justify-content: flex-start; }
+  .live-stage-grid > div { min-width: calc(50% - 12px); }
+}

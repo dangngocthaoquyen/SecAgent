@@ -506,11 +506,11 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
     await waitFor(() => expect(continueBtn).toBeEnabled());
     fireEvent.click(continueBtn);
 
-    await screen.findByRole('heading', { name: '2 · Scan Preview' });
+    await screen.findByRole('heading', { name: 'Scan preview' });
     expect(previewCalls).toBe(1);
 
     expect(screen.queryByLabelText(/I authorize SecAgent to run this/)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Start Offline Evaluation' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start offline evaluation' }));
 
     await waitFor(() => expect(startCalls).toBe(1));
     const pendingBefore = sessionStorage.getItem('secagent_pending_generic_submission');
@@ -1194,11 +1194,11 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
     await waitFor(() => expect(continueBtn).toBeEnabled());
     fireEvent.click(continueBtn);
 
-    await screen.findByRole('heading', { name: '2 · Scan Preview' });
+    await screen.findByRole('heading', { name: 'Scan preview' });
     expect(previewCalls).toBe(1);
 
     expect(screen.queryByLabelText(/I authorize SecAgent to run this/)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Start Offline Evaluation' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start offline evaluation' }));
 
     // Wait for startScan to fail after 3 automatic recovery checks and leave pendingSubmission unresolved with busy=false
     const pendingBanner = await screen.findByRole(
@@ -1218,8 +1218,8 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
     // While pendingSubmission is unresolved, controls must be disabled and handlers must block any new Preview, config mutation, or second Start
     const selectAllBtn = screen.getByRole('button', { name: /Select All \(2\)/ });
     const selectReadyBtn = screen.getByRole('button', { name: /Select Ready Only \(2\)/ });
-    const startBtn = screen.getByRole('button', { name: 'Start Offline Evaluation' });
-    const backBtn = screen.getByRole('button', { name: /Change Target or Dataset/ });
+    const startBtn = screen.getByRole('button', { name: 'Start offline evaluation' });
+    const backBtn = screen.getByRole('button', { name: 'Back to setup' });
     expect(selectAllBtn).toBeDisabled();
     expect(selectReadyBtn).toBeDisabled();
     expect(startBtn).toBeDisabled();
@@ -1249,7 +1249,7 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
 
     // Clicking New Scan while pendingSubmission is still unresolved must preserve pendingSubmission and keep Step 1 locked
     fireEvent.click(screen.getByRole('button', { name: 'New Scan' }));
-    expect(await screen.findByRole('heading', { name: '1 · Select Target and Test Source' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Target and test source' })).toBeInTheDocument();
     expect(JSON.parse(sessionStorage.getItem('secagent_pending_generic_submission') || 'null')?.submission_id).toBe(
       originalSubmissionId,
     );

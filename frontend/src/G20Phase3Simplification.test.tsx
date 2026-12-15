@@ -356,19 +356,16 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
         datasetHasStoredResponses={true}
         judgeSetupReason="ready"
         selectedCaseIds={['TC-1']}
-        authorized={false}
         busy={false}
         onBackToStep1={() => {}}
         onChangeMode={() => {}}
         onChangeEngine={() => {}}
         onSelectCases={() => {}}
-        onToggleAuthorized={() => {}}
         onStartScan={() => {}}
       />,
     );
     expect(screen.queryByLabelText(/I authorize SecAgent to run this/)).toBeNull();
-    expect(screen.getByTestId('offline-eval-no-auth-note')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Start Offline Evaluation' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Start offline evaluation' })).toBeEnabled();
 
     // 2. Reviewed loopback clean live target: simplified confirmation summary, no checkbox
     rerender(
@@ -380,23 +377,18 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
         datasetHasStoredResponses={false}
         judgeSetupReason="ready"
         selectedCaseIds={['TC-1']}
-        authorized={false}
         busy={false}
-        targetReviewed={true}
-        targetEndpoint="http://127.0.0.1:8000/v1/chat/completions"
         onBackToStep1={() => {}}
         onChangeMode={() => {}}
         onChangeEngine={() => {}}
         onSelectCases={() => {}}
-        onToggleAuthorized={() => {}}
         onStartScan={() => {}}
       />,
     );
     expect(screen.queryByLabelText(/I authorize SecAgent to run this/)).toBeNull();
-    expect(screen.getByTestId('live-scan-reviewed-summary')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Start Live Scan' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Start scan' })).toBeEnabled();
 
-    // 3. Reviewed loopback partial live scan (blocked_count > 0): explicit checkbox STILL required
+    // 3. Partial live scan shows skipped cases without requiring confirmation.
     rerender(
       <ScanPreviewPanel
         preview={{ ...basePreview, blocked_count: 1, ready_count: 1 }}
@@ -406,22 +398,18 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
         datasetHasStoredResponses={false}
         judgeSetupReason="ready"
         selectedCaseIds={['TC-1']}
-        authorized={false}
         busy={false}
-        targetReviewed={true}
-        targetEndpoint="http://127.0.0.1:8000/v1/chat/completions"
         onBackToStep1={() => {}}
         onChangeMode={() => {}}
         onChangeEngine={() => {}}
         onSelectCases={() => {}}
-        onToggleAuthorized={() => {}}
         onStartScan={() => {}}
       />,
     );
-    expect(screen.getByLabelText(/I authorize SecAgent to run this/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Start Scan' })).toBeDisabled();
+    expect(screen.queryByLabelText(/I authorize SecAgent to run this/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start scan' })).toBeEnabled();
 
-    // 4. Non-loopback live target: explicit checkbox STILL required
+    // 4. Live target starts directly when preflight is clear.
     rerender(
       <ScanPreviewPanel
         preview={basePreview}
@@ -431,20 +419,16 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
         datasetHasStoredResponses={false}
         judgeSetupReason="ready"
         selectedCaseIds={['TC-1']}
-        authorized={false}
         busy={false}
-        targetReviewed={true}
-        targetEndpoint="https://external-staging.example.com/v1/chat"
         onBackToStep1={() => {}}
         onChangeMode={() => {}}
         onChangeEngine={() => {}}
         onSelectCases={() => {}}
-        onToggleAuthorized={() => {}}
         onStartScan={() => {}}
       />,
     );
-    expect(screen.getByLabelText(/I authorize SecAgent to run this/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Start Scan' })).toBeDisabled();
+    expect(screen.queryByLabelText(/I authorize SecAgent to run this/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start scan' })).toBeEnabled();
   });
 
   it('preserves New Scan configuration across #scan -> #targets -> #scan navigation and refreshes readiness', async () => {
@@ -825,22 +809,18 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
         datasetHasStoredResponses={false}
         judgeSetupReason="ready"
         selectedCaseIds={['TC-1']}
-        authorized={false}
         busy={false}
-        targetReviewed={true}
-        targetEndpoint="http://host.docker.internal:8000/v1/chat"
         onBackToStep1={() => {}}
         onChangeMode={() => {}}
         onChangeEngine={() => {}}
         onSelectCases={() => {}}
-        onToggleAuthorized={() => {}}
         onStartScan={() => {}}
       />,
     );
-    expect(screen.getByLabelText(/I authorize SecAgent to run this/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Start Scan' })).toBeDisabled();
+    expect(screen.queryByLabelText(/I authorize SecAgent to run this/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start scan' })).toBeEnabled();
 
-    // GenerateAndRunPrepPanel also retains explicit consent for host.docker.internal target
+    // GenerateAndRunPrepPanel also starts without a consent checkbox.
     const dockerTarget = makeTarget({
       id: 'docker-bot',
       endpoint: 'http://host.docker.internal:8000/v1/chat',
@@ -870,7 +850,7 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
         secret=""
       />,
     );
-    expect(screen.getByLabelText(/Confirm authorized local testbed scope/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Confirm authorized local testbed scope/)).not.toBeInTheDocument();
   });
 
   it('preserves Rule-only and Hybrid choices across #scan -> #targets -> #scan regardless of Judge health resolution', async () => {
@@ -1005,7 +985,7 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
     fireEvent.click(screen.getByRole('link', { name: /Targets/ }));
     expect(await screen.findByLabelText('Target management')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: /New Scan/ }));
-    await screen.findByText(/Judge-centric Evaluation is ready on the server/);
+    await screen.findByText('Judge ready');
     await screen.findByText('1 testcases');
 
     previewSpy.mockClear();
@@ -1026,7 +1006,7 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
     fireEvent.click(screen.getByRole('link', { name: /Targets/ }));
     expect(await screen.findByLabelText('Target management')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: /New Scan/ }));
-    await screen.findByText(/Server Judge credential is missing/);
+    await screen.findByText('Judge credential missing');
     await screen.findByText('1 testcases');
 
     previewSpy.mockClear();
@@ -1039,7 +1019,7 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
     expect((screen.getByLabelText(/Execution Mode/) as HTMLSelectElement).value).toBe('offline');
 
     // 3. AI Generate & Run compatibility: planned mode stays Unified Hybrid across navigation (no rule_only option)
-    fireEvent.click(screen.getByRole('button', { name: /← Change Target or Dataset/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to setup' }));
     fireEvent.click(screen.getByTestId('source-tab-ai_generate'));
     expect(await screen.findByLabelText(/Planned evaluation mode/)).toBeInTheDocument();
     expect((screen.getByLabelText(/Planned evaluation mode/) as HTMLSelectElement).value).toBe('hybrid');
@@ -1543,7 +1523,7 @@ describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
     );
 
     // 4. Return to Step 1 and switch to Dataset C whose load FAILS -> stale B stays cleared & Continue stays disabled
-    fireEvent.click(screen.getByRole('button', { name: /← Change Target or Dataset/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to setup' }));
     fireEvent.change(screen.getByLabelText(/Select Imported Dataset/), { target: { value: dsCId } });
     await waitFor(() => expect(rejectC).toBeTypeOf('function'));
     expect(screen.queryByText('Dataset Beta Live')).toBeNull();

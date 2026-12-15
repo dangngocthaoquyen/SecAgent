@@ -19,7 +19,6 @@ import {
  extractActiveCounts,
  generatorApi,
  GeneratorApiError,
- isLoopbackTargetEndpoint,
  LIVE_GENERATE_AND_RUN_STAGES,
  loadActiveWorkflowId,
  readFreshCachedReadiness,
@@ -217,7 +216,7 @@ export default function SecurityScanWizard({
  const datasetLoadSeqRef=useRef(0);
  const [selectedCaseIds,setSelectedCaseIds]=useState<string[]>([]);
  const [preview,setPreview]=useState<GenericRunPreview|null>(null);
- const [scanAuthorized,setScanAuthorized]=useState(false);
+  const [previewStale,setPreviewStale]=useState(false);
  const [submissionId,setSubmissionId]=useState<string>('');
  const [pendingSubmission,setPendingSubmission]=useState<PendingScanSubmission|null>(null);
  const [verifyingSubmission,setVerifyingSubmission]=useState(false);
@@ -243,6 +242,7 @@ export default function SecurityScanWizard({
  const [pollConnectionLost,setPollConnectionLost]=useState(false);
  const [pollStopped,setPollStopped]=useState(false);
  const [pollEpoch,setPollEpoch]=useState(0);
+  const [lastRunPollAt,setLastRunPollAt]=useState<string|null>(null);
  const pollingBusy=useRef(false);
  const pollFailureCount=useRef(0);
  const prevInitialRunId=useRef<string|undefined>(initialRunId);
@@ -645,7 +645,7 @@ export default function SecurityScanWizard({
    setDatasetDetail(null);
    setSelectedCaseIds([]);
    setPreview(null);
-   setScanAuthorized(false);
+   setPreviewStale(false);
   }
   setDatasetLoading(true);
   testingApi.getDataset(requestedDatasetId,secret,nonce)
@@ -785,6 +785,7 @@ export default function SecurityScanWizard({
      updatePendingSubmission(null);
     }
     setRunRecord(loaded);
+    setLastRunPollAt(new Date().toISOString());
     setStep(3);
     setError('');
     const st=loaded.status??'completed';
@@ -946,6 +947,7 @@ export default function SecurityScanWizard({
   if(wfId&&WORKFLOW_ID_RE.test(wfId)){
    setWorkflowSnapshot(null);
    setActiveWorkflowId(wfId);
+   setLastRunPollAt(null);
    if(runId&&/^[a-f0-9]{32}$/.test(runId)){
     setRunRecord(null);
     setActiveRunId(runId);
@@ -973,13 +975,14 @@ export default function SecurityScanWizard({
   setError('');
   setWorkflowSnapshot(wf);
   setActiveWorkflowId(wf.workflow_id);
+  setRunRecord(null);
+  setLastRunPollAt(null);
   if(!TERMINAL_WORKFLOW_STATUSES.has(wf.status)){
    saveActiveWorkflowId(wf.workflow_id);
   }
   if(wf.run_id&&/^[a-f0-9]{32}$/.test(wf.run_id)){
    setActiveRunId(wf.run_id);
   }else{
-   setRunRecord(null);
    setActiveRunId('');
   }
   setStep(3);
@@ -1125,7 +1128,7 @@ export default function SecurityScanWizard({
   const effectiveJudge=judgeOverride??useJudge;
   const effectiveCases=caseIdsOverride??selectedCaseIds;
   if(effectiveCases.length===0)return;
-  updateBusy(true);setError('');setPreview(null);setScanAuthorized(false);
+   updateBusy(true);setError('');setPreviewStale(true);
   try{
    const res=await testingApi.previewGenericRun({
     mode:effectiveMode,
@@ -1135,6 +1138,7 @@ export default function SecurityScanWizard({
     use_judge:effectiveJudge,
    },secret,nonce);
    setPreview(res);
+    setPreviewStale(false);
    setSubmissionId(randomHex32());
    setStep(2);
   }catch(e){
@@ -1145,27 +1149,11 @@ export default function SecurityScanWizard({
  }
 
  async function startScan(){
-  const directPermitted=Boolean(
-   preview&&(
-    scanMode==='offline'||(
-     selectedTarget?.authorization_status==='reviewed_for_offline_configuration'&&
-     isLoopbackTargetEndpoint(selectedTarget?.endpoint)&&
-     !preview.blocker&&
-     preview.blocked_count===0&&
-     preview.unsupported_count===0
-    )
-   )
-  );
-  if(!preview||(!directPermitted&&!scanAuthorized)||isActionLocked())return;
+   if(!preview||previewStale||preview.mode!==scanMode||preview.blocker||preview.ready_count===0||(scanMode==='live'&&preview.active_target_reservation)||isActionLocked())return;
   const contextReassessment=preview.context_revision_mismatch?{
    generation_context_revision_sha256:preview.generation_context_revision_sha256||'',
    evaluation_context_revisions:preview.evaluation_context_revisions||[],
   }:null;
-  if(contextReassessment&&!window.confirm(
-   `This dataset was generated with Application Context ${contextReassessment.generation_context_revision_sha256}. `+
-   `The current evaluation will use ${contextReassessment.evaluation_context_revisions.join(', ')||'no Application Context revision'}. `+
-   'Confirm explicit reassessment under the current context?'
-  ))return;
   const activeSubmissionId=submissionId||randomHex32();
   if(!submissionId)setSubmissionId(activeSubmissionId);
   const pendingMeta:PendingScanSubmission={
@@ -1232,7 +1220,7 @@ export default function SecurityScanWizard({
     clearPendingScanSubmission();
     updatePendingSubmission(null);
     if(staleAuthError){
-     setScanAuthorized(false);
+      setPreviewStale(true);
      setPreview(null);
      setSubmissionId('');
      setStep(1);
@@ -1468,14 +1456,12 @@ export default function SecurityScanWizard({
   <div className="detail-page scan-wizard-page">
    <div className="page-title">
     <div>
-     <span className="eyebrow">SECURITY SCAN · UNIFIED TESTING WORKFLOW</span>
-     <h1>New Security Scan</h1>
-     <p>Select a configured Target, choose a test source (AI Generate, Existing Dataset, or Import), and monitor live execution progress through final results.</p>
+      <h1>New scan</h1>
     </div>
     <div className="scan-stepper" role="navigation" aria-label="Scan steps">
-     <span className={`step-badge ${step===1?'active':step>1?'done':''}`} aria-current={step===1?'step':undefined}>1 · Target &amp; Test Source</span>
-     <span className={`step-badge ${step===2?'active':step>2?'done':''}`} aria-current={step===2?'step':undefined}>2 · Scan Preview</span>
-     <span className={`step-badge ${step===3?'active':''}`} aria-current={step===3?'step':undefined}>3 · {isAnyActiveInStep3?'Live Progress':'Run & Results'}</span>
+      <span className={`step-badge ${step===1?'active':step>1?'done':''}`} aria-current={step===1?'step':undefined}>Setup</span>
+      <span className={`step-badge ${step===2?'active':step>2?'done':''}`} aria-current={step===2?'step':undefined}>Preview</span>
+      <span className={`step-badge ${step===3?'active':''}`} aria-current={step===3?'step':undefined}>{isAnyActiveInStep3?'Progress':'Results'}</span>
     </div>
    </div>
 
@@ -1522,13 +1508,13 @@ export default function SecurityScanWizard({
    )}
    {pollConnectionLost&&!pollStopped&&(
     <div className="notice warn" role="status">
-     <strong>Polling Connection Lost:</strong> Temporarily unable to reach Workflow API for Scan Run <code className="mono">{activeRunId}</code>. Preserving partial progress and retrying automatically without restarting scan...
+     <strong>Connection lost:</strong> Retrying updates.
     </div>
    )}
    {pollStopped&&(
     <div className="notice warn reconnect-banner" role="alert">
      <div>
-      <strong>Automatic Polling Stopped:</strong> Repeated connection failures occurred while polling Scan Run <code className="mono">{activeRunId}</code>. Automatic retries have stopped and partial progress is safely preserved.
+      <strong>Updates paused</strong>
      </div>
      <button type="button" className="btn primary" onClick={reconnectToRun}>
       Reconnect to Run
@@ -1540,9 +1526,7 @@ export default function SecurityScanWizard({
     <section className="panel" aria-label="Step 1: Select Target and Dataset">
      <div className="section-title">
       <div>
-       <span className="eyebrow">STEP 1 OF 3</span>
-       <h2>1 · Select Target and Test Source</h2>
-       <p>Choose a configured Target profile, then pick whether to AI-generate new testcases, run an existing dataset, or import a testcase file.</p>
+        <h2>Target and test source</h2>
       </div>
      </div>
 
@@ -1605,6 +1589,7 @@ export default function SecurityScanWizard({
       </label>
 
       {selectedTarget?(
+       <details className="scan-setup-details"><summary>Target details</summary>
        <div className="detail-grid compact" aria-label="Selected Target Summary" style={{marginTop:'0.75rem'}}>
         <div className="detail-pair">
          <span>Target ID</span>
@@ -1628,7 +1613,7 @@ export default function SecurityScanWizard({
            :'Review required'}
          </strong>
         </div>
-       </div>
+       </div></details>
       ):(
        <div className="empty-box" style={{marginTop:'0.75rem'}}>
         {selectedTargetId==='generic-stored-target'
@@ -1646,9 +1631,9 @@ export default function SecurityScanWizard({
       style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(210px, 1fr))',gap:10,marginBottom:'0.95rem'}}
      >
       {([
-       {id:'ai_generate' as TestSource,title:'1. AI Generate New Testcases',desc:'Generate OWASP ASI testcases, automatically save the dataset, then execute and evaluate the approved scan.'},
-       {id:'existing_dataset' as TestSource,title:'2. Use Existing Dataset',desc:'Run an existing saved Test Set without calling the AI Generator.'},
-       {id:'import_dataset' as TestSource,title:'3. Import Testcases',desc:'Upload a JSON, JSONL, or YAML testcase file directly into this scan.'},
+        {id:'ai_generate' as TestSource,title:'Generate tests',desc:'Create and run new cases'},
+        {id:'existing_dataset' as TestSource,title:'Saved dataset',desc:'Run existing cases'},
+        {id:'import_dataset' as TestSource,title:'Import file',desc:'Use JSON, JSONL or YAML'},
       ]).map((src,idx,all)=>{
        const active=testSource===src.id;
        return (
@@ -1704,9 +1689,6 @@ export default function SecurityScanWizard({
        <div className="card-head-row" style={{marginBottom:'0.75rem'}}>
         <div>
          <h3 style={{margin:0}}>AI Generate &amp; Run</h3>
-         <p className="caption" style={{margin:'4px 0 0'}}>
-          Creates tailored testcases, saves an auto-named Test Set automatically, and launches evaluation cleanly into Live Progress &amp; Results.
-         </p>
         </div>
        </div>
 
@@ -1750,9 +1732,6 @@ export default function SecurityScanWizard({
         <div className="card-head-row">
          <div>
           <h3 style={{margin:0}}>Test Set Selection</h3>
-          <p className="caption" style={{margin:'4px 0 0'}}>
-           Choose an existing saved or imported Test Set, verify readiness in Step 2 Preview, then start scanning.
-          </p>
          </div>
          <div style={{display:'flex',gap:8}}>
           <button type="button" className="btn ghost sm" onClick={()=>setTestSource('import_dataset')}>
@@ -1777,7 +1756,7 @@ export default function SecurityScanWizard({
             setDatasetDetail(null);
             setSelectedCaseIds([]);
             setPreview(null);
-            setScanAuthorized(false);
+            setPreviewStale(true);
            }
            setScanModeExplicit(false);
            setScanModeDatasetId('');
@@ -1796,6 +1775,7 @@ export default function SecurityScanWizard({
         </label>
 
         {activeDatasetDetail?(
+         <details className="scan-setup-details"><summary>Dataset details</summary>
          <div className="detail-grid compact" aria-label="Selected Dataset Summary" style={{marginTop:'0.75rem'}}>
           <div className="detail-pair">
            <span>Dataset Name</span>
@@ -1818,7 +1798,7 @@ export default function SecurityScanWizard({
             )}
            </div>
           </div>
-         </div>
+         </div></details>
         ):(
          <div className="empty-box" style={{marginTop:'0.75rem'}}>
           {selectedDatasetId&&datasetLoading
@@ -1833,13 +1813,12 @@ export default function SecurityScanWizard({
         )}
        </div>
 
-       <div className="notice info" role="note" style={{marginTop:'0.9rem'}}>
-        <strong>Judge Engine Readiness:</strong>{' '}
+       <div className={`pill ${piJudgeReady&&judgeSetupReason!=='credential_missing'?'ok':'warn'}`} role="note" style={{marginTop:'0.9rem'}}>
         {piJudgeReady&&judgeSetupReason!=='credential_missing'
-         ?'Judge-centric Evaluation is ready on the server.'
+         ?'Judge ready'
          :judgeSetupReason==='credential_missing'
-          ?'Server Judge credential is missing; configure LLM Judge credentials and opt-in on the server before running Judge-centric Evaluation.'
-          :'Judge setup unavailable; configure LLM Judge credentials and explicit opt-in on the server before running Judge-centric Evaluation.'}
+          ?'Judge credential missing'
+          :'Judge unavailable'}
        </div>
 
        <div className="scan-step-actions">
@@ -1980,11 +1959,9 @@ export default function SecurityScanWizard({
      datasetHasStoredResponses={datasetHasStoredResponses}
      judgeSetupReason={judgeSetupReason}
      selectedCaseIds={selectedCaseIds}
-     authorized={scanAuthorized}
      busy={busy}
+     stale={previewStale}
      submissionLocked={hasUnresolvedSubmission}
-     targetReviewed={selectedTarget?.authorization_status==='reviewed_for_offline_configuration'}
-     targetEndpoint={selectedTarget?.endpoint??null}
      onBackToStep1={()=>{
       if(isActionLocked())return;
       setStep(1);
@@ -2014,10 +1991,7 @@ export default function SecurityScanWizard({
        void loadPreview(scanMode,useJudge,next);
       }
      }}
-     onToggleAuthorized={checked=>{
-      if(isActionLocked())return;
-      setScanAuthorized(checked);
-     }}
+     onRetry={()=>{void loadPreview();}}
      onStartScan={()=>{
       if(isActionLocked())return;
       void startScan();
@@ -2118,15 +2092,10 @@ export default function SecurityScanWizard({
      <section className="panel" aria-label="Step 3: Live Scan Progress">
       <div className="section-title">
        <div>
-        <span className="eyebrow">
-         STEP 3 OF 3 · LIVE SCAN IN PROGRESS{unified.isUnified&&unified.resumeCount>0?` · RESUME SESSION #${unified.resumeCount}`:''}
-        </span>
-        <h2>
-         3 · Live Scan Progress: <code className="mono">{unified.logicalScanId}</code>
-        </h2>
+         <h2>Live scan</h2>
        </div>
       </div>
-      <ProgressMetadata record={runRecord}/>
+       <details className="scan-progress-details"><summary>Scan metadata</summary><ProgressMetadata record={runRecord}/></details>
       <ScanProgressBar
        record={runRecord}
        onStopScan={()=>{void handleStopScan();}}
@@ -2134,11 +2103,9 @@ export default function SecurityScanWizard({
       />
       <TechnicalDiagnosticsNotice record={runRecord}/>
       <ExecutionCounters record={runRecord}/>
-      <div className="split live-work-grid">
-       <CurrentTestcase record={runRecord}/>
-       <BudgetUsage record={runRecord}/>
-      </div>
-      <TestcaseStatusList cases={caseStatuses}/>
+       <CurrentTestcase record={runRecord} lastUpdatedAt={lastRunPollAt}/>
+       <TestcaseStatusList cases={caseStatuses}/>
+       <details className="scan-progress-details"><summary>Budget usage</summary><BudgetUsage record={runRecord}/></details>
      </section>
     );
    })()}

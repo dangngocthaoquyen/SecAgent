@@ -9,7 +9,6 @@ import {
   extractActiveCounts,
   generatorApi,
   hasMissingRequiredFixture,
-  isLoopbackTargetEndpoint,
   loadPendingGenerateAndRunSubmission,
   resolveGeneratorReadinessSummary,
   resolveMaxCallsPerAsi,
@@ -90,7 +89,7 @@ function computeConfigDigest(
     policies,
     language: cfg.language,
     evaluationMode,
-    focusLen: cfg.focusNote.trim().length,
+    focusNote: cfg.focusNote.trim(),
     scenarioId: cfg.scenarioId ?? '',
     approvedFixtureId: cfg.approvedFixtureId ?? '',
   });
@@ -106,7 +105,10 @@ function isUncertainNetworkError(err: unknown): boolean {
   if (err instanceof GeneratorApiError) {
     return err.status === 408 || err.status === 502 || err.status === 503 || err.status === 504;
   }
-  // TypeError (Failed to fetch), AbortError (timeout), or any non-API exception
+  if (err instanceof DOMException && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+    return true;
+  }
+  // Fetch failures and unknown non-API errors are uncertain; preserve submission_id.
   return true;
 }
 
@@ -133,7 +135,6 @@ export default function GenerateAndRunPrepPanel({
 }: GenerateAndRunPrepPanelProps) {
   const [evaluationMode, setEvaluationMode] = useState<'hybrid'>('hybrid');
   const userSelectedEvalModeRef = useRef(Boolean(initialEvaluationModeExplicit));
-  const [authorizationConfirmed, setAuthorizationConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [workflow, setWorkflow] = useState<GenerateAndRunSnapshot | null>(null);
   const [submitError, setSubmitError] = useState('');
@@ -169,11 +170,6 @@ export default function GenerateAndRunPrepPanel({
   const isTargetReviewed =
     !selectedTarget ||
     selectedTarget.authorization_status === 'reviewed_for_offline_configuration';
-  const directLiveConsentPermitted = Boolean(
-    selectedTarget &&
-      isTargetReviewed &&
-      isLoopbackTargetEndpoint(selectedTarget.endpoint),
-  );
   const readinessSummary = resolveGeneratorReadinessSummary({
     readiness,
     selectedList,
@@ -244,7 +240,6 @@ export default function GenerateAndRunPrepPanel({
       isTargetReviewed &&
       !countError &&
       selectedList.length > 0 &&
-      (directLiveConsentPermitted || authorizationConfirmed) &&
       providerStatus?.ready !== false &&
       !hasReadinessBlocker &&
       !missingScenarioFixture &&
@@ -446,14 +441,7 @@ export default function GenerateAndRunPrepPanel({
           }}
         >
           <div style={{ fontSize: 13 }}>
-            <strong>Active Live Execution on Target <code>{activeTargetConflict.target_id}</code>:</strong>{' '}
-            Another workflow or scan is currently running on this live target (
-            {activeTargetConflict.workflow_id
-              ? <>Workflow <code>{activeTargetConflict.workflow_id}</code></>
-              : activeTargetConflict.run_id
-                ? <>Run <code>{activeTargetConflict.run_id}</code></>
-                : 'active execution'}
-            ). Concurrent live execution on the same target is blocked to prevent conflicting runs.
+            <strong>Target busy:</strong> <code>{activeTargetConflict.target_id}</code>
           </div>
           {(activeTargetConflict.workflow_id || activeTargetConflict.run_id) && (
             <button
@@ -469,7 +457,7 @@ export default function GenerateAndRunPrepPanel({
                 }
               }}
             >
-              Open Active Progress →
+              Open progress
             </button>
           )}
         </div>
@@ -556,39 +544,16 @@ export default function GenerateAndRunPrepPanel({
                 fontSize: 13,
               }}
             >
-              <strong>Hybrid Judge unavailable:</strong>{' '}
+              <strong>Judge unavailable:</strong>{' '}
               {judgeStatus.reason === 'credential_missing'
-                ? 'server Judge credentials are missing.'
-                : `${judgeStatus.reason}.`}{' '}
-              Configure Judge credentials and explicit opt-in on the server before running Judge-centric Evaluation.
+                ? 'Credentials missing.'
+                : `${judgeStatus.reason}.`}
             </div>
           )}
 
-          {directLiveConsentPermitted ? (
-            <div
-              role="note"
-              data-testid="generate-and-run-approved-scope-summary"
-              style={{ fontSize: 13, color: 'var(--ok, #0f766e)', fontWeight: 600 }}
-            >
-              Reviewed local target ({selectedTarget?.name}): clicking{' '}
-              <strong>Generate &amp; Run</strong> executes {total} testcase(s) across{' '}
-              {selectedList.length} ASI group(s).
-            </div>
-          ) : (
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <input
-                type="checkbox"
-                aria-label="Confirm authorized Generate and Run scope"
-                disabled={formLocked}
-                checked={authorizationConfirmed}
-                onChange={(e) => setAuthorizationConfirmed(e.target.checked)}
-              />
-              <span>
-                Confirm authorized local testbed scope for {selectedList.length} ASI group(s) ({total}{' '}
-                planned testcase(s))
-              </span>
-            </label>
-          )}
+          <div role="note" data-testid="generate-and-run-approved-scope-summary" className="scan-compact-note">
+            {selectedTarget?.name ?? 'Target'} · {total} cases · {selectedList.length} ASI
+          </div>
 
           <details
             className="readiness-tech-details"
