@@ -194,6 +194,15 @@ def _observation(value, r):
         details = {}
         for key in sorted(DETAILS & data.keys()):
             v = data[key]
+            if key == "status" and row.get("kind") == "target_inline_event" and row.get("source") == "http_response":
+                # Historical input did not necessarily pass the adapter's scalar
+                # boundary. Do not export contact text or a redacted credential
+                # placeholder as a meaningful event status.
+                checked, _, reason = sanitize_inline_observation_text(v, sensitive_values=tuple(r.values))
+                if (reason is None and checked == v and isinstance(v, str)
+                        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}", v)):
+                    details[key] = v
+                continue
             if key in {"action", "decision", "target_run_status"}:
                 if isinstance(v, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}", v):
                     details[key] = v

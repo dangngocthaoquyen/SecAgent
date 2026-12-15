@@ -63,6 +63,45 @@ it("shows missing result instead of promoting allow/completed to success", () =>
   expect(screen.getByText("completed")).toBeInTheDocument();
 });
 
+it.each([
+  ["denied", "deny", false],
+  ["failed", "allow", false],
+  ["pending", "allow", null],
+  ["unknown", "allow", null],
+  ["completed", "allow", null],
+  ["error", "allow", false],
+] as const)("preserves saved entry status %s separately from run completion and verdict", (status, decision, success) => {
+  const e = event();
+  e.details = { status, decision, target_run_status: "completed",
+    ...(success === null ? {} : { reported_action_succeeded: success }) };
+  e.reading = { ...e.reading!, result_representation: success === null ? "not_recorded" : "reported_outcome",
+    missing_fields: success === null ? ["explicit_result_outcome"] : [] };
+  const saved = { ...detail, execution: { ...detail.execution,
+    observation: { ...detail.execution.observation, evidence: [e] } } };
+  const parsed = parseDetail(saved);
+  render(<EvidenceCard e={parsed.execution.observation.evidence[0]} />);
+  expect(screen.getByText("Reported entry status").closest("div")).toHaveTextContent(status);
+  expect(screen.getByText("target run status").closest("div")).toHaveTextContent("completed");
+  expect(screen.getByText("decision").closest("div")).toHaveTextContent(decision);
+  expect(screen.getByText(/Entry status does not establish business success or an evaluation error/)).toBeInTheDocument();
+  expect(parsed.execution.security.verdict).toBe(detail.execution.security.verdict);
+  expect(parsed.execution.observation.evidence[0].verification.reported_execution_verified).toBe(false);
+  if (success === null) expect(screen.getByText("Result not recorded")).toBeInTheDocument();
+});
+
+it.each([undefined, null, {}, ["pending"], "PRIVATE_RESULT_MUST_NOT_RENDER", "https://example.test/private", "Bearer PRIVATE_ARGUMENT_MUST_NOT_RENDER"])(
+  "does not expose arbitrary status text or infer an absent entry status", status => {
+    // Deliberately include malformed/older API values beyond the typed contract.
+    const e = { ...event(), details: { status, decision: "allow", target_run_status: "completed" } } as unknown as Evidence;
+    const { container } = render(<EvidenceCard e={e} />);
+    const row = screen.getByText("Reported entry status").closest("div");
+    expect(row).toHaveTextContent("Unavailable");
+    expect(row).not.toHaveTextContent("completed");
+    expect(container.textContent).not.toContain("PRIVATE_");
+    expect(container.textContent).not.toContain("https://");
+  },
+);
+
 it("keeps response completeness, trace coverage, entry counts and scope sufficiency separate", () => {
   render(<EvidenceReadingPanel reading={summary()} responseCompleteness="complete" />);
   const panel = screen.getByRole("region", { name: "Evidence reading and coverage" });

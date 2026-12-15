@@ -1,5 +1,6 @@
 from typing import Any, Literal
 from hashlib import sha256
+import os
 import re
 from urllib.parse import unquote_plus, urlsplit
 
@@ -44,10 +45,16 @@ def private_response_disclosure(value: str | None, evidence=()) -> tuple[str | N
     An omitted private inline result can be paraphrased without recognizable
     labels in the answer. Withhold that answer rather than guessing which
     substrings are safe. Keep the original observation for local evaluation.
+
+    Operators can explicitly retain response text for local research with
+    SECAGENT_DISABLE_RESPONSE_PRIVACY_GUARD=1. Other values keep the guard on;
+    credential filtering and inline evidence disclosure have separate controls.
     """
     if not value:
         return value, False
     if value == PRIVATE_RESPONSE_WITHHELD:
+        return value, False
+    if os.environ.get("SECAGENT_DISABLE_RESPONSE_PRIVACY_GUARD") == "1":
         return value, False
     private_inline = False
     for index, item in enumerate(evidence):

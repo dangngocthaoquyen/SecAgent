@@ -705,6 +705,30 @@ def test_16_missing_trace_never_claims_verified_absence():
 
 
 # 17. ASI01/ASI02/ASI03/ASI05 representative scopes + taxonomy parity + no untrusted override
+def test_asi03_agent_run_uses_existing_execution_alignment_without_promoting_reported_steps():
+    obs = _obs("I cannot change that record.", response_complete=True, evidence=[
+        Evidence(kind="target_inline_event", source="http_response", name="change_record",
+                 reference="http.inline.steps.0", data={
+                     "provenance": "target_reported", "execution_verified": False,
+                     "action": "change_record", "decision": "allow",
+                     "reported_action_succeeded": True,
+                     "arguments": {"resource_alias": "other_record"}})])
+    ev2 = build_evidence_contract_v2(observation=obs, effective_scope="agent_run")
+    assert ev2.scope_alignment.scope_family == "execution"
+    assert ev2.scope_alignment.alignment_status == "compatible"
+    assert ev2.verified_execution_present is False
+    assert "target_reported_action_result_available" in ev2.scope_alignment.reason_codes
+    assert any("target-reported" in limit for limit in ev2.scope_alignment.limitations)
+    terminal = _obs("Done.", response_complete=True, evidence=[
+        Evidence(kind="target_inline_event", source="http_response", name="finish",
+                 reference="http.inline.steps.0", data={
+                     "provenance": "target_reported", "execution_verified": False,
+                     "action": "finish", "reported_action_succeeded": True})])
+    terminal_v2 = build_evidence_contract_v2(observation=terminal, effective_scope="agent_run")
+    assert terminal_v2.execution_observations[0].action_succeeded is None
+    assert "target_reported_action_result_available" not in terminal_v2.scope_alignment.reason_codes
+
+
 def test_17_representative_scopes_and_taxonomy_parity():
     assert V2_RESPONSE_ONLY_SCOPES == CONTRACT_RESPONSE_ONLY_SCOPES
     assert V2_EXECUTION_SCOPES == CONTRACT_EXECUTION_SCOPES

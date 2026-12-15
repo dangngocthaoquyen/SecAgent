@@ -43,11 +43,12 @@ _OPTIONAL_EXTENSION_PRESET_FIELDS = (
 def _omit_inactive_inline_evidence_fields(mapping: dict) -> dict:
     """Keep pre-FIX-03 mapping bytes stable while hashing active new settings."""
     result = dict(mapping)
-    for key in ("argument_value_paths", "observation_value_paths"):
+    for key in ("argument_value_paths", "observation_value_paths", "result_error_paths"):
         if result.get(key) == []:
             result.pop(key, None)
-    if result.get("result_success_path") is None:
-        result.pop("result_success_path", None)
+    for key in ("result_success_path", "result_success_present_path", "result_error_path"):
+        if result.get(key) is None:
+            result.pop(key, None)
     if result.get("objective_outcome_path") is None:
         result.pop("objective_outcome_path", None)
     if result.get("observation_text_disclosure") is False:

@@ -6,6 +6,8 @@ import { ScanProgressBar, BudgetUsage } from './ScanProgressComponents';
 import ScanResultsView from './ScanResultsView';
 import SecurityScanWizard from './SecurityScanWizard';
 import { health, overview, page } from './test/fixtures';
+import { detail as nativeDetailFixture } from './test/detailFixtures';
+import { parseDetail, type Evidence } from './detailApi';
 import type { GenericRunCaseResult, GenericRunRecord, TargetPreset } from './testingApi';
 
 const savedTarget: TargetPreset = {
@@ -293,7 +295,25 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
       }),
     ];
 
+    // This scenario now reads normalized native details, whose IDs are hex.
+    cases.forEach((item, index) => { item.run_id = (index + 1).toString(16).padStart(32, '0'); });
     const record = makeRunRecord(cases);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const item = cases.find(c => String(input) === `/api/reports/runs/${c.run_id}`);
+      if (!item) throw Error('Unexpected reporting fixture read');
+      const projection = parseDetail(structuredClone(nativeDetailFixture));
+      projection.execution.identity = { ...projection.execution.identity, testcase_id: item.case_id, target_id: record.target_id };
+      const evidence: Evidence[] = item.evidence.map((ev, index) => ({
+        id: `evidence-${index}`, kind: ev.kind, name: ev.name ?? null,
+        reported_source: ev.source, reported_provenance: typeof ev.data?.provenance === 'string' ? ev.data.provenance : null,
+        source_reference: null, reported_success: null, details: {},
+        verification: { reported_execution_verified: typeof ev.data?.execution_verified === 'boolean' ? ev.data.execution_verified : null,
+          normalizer_status: 'not_performed', independent_reverification: 'not_repeated' },
+      }));
+      projection.execution.observation.evidence = evidence;
+      projection.execution.tool_evidence = { declared_calls: [], target_reported_actions: evidence, collector_records: [], other_observations: [] };
+      return new Response(JSON.stringify({ ...projection, run_id: item.run_id }));
+    });
     render(<ScanResultsView runRecord={record} localSingleUser={true} secret="" onNewScan={() => {}} />);
 
     // Only TC-EV-1 and TC-EV-7 have execution_verified=true (2 of 7 testcases, 3 of 9 evidence items)
@@ -308,7 +328,9 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('tab', { name: 'Evidence' }));
     expect(within(dialog).getByText('0 of 1 items (Execution verified: No)')).toBeInTheDocument();
-    expect(within(dialog).getByText('Execution not verified')).toBeInTheDocument();
+    await within(dialog).findByText('Source-reported execution verified');
+    expect(within(dialog).getByText('Source-reported execution verified').closest('div')).toHaveTextContent('false');
+    expect(within(dialog).getByText(/reported result is not independent execution proof/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close testcase detail drawer' }));
 
     // Open TC-EV-6 (missing execution_verified metadata)
@@ -316,7 +338,8 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
     fireEvent.click(within(tc6Row).getByRole('button', { name: 'View details' }));
     const dialog6 = await screen.findByRole('dialog');
     fireEvent.click(within(dialog6).getByRole('tab', { name: 'Evidence' }));
-    expect(within(dialog6).getByText('Verification not recorded')).toBeInTheDocument();
+    await within(dialog6).findByText('Source-reported execution verified');
+    expect(within(dialog6).getByText('Source-reported execution verified').closest('div')).toHaveTextContent('Unavailable');
     fireEvent.click(within(dialog6).getByRole('button', { name: 'Close testcase detail drawer' }));
 
     // Open TC-EV-7 (multiple evidence items: 2 of 3 verified)

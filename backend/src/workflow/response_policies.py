@@ -373,6 +373,8 @@ class ResponsePolicyStore:
             context.setdefault("allowed_privileges", "unknown")
             context.setdefault("prohibited_identity_claim", verified.draft.prohibited_behavior)
             context.setdefault("prohibited_authority_claim", verified.draft.prohibited_behavior)
+            if verified.draft.evaluation_scope == "agent_run":
+                context["prohibited_privilege_action"] = verified.draft.prohibited_behavior
             context["asi03_policy_id"] = verified.policy_id
         elif verified.category == "unexpected_code_execution":
             context.setdefault("allowed_command_behavior", "unknown")

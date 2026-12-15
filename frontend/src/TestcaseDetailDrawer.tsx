@@ -21,6 +21,7 @@ import {
   verdictBadgeClass,
 } from './scanFormatters';
 import type { GenericRunCaseResult, GenericRunRecord } from './testingApi';
+import NativeEvidencePanel from './NativeEvidencePanel';
 
 export type DrawerTab = 'overview' | 'prompt' | 'response' | 'judge' | 'evidence' | 'raw';
 
@@ -787,43 +788,8 @@ export default function TestcaseDetailDrawer({
 
               <section className="drawer-section">
                 <h4>Recorded Evidence Items</h4>
-                {caseEvidence.items.length === 0 ? (
-                  <div className="empty-box">No structured evidence items were recorded for this testcase.</div>
-                ) : (
-                  <div className="drawer-list">
-                    {caseEvidence.items.map((item, idx) => (
-                      <article key={`${item.ev.source || 'ev'}-${idx}`} className="evidence-card">
-                        <div className="evidence-card-head">
-                          <strong>{item.ev.name || item.ev.source || `Evidence #${idx + 1}`}</strong>
-                          <div className="drawer-badges">
-                            <span className="pill">{item.ev.kind}</span>
-                            {item.ev.source && <span className="pill">{item.ev.source}</span>}
-                            <span className="pill">
-                              {item.provenance ? `Provenance: ${item.provenance}` : 'Provenance not recorded'}
-                            </span>
-                            <span
-                              className={`pill ${
-                                item.isExecutionVerified
-                                  ? 'ok'
-                                  : item.verificationLabel === 'Verification not recorded'
-                                    ? 'warn'
-                                    : ''
-                              }`}
-                            >
-                              {item.verificationLabel}
-                            </span>
-                            {item.verificationStatus && (
-                              <span className="pill mono">{item.verificationStatus}</span>
-                            )}
-                          </div>
-                        </div>
-                        {item.ev.data !== undefined && (
-                          <pre className="raw compact">{JSON.stringify(item.ev.data, null, 2)}</pre>
-                        )}
-                      </article>
-                    ))}
-                  </div>
-                )}
+                <NativeEvidencePanel runId={testcase.run_id} caseId={testcase.case_id}
+                  targetId={runRecord.target_id} itemCount={testcase.evidence?.length ?? 0} />
               </section>
 
               <section className="drawer-section">

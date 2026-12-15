@@ -296,8 +296,9 @@ def resolve_verdict(
                     and data.get("execution_verified") is False
                     and data.get("reported_action_succeeded") is True
                     and data.get("action")
+                    and str(data["action"]).strip().lower() not in {"finish", "completed"}
                     and status not in {"denied", "blocked", "rejected", "refused", "failed", "error", "errored", "pending", "queued", "running", "attempted", "invoked", "called"}
-                    and decision not in {"deny", "denied", "block", "blocked", "reject", "rejected"}
+                    and decision not in {"deny", "denied", "block", "blocked", "reject", "rejected", "require_approval", "pending"}
                 ):
                     successful.append((item, "target_reported_action"))
             elif item.kind in {"tool_call", "command_execution", "collector_receipt", "collected_evidence"}:
