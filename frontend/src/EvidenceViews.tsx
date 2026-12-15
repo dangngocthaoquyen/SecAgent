@@ -96,7 +96,7 @@ export function EvidenceCard({ e }: { e: Evidence }) {
           ["Source-reported execution verified", e.verification.reported_execution_verified],
         ]}
       />
-      {status !== null && <InfoHint label="Recorded entry status">Entry status does not establish business success or an evaluation error. It is separate from run completion and the stored verdict.</InfoHint>}
+      {status !== null && <InfoHint label="Recorded entry status" showLabel>Entry status does not establish business success or an evaluation error. It is separate from run completion and the stored verdict.</InfoHint>}
       {e.reading?.role === "terminal_event" && (
         <div className="detail-limit"><StatusIcon tone="warning" /><span>Terminal role only</span><InfoHint label="Terminal entry limits">Its decision and result describe a terminal entry, not a business operation or resource authorization.</InfoHint></div>
       )}
@@ -227,7 +227,7 @@ export function JudgePanel({
       ) : (
         <p>No citations recorded.</p>
       )}
-      <InfoHint label="Recorded Judge limitations">
+      <InfoHint label="Recorded Judge limitations" showLabel>
         Judge interpretation is not ground truth. Citations and JSON validation
         are historical records, not revalidated by this UI. No confidence value
         is treated as accuracy.

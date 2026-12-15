@@ -25,10 +25,13 @@ export default function App() {
   const [view, setView] = useState(route());
   const [selectedTargetId,setSelectedTargetId]=useState('');
   const [newScanDraft, setNewScanDraft] = useState<NewScanDraftState | null>(null);
+  const [reportPresentation, setReportPresentation] = useState<{runId: string; historical: boolean} | null>(null);
   const generatorAlias = view === 'generator';
   const scanView = view === 'scan' || view.startsWith('scan/') || generatorAlias;
   const scanWorkflowId = view.startsWith('scan/wf/') ? view.slice('scan/wf/'.length) : undefined;
   const scanRunId = view.startsWith('scan/') && !view.startsWith('scan/wf/') ? view.slice('scan/'.length) : undefined;
+  // Use the wizard's resolved presentation context, never the URL alone.
+  const historicalReportView = Boolean(scanRunId && reportPresentation?.runId === scanRunId && reportPresentation.historical);
   const targetsView = view === 'targets';
   const datasetsView = view === 'datasets';
   const [summary, setSummary] = useState<Summary | null>(null),
@@ -119,7 +122,7 @@ export default function App() {
           <a href="#targets" aria-current={targetsView?'page':undefined} onClick={()=>navigate('targets')}>
             <span className="nav-icon" aria-hidden="true">◎</span> Targets
           </a>
-          <a href="#scan" aria-current={scanView?'page':undefined} onClick={()=>navigate('scan')}>
+          <a href="#scan" aria-current={scanView&&!historicalReportView?'page':undefined} onClick={()=>navigate('scan')}>
             <span className="nav-icon" aria-hidden="true">▶</span> New Scan
           </a>
           <a href="#datasets" aria-current={datasetsView?'page':undefined} onClick={()=>navigate('datasets')}>
@@ -131,7 +134,7 @@ export default function App() {
           <a
             href="#executions"
             aria-current={
-              view === "executions" || view === "overview" || view === "comparisons" || view.startsWith("execution/") || view.startsWith("run/") || view.startsWith("mcp-run/")
+              historicalReportView || view === "executions" || view === "overview" || view === "comparisons" || view.startsWith("execution/") || view.startsWith("run/") || view.startsWith("mcp-run/")
                 ? "page"
                 : undefined
             }
@@ -168,7 +171,7 @@ export default function App() {
           </div>
         </header>
         <main id="main" tabIndex={-1}>
-          {scanView ? <SecurityScanWizard initialRunId={scanRunId} initialWorkflowId={scanWorkflowId} initialTargetId={selectedTargetId} initialSource={generatorAlias ? 'ai_generate' : undefined} draft={newScanDraft} onDraftChange={setNewScanDraft} onSelectTarget={setSelectedTargetId} onScanActivity={markHistoryDirty}/> : targetsView ? <TargetConfiguration initialTargetId={selectedTargetId} onSelectDataset={setSelectedTargetId}/> : datasetsView ? <DatasetLibrary initialTargetId={selectedTargetId}/> : <>
+          {scanView ? <SecurityScanWizard initialRunId={scanRunId} initialWorkflowId={scanWorkflowId} initialTargetId={selectedTargetId} initialSource={generatorAlias ? 'ai_generate' : undefined} draft={newScanDraft} onDraftChange={setNewScanDraft} onSelectTarget={setSelectedTargetId} onScanActivity={markHistoryDirty} onReportPresentationChange={setReportPresentation}/> : targetsView ? <TargetConfiguration initialTargetId={selectedTargetId} onSelectDataset={setSelectedTargetId}/> : datasetsView ? <DatasetLibrary initialTargetId={selectedTargetId}/> : <>
           <div className="dataset-line">
             <span>
               Selected reporting dataset{" "}

@@ -59,9 +59,24 @@ it.each([['2.0','PASS'],['1.0','INCONCLUSIVE']])('preserves explicit historical 
   run.cases[0].verdict = verdict; run.cases[0].execution_status = 'error';
   render(<TestcaseDetailDrawer testcase={run.cases[0]} runRecord={run} historicalDegraded={version === '2.0'} onClose={() => {}} />);
   expect(screen.getByText(`Historical v${version} policy`)).toBeVisible();
-  if (version === '2.0') expect(screen.getByText('Degraded evaluation')).toBeVisible();
+  if (version === '2.0') expect(screen.getByText('Report-level degraded evaluation')).toBeVisible();
   expect(within(screen.getByRole('dialog')).getByText(verdict, {exact:true})).toBeVisible();
   expect(screen.getByText('Execution: error')).toBeVisible();
+  if (version === '2.0') {
+    fireEvent.focus(screen.getByRole('button', {name:'About Historical policy'}));
+    expect(screen.getByRole('tooltip')).toHaveTextContent('at report level');
+    expect(screen.getByRole('tooltip')).toHaveTextContent('does not independently establish degradation for this testcase');
+  }
+});
+
+it('labels report degradation without implying a completed testcase was degraded', () => {
+  const run = reportFixture(); run.verdict_policy_version = '2.0';
+  render(<TestcaseDetailDrawer testcase={run.cases[0]} runRecord={run} historicalDegraded onClose={() => {}} />);
+  expect(screen.getByText('Report-level degraded evaluation')).toBeVisible();
+  expect(screen.getByText('Execution: completed')).toBeVisible();
+  expect(screen.getByLabelText('Quick testcase summary')).toHaveTextContent('Evaluated');
+  expect(screen.getByLabelText('Quick testcase summary')).not.toHaveTextContent('degraded');
+  expect(within(screen.getByRole('dialog')).getByText('PASS', {exact:true})).toBeVisible();
 });
 
 it('uses one tab stop and consumes hint Escape before modal Escape', () => {

@@ -93,6 +93,7 @@ export default function SecurityScanWizard({
  onDraftChange,
  onSelectTarget,
  onScanActivity,
+ onReportPresentationChange,
  maxPollRetries=5,
 }:{
  initialRunId?:string;
@@ -104,6 +105,7 @@ export default function SecurityScanWizard({
  onDraftChange?:(next:NewScanDraftState)=>void;
  onSelectTarget?:(targetId:string)=>void;
  onScanActivity?:()=>void;
+ onReportPresentationChange?:(context:{runId:string;historical:boolean}|null)=>void;
  maxPollRetries?:number;
 }={}){
  const [step,setStep]=useState<ScanStep>(initialRunId||initialWorkflowId?3:1);
@@ -1412,6 +1414,10 @@ export default function SecurityScanWizard({
  const isAnyActiveInStep3=isRunningRecord||isRunningWorkflow;
  // Presentation only: a loaded terminal record opened by ID is a historical report.
  const historicalReport=Boolean(initialRunId&&step===3&&runRecord?.status&&TERMINAL_RUN_STATUSES.has(runRecord.status)&&runRecord.generic_run_id===activeRunId&&!isAnyActiveInStep3);
+ useEffect(()=>{
+  onReportPresentationChange?.(runRecord?{runId:runRecord.generic_run_id,historical:historicalReport}:null);
+  return ()=>onReportPresentationChange?.(null);
+ },[historicalReport,runRecord?.generic_run_id,onReportPresentationChange]);
  const hasUnresolvedSubmission=Boolean(pendingSubmission);
  const isSubmissionLocked=busy||hasUnresolvedSubmission;
 
