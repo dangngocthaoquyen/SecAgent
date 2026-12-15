@@ -81,6 +81,7 @@ it.each([
   const parsed = parseDetail(saved);
   render(<EvidenceCard e={parsed.execution.observation.evidence[0]} />);
   expect(screen.getByText("Reported entry status").closest("div")).toHaveTextContent(status);
+  expect(screen.getByText("Recorded entry status", {exact:true})).toBeVisible();
   expect(screen.getByText("target run status").closest("div")).toHaveTextContent("completed");
   expect(screen.getByText("decision").closest("div")).toHaveTextContent(decision);
   expect(screen.getByText(/Entry status does not establish business success or an evaluation error/)).toBeInTheDocument();

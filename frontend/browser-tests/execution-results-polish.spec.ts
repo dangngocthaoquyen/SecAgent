@@ -27,7 +27,10 @@ async function mockReports(page: Page, scenario = 'long') {
       if (scenario === 'error') return route.fulfill({ status: 503, json: { error: { message: 'Synthetic history error' } } });
       return json({ workflow_schema_version: '1.0.0', runs: scenario === 'empty' ? [] : Array.from({ length: 36 }, (_, i) => ({ ...record, generic_run_id: (i + 1).toString(16).padStart(32, '0'), target_name: `${record.target_name} ${i + 1}` })) });
     }
-    if (p === `/api/testing/generic-runs/${record.generic_run_id}`) return json(scenario === 'active' ? { ...record, status: 'running' } : record);
+    if (p === `/api/testing/generic-runs/${record.generic_run_id}`) {
+      if (scenario === 'run-loading') return;
+      return json(scenario === 'active' ? { ...record, status: 'running' } : record);
+    }
     unexpected.push(p); return route.fulfill({ status: 404, json: { error: { message: 'Unmocked route' } } });
   });
   return unexpected;
@@ -60,11 +63,24 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 1536, height: 86
     await annotate(page); await page.screenshot({ path: info.outputPath('history.png') });
     await page.goto(`/#scan/${reportFixture().generic_run_id}`);
     await expect(page.getByRole('heading', { name: 'Execution Report', level: 1 })).toBeVisible();
+    await expect(page.locator('.sidebar').getByRole('link', {name:'Execution Results'})).toHaveAttribute('aria-current','page');
+    await expect(page.locator('.sidebar').getByRole('link', {name:'New Scan'})).not.toHaveAttribute('aria-current','page');
+    expect(new URL(page.url()).hash).toBe(`#scan/${reportFixture().generic_run_id}`);
     await page.evaluate(z => { document.documentElement.style.zoom = `${z}%`; }, zoom);
     await expect(page.getByText(/75.0% of evaluated/)).toBeVisible();
     await expect(page.getByText(/67% of finalized/)).toBeVisible();
     await expect(page.getByText('Context changed')).toBeVisible();
     await expect(page.getByText('Evidence limitations', { exact: true })).toBeVisible();
+    const denominator = page.getByRole('button', {name:'About Verdict denominators'});
+    const totals = page.getByRole('button', {name:'About Distribution totals'});
+    expect(await page.locator('.dist-head .info-hint-trigger').count()).toBe(1);
+    await totals.scrollIntoViewIfNeeded();
+    const denominatorBounds = await denominator.boundingBox(), totalsBounds = await totals.boundingBox();
+    expect(totalsBounds!.y).toBeGreaterThan(denominatorBounds!.y + denominatorBounds!.height);
+    await totals.focus(); await page.keyboard.press('Enter');
+    await expect(page.getByRole('tooltip')).toContainText('Finalized: 18');
+    await expect(page.getByRole('tooltip')).toContainText('ERROR: 2');
+    await page.keyboard.press('Escape');
     await page.getByText('Report metadata', { exact: true }).click();
     await expect(page.getByText('a'.repeat(64), { exact: true })).toBeVisible();
     await page.getByLabel('Filter by Verdict').selectOption('ERROR');
@@ -99,4 +115,20 @@ test('active record retains New scan context', async ({ page }) => {
   await expect(page.getByRole('region', { name: 'Step 3: Live Scan Progress' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'New scan', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Execution Report' })).toHaveCount(0);
+  await expect(page.locator('.sidebar').getByRole('link', {name:'New Scan'})).toHaveAttribute('aria-current','page');
+  await expect(page.locator('.sidebar').getByRole('link', {name:'Execution Results'})).not.toHaveAttribute('aria-current','page');
+});
+
+test('unresolved run ID does not imply historical navigation and leaving a report clears context', async ({page}) => {
+  await mockReports(page,'run-loading'); await page.goto(`/#scan/${reportFixture().generic_run_id}`);
+  await expect(page.locator('.sidebar').getByRole('link',{name:'New Scan'})).toHaveAttribute('aria-current','page');
+  await expect(page.getByRole('heading',{name:'Execution Report'})).toHaveCount(0);
+  await page.unroute('**/*'); await mockReports(page);
+  await page.reload(); await expect(page.getByRole('heading',{name:'Execution Report',exact:true})).toBeVisible();
+  await expect(page.locator('.sidebar').getByRole('link',{name:'Execution Results'})).toHaveAttribute('aria-current','page');
+  await page.locator('.sidebar').getByRole('link',{name:'Datasets'}).click();
+  await expect(page.locator('.sidebar').getByRole('link',{name:'Datasets'})).toHaveAttribute('aria-current','page');
+  await page.locator('.sidebar').getByRole('link',{name:'New Scan'}).click();
+  await expect(page.locator('.sidebar').getByRole('link',{name:'New Scan'})).toHaveAttribute('aria-current','page');
+  await expect(page.getByRole('heading',{name:'New scan',exact:true})).toBeVisible();
 });

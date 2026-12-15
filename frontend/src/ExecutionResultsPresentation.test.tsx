@@ -63,10 +63,20 @@ describe('Execution Results read-only presentation', () => {
     expect(screen.getByText(record.generic_run_id)).toBeVisible();
     expect(screen.getByText('a'.repeat(64))).toBeVisible();
     expect(screen.getByLabelText('Filter by Verdict')).toHaveValue('ERROR');
+    const distribution = screen.getByRole('region', {name:'Verdict distribution and execution coverage'});
+    // Denominator semantics and recorded totals are distinct explanations, not duplicate icons.
+    expect(distribution.querySelector('.dist-head')!.querySelectorAll('.info-hint-trigger')).toHaveLength(1);
+    expect(within(distribution).getByText('Distribution totals', {exact:true})).toBeVisible();
     fireEvent.focus(screen.getByRole('button', { name: 'About Verdict denominators' }));
     expect(screen.getByRole('tooltip')).toHaveTextContent('different denominators');
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    fireEvent.focus(screen.getByRole('button', {name:'About Distribution totals'}));
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Finalized: 18');
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Evaluated: 16 / 18');
+    expect(screen.getByRole('tooltip')).toHaveTextContent('PASS: 12');
+    expect(screen.getByRole('tooltip')).toHaveTextContent('FAIL: 4');
+    expect(screen.getByRole('tooltip')).toHaveTextContent('ERROR: 2');
   });
 
   it('keeps native count on demand, long IDs accessible and all history actions', async () => {

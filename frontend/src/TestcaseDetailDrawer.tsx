@@ -307,8 +307,8 @@ export default function TestcaseDetailDrawer({
             </div>
             {historicalPolicy && <div className="detail-limit" role="note">
               <StatusIcon tone="warning" /><span>Historical v{historicalPolicy} policy</span>
-              <InfoHint label="Historical policy">Recorded verdicts retain their original policy. A historical PASS with technical failures is not converted to ERROR; technical failures may overlap historical verdicts.</InfoHint>
-              {recordedDegraded && <strong>Degraded evaluation</strong>}
+              <InfoHint label="Historical policy">Recorded verdicts retain their original policy. A historical PASS with technical failures is not converted to ERROR; technical failures may overlap historical verdicts. {recordedDegraded && 'Degraded evaluation is recorded at report level; it does not independently establish degradation for this testcase.'}</InfoHint>
+              {recordedDegraded && <strong>Report-level degraded evaluation</strong>}
             </div>}
             <h3 id={titleId} className="mono">{testcase.case_id}</h3>
             <p className="drawer-sub">

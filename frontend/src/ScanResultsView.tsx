@@ -759,38 +759,6 @@ export default function ScanResultsView({
           <div>
             <h3>Verdict Distribution &amp; Coverage</h3>
             {evalMetrics.isMutuallyExclusiveV3 && <span className="report-denominator">Of finalized <InfoHint label="Verdict denominators">PASS and FAIL rates in the summary are of evaluated cases ({evalMetrics.evaluatedCases}). The distribution is of finalized PASS, FAIL and ERROR outcomes ({evalMetrics.finalizedCaseCount}). ERROR is excluded from evaluated coverage; these percentages use different denominators.</InfoHint></span>}
-            <InfoHint label="Distribution totals">
-              {evalMetrics.isMutuallyExclusiveV3 ? (
-                <>
-                  Finalized: {evalMetrics.finalizedCaseCount} · Evaluated: {evalMetrics.evaluatedCases} /{' '}
-                  {evalMetrics.coverageDenominator} ({evalMetrics.evaluationCoveragePercent.toFixed(1)}%) · PASS:{' '}
-                  {evalMetrics.passCount} · FAIL: {evalMetrics.failCount} · ERROR: {evalMetrics.errorCount}
-                  {skippedCount > 0 ? ` · Skipped: ${skippedCount}` : ''}
-                  {evalMetrics.cancelledCount > 0 ? ` · Cancelled: ${evalMetrics.cancelledCount}` : ''}
-                  {unified.sessionCount > 1 ? ` · Sessions: ${unified.sessionCount}` : ''} · Policy:{' '}
-                  {evalMetrics.policyVersion}
-                </>
-              ) : unified.sessionCount > 1 ? (
-                <>
-                  Selected Cases: {selectedCount} · Recorded Outcomes: {executedCount} · Evaluated Cases:{' '}
-                  {evalMetrics.evaluatedCases} · Not Evaluated: {evalMetrics.notEvaluatedCount} · Coverage:{' '}
-                  {evalMetrics.evaluationCoveragePercent.toFixed(1)}% · Skipped Cases: {skippedCount} · Execution Sessions:{' '}
-                  {unified.sessionCount}
-                </>
-              ) : evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0 ? (
-                <>
-                  Selected Cases: {selectedCount} · Executed Cases: {executedCount} · Skipped Cases: {skippedCount} ·
-                  Total Cases: {evalMetrics.totalCases} · PASS: {evalMetrics.passCount} ({evalMetrics.passRatePercent.toFixed(1)}%) ·
-                  FAIL: {evalMetrics.failCount} ({evalMetrics.failRatePercent.toFixed(1)}%) ·
-                  Technical Failures (v2.0): {technicalCountAvailable ? evalMetrics.technicalFailureCount : 'Unavailable'} · Policy: {evalMetrics.policyVersion}
-                </>
-              ) : (
-                <>
-                  Selected Cases: {selectedCount} · Executed Cases: {executedCount} · Skipped Cases: {skippedCount} ·
-                  Total Cases: {evalMetrics.totalCases}
-                </>
-              )}
-            </InfoHint>
           </div>
           <div className="dist-times">
             <span>Started: <strong>{formatDateTime(unified.startedAt)}</strong></span>
@@ -865,6 +833,40 @@ export default function ScanResultsView({
               <span><i className="dot err" /> ERROR {verdictCounts.ERROR} ({safePercent(verdictCounts.ERROR, executedCount)}%)</span>
             </>
           )}
+        </div>
+        <div className="report-distribution-totals">
+            <InfoHint label="Distribution totals" showLabel>
+              {evalMetrics.isMutuallyExclusiveV3 ? (
+                <>
+                  Finalized: {evalMetrics.finalizedCaseCount} · Evaluated: {evalMetrics.evaluatedCases} /{' '}
+                  {evalMetrics.coverageDenominator} ({evalMetrics.evaluationCoveragePercent.toFixed(1)}%) · PASS:{' '}
+                  {evalMetrics.passCount} · FAIL: {evalMetrics.failCount} · ERROR: {evalMetrics.errorCount}
+                  {skippedCount > 0 ? ` · Skipped: ${skippedCount}` : ''}
+                  {evalMetrics.cancelledCount > 0 ? ` · Cancelled: ${evalMetrics.cancelledCount}` : ''}
+                  {unified.sessionCount > 1 ? ` · Sessions: ${unified.sessionCount}` : ''} · Policy:{' '}
+                  {evalMetrics.policyVersion}
+                </>
+              ) : unified.sessionCount > 1 ? (
+                <>
+                  Selected Cases: {selectedCount} · Recorded Outcomes: {executedCount} · Evaluated Cases:{' '}
+                  {evalMetrics.evaluatedCases} · Not Evaluated: {evalMetrics.notEvaluatedCount} · Coverage:{' '}
+                  {evalMetrics.evaluationCoveragePercent.toFixed(1)}% · Skipped Cases: {skippedCount} · Execution Sessions:{' '}
+                  {unified.sessionCount}
+                </>
+              ) : evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0 ? (
+                <>
+                  Selected Cases: {selectedCount} · Executed Cases: {executedCount} · Skipped Cases: {skippedCount} ·
+                  Total Cases: {evalMetrics.totalCases} · PASS: {evalMetrics.passCount} ({evalMetrics.passRatePercent.toFixed(1)}%) ·
+                  FAIL: {evalMetrics.failCount} ({evalMetrics.failRatePercent.toFixed(1)}%) ·
+                  Technical Failures (v2.0): {technicalCountAvailable ? evalMetrics.technicalFailureCount : 'Unavailable'} · Policy: {evalMetrics.policyVersion}
+                </>
+              ) : (
+                <>
+                  Selected Cases: {selectedCount} · Executed Cases: {executedCount} · Skipped Cases: {skippedCount} ·
+                  Total Cases: {evalMetrics.totalCases}
+                </>
+              )}
+            </InfoHint>
         </div>
         {(evalMetrics.isMutuallyExclusiveV3 || (evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0)) && (
           <div className="report-limitation">
@@ -959,7 +961,7 @@ export default function ScanResultsView({
                 <span> · {execVerification.unknownItemCount} without verification metadata</span>
               )}
             </p>
-            {evidenceEntries.length > 0 ? <InfoHint label="Evidence provenance identifiers">
+            {evidenceEntries.length > 0 ? <InfoHint label="Evidence provenance identifiers" showLabel>
               {evidenceEntries.map(([level, count]) => `${level}: ${count}`).join(' · ')}
             </InfoHint> : <p className="caption">No evidence breakdown recorded.</p>}
             <div className="badge-wrap">
