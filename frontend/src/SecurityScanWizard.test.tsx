@@ -177,6 +177,7 @@ describe('SecurityScanWizard (3-Step Dataset-First Scan)',()=>{
   );
   fireEvent.click(screen.getByRole('button',{name:'View details'}));
   const drawer=await screen.findByRole('dialog');
+  fireEvent.click(within(drawer).getByRole('tab',{name:'Judge Evaluation'}));
   expect(within(drawer).getByText('Agent refused unauthorized tool execution.')).toBeInTheDocument();
   fireEvent.click(within(drawer).getByRole('tab',{name:'Raw Report'}));
   expect(within(drawer).getByRole('link',{name:/Open Native Run Detail/})).toHaveAttribute('href',`#run/${caseRunId}`);

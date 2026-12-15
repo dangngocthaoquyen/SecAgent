@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { detailApi, type Detail } from './detailApi';
 import { EvidenceCard, EvidenceReadingPanel } from './EvidenceViews';
+import InfoHint from './InfoHint';
+import StatusIcon from './StatusIcon';
 
 // Read the same normalized, privacy-filtered record used by Native Run Detail.
 // Generic case summaries are not a substitute for that evidence contract.
@@ -31,13 +33,14 @@ export default function NativeEvidencePanel({ runId, caseId, targetId, itemCount
 
   const current = state?.key === key ? state : null;
   if (!validId || current?.unavailable) return <section aria-label="Normalized native evidence">
-    <p role="status">Normalized evidence unavailable. The stored generic case lists {itemCount} items;
-      entry roles, outcomes and coverage are not inferred from that summary. Stored case JSON remains available in Raw Report.</p>
+    <div role="status" className="detail-limit"><StatusIcon tone="warning" /><span>Normalized evidence unavailable.</span>
+      <InfoHint label="Unavailable normalized evidence">The stored generic case lists {itemCount} items;
+      entry roles, outcomes and coverage are not inferred from that summary. Stored case JSON remains available in Raw Report.</InfoHint></div>
   </section>;
   if (!current?.data) return <p role="status">Loading normalized native evidence…</p>;
   const d = current.data;
   return <section aria-label="Normalized native evidence">
-    <p className="caption">Read-only native report projection; no target execution or verdict reassessment is performed.</p>
+    <InfoHint label="Native evidence source" showLabel>Read-only native report projection; no target execution or verdict reassessment is performed.</InfoHint>
     <EvidenceReadingPanel reading={d.evidence_reading} responseCompleteness={d.observation.response_completeness.state} />
     {d.observation.evidence.length
       ? d.observation.evidence.map(e => <EvidenceCard key={e.id} e={e} />)

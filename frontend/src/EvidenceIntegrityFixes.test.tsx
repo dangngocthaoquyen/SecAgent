@@ -21,7 +21,7 @@ it("shows reported decisions, status and omission reasons without private values
   expect(screen.getByText("completed")).toBeInTheDocument();
   expect(screen.getByText("private_data")).toBeInTheDocument();
   expect(screen.getByText("target_reported")).toBeInTheDocument();
-  expect(screen.getByText(/Historical verification claim: target_reported_unverified/)).toBeInTheDocument();
+  expect(screen.getByText("Historical verification claim").parentElement).toHaveTextContent("target_reported_unverified");
   expect(screen.queryByText("PRIVATE_EXCERPT_MUST_NOT_RENDER")).not.toBeInTheDocument();
   expect(screen.queryByText("PRIVATE_ARGUMENT_MUST_NOT_RENDER")).not.toBeInTheDocument();
 });

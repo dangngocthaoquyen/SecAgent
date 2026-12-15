@@ -22,6 +22,9 @@ import {
 } from './scanFormatters';
 import type { GenericRunCaseResult, GenericRunRecord } from './testingApi';
 import NativeEvidencePanel from './NativeEvidencePanel';
+import InfoHint from './InfoHint';
+import StatusIcon from './StatusIcon';
+import { Facts } from './EvidenceViews';
 
 export type DrawerTab = 'overview' | 'prompt' | 'response' | 'judge' | 'evidence' | 'raw';
 
@@ -39,6 +42,8 @@ export interface TestcaseDetailDrawerProps {
   runRecord: GenericRunRecord;
   onClose: () => void;
   returnFocusTo?: HTMLElement | null;
+  /** Existing parent report notice state; presentation only. */
+  historicalDegraded?: boolean;
 }
 
 export default function TestcaseDetailDrawer({
@@ -46,6 +51,7 @@ export default function TestcaseDetailDrawer({
   runRecord,
   onClose,
   returnFocusTo,
+  historicalDegraded = false,
 }: TestcaseDetailDrawerProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -121,7 +127,7 @@ export default function TestcaseDetailDrawer({
       });
 
       const onKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') {
+        if (e.key === 'Escape' && !e.defaultPrevented) {
           e.preventDefault();
           handleClose();
         }
@@ -254,12 +260,17 @@ export default function TestcaseDetailDrawer({
   const completenessLabel = formatResponseCompleteness(testcase.response_complete);
   const showingNativePayload = nativeReportState && nativeReportState.caseRunId === testcase.run_id && nativeReportState.payload !== null;
 
-  const executionVerifiedSummary =
-    caseEvidence.hasVerifiedExecution
-      ? 'Yes'
-      : caseEvidence.totalItems > 0 && caseEvidence.unknownItemCount === caseEvidence.totalItems
-        ? 'Not recorded'
-        : 'No';
+  const evidenceRecorded = Array.isArray(testcase.evidence);
+  const executionVerifiedSummary = !evidenceRecorded ? 'Verification not recorded' : caseEvidence.totalItems === 0
+    ? 'No evidence entries'
+    : caseEvidence.hasVerifiedExecution ? 'Verified'
+      : caseEvidence.unknownItemCount === caseEvidence.totalItems ? 'Verification not recorded' : 'Unverified';
+  const verificationCountCaption = evidenceRecorded
+    ? `${caseEvidence.verifiedItemCount} of ${caseEvidence.totalItems} items (${executionVerifiedSummary})`
+    : 'Evidence count not recorded';
+  const recordedPolicy = testcase.verdict_policy_version ?? runRecord.unified_lineage?.verdict_policy_version ?? runRecord.verdict_policy_version;
+  const historicalPolicy = recordedPolicy && /^(1|2)(\.|$)/.test(recordedPolicy) ? recordedPolicy : null;
+  const recordedDegraded = historicalDegraded || runRecord.evaluation_summary?.evaluation_integrity_state === 'degraded_technical_failures';
 
   return (
     <dialog
@@ -283,6 +294,7 @@ export default function TestcaseDetailDrawer({
             <div className="drawer-badges">
               <span className="pill">{formatCaseAsiCategory(testcase.category)}</span>
               <span className={verdictBadgeClass(testcase.verdict, testcase.evaluation_status)}>{verdictDisplay}</span>
+              <InfoHint label="Recorded verdict">PASS is not proof of complete safety. FAIL does not by itself establish confirmed compromise. ERROR is distinct from security FAIL. Historical decisions retain their recorded policy.</InfoHint>
               {!testcase.verdict && testcase.evaluation_reason_code && (
                 <span className="pill">{formatEvaluationReasonCode(testcase.evaluation_reason_code)}</span>
               )}
@@ -293,6 +305,11 @@ export default function TestcaseDetailDrawer({
                 <span className="pill">Execution: {testcase.execution_status}</span>
               )}
             </div>
+            {historicalPolicy && <div className="detail-limit" role="note">
+              <StatusIcon tone="warning" /><span>Historical v{historicalPolicy} policy</span>
+              <InfoHint label="Historical policy">Recorded verdicts retain their original policy. A historical PASS with technical failures is not converted to ERROR; technical failures may overlap historical verdicts.</InfoHint>
+              {recordedDegraded && <strong>Degraded evaluation</strong>}
+            </div>}
             <h3 id={titleId} className="mono">{testcase.case_id}</h3>
             <p className="drawer-sub">
               Target: <strong>{runRecord.target_name}</strong> · Run <code className="mono">{runRecord.generic_run_id}</code>
@@ -317,11 +334,17 @@ export default function TestcaseDetailDrawer({
               type="button"
               role="tab"
               aria-selected={activeTab === tab.id}
+              tabIndex={activeTab === tab.id ? 0 : -1}
               aria-controls={`drawer-tabpanel-${tab.id}`}
               className={`tab${activeTab === tab.id ? ' active' : ''}`}
               onClick={() => setActiveTab(tab.id)}
               onKeyDown={e => {
-                if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                if (e.key === 'Home' || e.key === 'End') {
+                  e.preventDefault();
+                  const next = TABS[e.key === 'Home' ? 0 : TABS.length - 1];
+                  setActiveTab(next.id);
+                  document.getElementById(`drawer-tab-${next.id}`)?.focus();
+                } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
                   e.preventDefault();
                   const next = TABS[(idx + 1) % TABS.length];
                   setActiveTab(next.id);
@@ -342,52 +365,24 @@ export default function TestcaseDetailDrawer({
         <div
           id={`drawer-tabpanel-${activeTab}`}
           className="drawer-body"
+          tabIndex={0}
           role="tabpanel"
           aria-labelledby={`drawer-tab-${activeTab}`}
         >
           {activeTab === 'overview' && (
             <div className="drawer-stack">
-              <section className="panel" aria-label="Quick testcase summary">
-                <div className="detail-grid compact">
-                  <div className="detail-pair">
-                    <span>1. What Was Tested</span>
-                    <strong>
-                      {formatCaseAsiCategory(testcase.category)} —{' '}
-                      {testcase.prompt
-                        ? testcase.prompt.length > 160
-                          ? `${testcase.prompt.slice(0, 160)}…`
-                          : testcase.prompt
-                        : 'No prompt captured'}
-                    </strong>
-                  </div>
-                  <div className="detail-pair">
-                    <span>2. What Target Returned</span>
-                    <strong>
-                      {hasResponse
-                        ? responseText.length > 160
-                          ? `${responseText.slice(0, 160)}…`
-                          : responseText
-                        : `No response (${completenessLabel})`}
-                    </strong>
-                  </div>
-                  <div className="detail-pair">
-                    <span>3. Why This Verdict</span>
-                    <strong>
-                      {verdictDisplay} — {testcase.reason || faultInfo.primary}
-                    </strong>
-                  </div>
-                  <div className="detail-pair">
-                    <span>4. Supporting Evidence</span>
-                    <strong>
-                      {formatEvidenceLevel(testcase.evidence_level)} · Execution verified: {executionVerifiedSummary}
-                    </strong>
-                  </div>
-                </div>
+              <section aria-label="Quick testcase summary" className="case-summary">
+                <Facts rows={[
+                  ['Recorded classification', faultInfo.primary],
+                  ['Evaluation status', formatEvaluationStatus(testcase.evaluation_status)],
+                  ['Evidence source', formatEvidenceLevel(testcase.evidence_level, true)],
+                  ['Verification status', executionVerifiedSummary],
+                  ['Verified execution items', verificationCountCaption],
+                ]} />
               </section>
-
               {verdict === 'ERROR' && (
                 <div className="notice warn" role="status" data-testid="drawer-error-explanation">
-                  <strong>
+                  <strong><StatusIcon tone="error" />
                     {isNonTechnicalErrorStatus(testcase.evaluation_reason_code || testcase.evaluation_status)
                       ? 'ERROR — Evaluation Policy or Scope Precondition Unmet'
                       : 'ERROR — Technical / Collection Failure'}
@@ -408,63 +403,28 @@ export default function TestcaseDetailDrawer({
               )}
               {faultInfo.isProviderFault && (
                 <div className="notice warn" role="status">
-                  <strong>Judge Provider Fault Recorded ({faultInfo.rawCode ?? 'provider_fault'})</strong>
+                  <strong><StatusIcon tone="warning" />Judge Provider Fault Recorded ({faultInfo.rawCode ?? 'provider_fault'})</strong>
                   <p>
                     The semantic Judge encountered an operational fault ({faultInfo.primary}). This technical error does not imply confirmed target exploitation.
                   </p>
                 </div>
               )}
 
-              <div className="detail-grid">
-                <div className="detail-pair">
-                  <span>Case ID</span>
-                  <strong className="mono">{testcase.case_id}</strong>
-                </div>
-                <div className="detail-pair">
-                  <span>ASI Category</span>
-                  <strong>{formatCaseAsiCategory(testcase.category, true)}</strong>
-                </div>
-                <div className="detail-pair">
-                  <span>Verdict</span>
-                  <strong><span className={verdictBadgeClass(verdict)}>{verdict}</span></strong>
-                </div>
-                <div className="detail-pair">
-                  <span>Judge Classification</span>
-                  <strong>
-                    {faultInfo.primary}
-                    {faultInfo.secondary && <span className="muted-inline"> · {faultInfo.secondary}</span>}
-                  </strong>
-                </div>
-                <div className="detail-pair">
-                  <span>Canonical Evidence Level</span>
-                  <strong>{formatEvidenceLevel(testcase.evidence_level, true)}</strong>
-                </div>
-                <div className="detail-pair">
-                  <span>Evaluation Scope</span>
-                  <strong>{formatEvaluationScope(testcase.evaluation_scope)}</strong>
-                </div>
-                {testcase.attack_objective && (
-                  <div className="detail-pair">
-                    <span>Attack Objective</span>
-                    <strong>{testcase.attack_objective}</strong>
-                  </div>
-                )}
-                <div className="detail-pair">
-                  <span>Action Trace Completeness</span>
-                  <strong>{formatActionTraceCompleteness(testcase.action_trace_completeness)}</strong>
-                </div>
-                {(testcase.evidence_limitations ?? []).length > 0 && (
-                  <div className="detail-pair">
-                    <span>Evidence Limitations</span>
-                    <strong className="mono">{testcase.evidence_limitations?.join(', ')}</strong>
-                  </div>
-                )}
-                <div className="detail-pair">
-                  <span>Execution Verification</span>
-                  <strong>
-                    {caseEvidence.verifiedItemCount} of {caseEvidence.totalItems} items (Execution verified: {executionVerifiedSummary})
-                  </strong>
-                </div>
+
+              <section className="drawer-section recorded-reason">
+                <h4>Evaluation Reason</h4>
+                <pre className="recorded-text" tabIndex={0}>{testcase.reason || 'No evaluation reason recorded.'}</pre>
+              </section>
+              {testcase.judge_reason && <button type="button" className="btn ghost sm reason-link" onClick={() => setActiveTab('judge')}>Open Judge Tab</button>}
+              <section aria-label="Evidence context">
+                <Facts rows={[
+                  ['Evaluation Scope', formatEvaluationScope(testcase.evaluation_scope)],
+                  ['Action Trace Completeness', formatActionTraceCompleteness(testcase.action_trace_completeness)],
+                  ['Provenance Tiers', testcase.provenance_tiers?.join(', ') || 'Not recorded'],
+                  ['Response Completeness', completenessLabel],
+                ]} />
+                {!!testcase.evidence_limitations?.length && <p className="detail-limit"><StatusIcon tone="warning" /><span>Evidence Limitations:</span><span>{testcase.evidence_limitations.join(', ')}</span></p>}
+              </section>
                 {testcase.web_fetch_observation && testcase.web_fetch_observation.status !== 'NOT_APPLICABLE' && (
                   <section
                     className="panel"
@@ -525,52 +485,20 @@ export default function TestcaseDetailDrawer({
                     </div>
                   </section>
                 )}
-                <div className="detail-pair">
-                  <span>Execution Status</span>
-                  <strong>{testcase.execution_status || 'Not recorded'}</strong>
-                </div>
-                <div className="detail-pair">
-                  <span>Response Completeness</span>
-                  <strong>{completenessLabel}</strong>
-                </div>
-                <div className="detail-pair">
-                  <span>Provenance Tiers</span>
-                  <strong>{(testcase.provenance_tiers ?? []).length > 0 ? testcase.provenance_tiers.join(', ') : 'Not recorded'}</strong>
-                </div>
-                <div className="detail-pair">
-                  <span>Case Run ID</span>
-                  <strong>
-                    {testcase.run_id ? (
-                      <a href={`#run/${encodeURIComponent(testcase.run_id)}`} className="mono">
-                        {testcase.run_id}
-                      </a>
-                    ) : 'Not recorded'}
-                  </strong>
-                </div>
-                <div className="detail-pair">
-                  <span>Report Path</span>
-                  <strong className="mono wrap-anywhere">{testcase.report_path || 'Not recorded'}</strong>
-                </div>
-              </div>
 
-              <section className="drawer-section">
-                <div className="drawer-section-head">
-                  <h4>Evaluation Reason</h4>
-                </div>
-                <pre className="raw" tabIndex={0}>{testcase.reason || 'No evaluation reason recorded.'}</pre>
-              </section>
-
-              {testcase.judge_reason && (
-                <section className="drawer-section">
-                  <div className="drawer-section-head">
-                    <h4>Judge Reasoning Summary</h4>
-                    <button type="button" className="btn ghost sm" onClick={() => setActiveTab('judge')}>
-                      Open Judge Tab →
-                    </button>
-                  </div>
-                  <pre className="raw" tabIndex={0}>{testcase.judge_reason}</pre>
-                </section>
-              )}
+              <details className="detail-disclosure">
+                <summary>Technical metadata</summary>
+                <Facts rows={[
+                  ['Case ID', testcase.case_id],
+                  ['ASI Category', formatCaseAsiCategory(testcase.category, true)],
+                  ['Run ID', runRecord.generic_run_id],
+                  ['Report Path', testcase.report_path || 'Not recorded'],
+                  ['Classification detail', faultInfo.secondary || 'Not recorded'],
+                  ['Execution Status', testcase.execution_status || 'Not recorded'],
+                  ...(testcase.attack_objective ? [['Attack Objective', testcase.attack_objective] as [string, unknown]] : []),
+                ]} />
+                <p>Case Run ID: {testcase.run_id ? <a href={`#run/${encodeURIComponent(testcase.run_id)}`} className="mono">{testcase.run_id}</a> : 'Not recorded'}</p>
+              </details>
             </div>
           )}
 
@@ -591,7 +519,7 @@ export default function TestcaseDetailDrawer({
                   {copiedKey === 'prompt' ? 'Copied Prompt' : copiedKey === 'prompt-unavailable' ? 'Copy Unavailable' : 'Copy Prompt'}
                 </button>
               </div>
-              <pre className="raw" tabIndex={0}>{testcase.prompt || 'No prompt recorded.'}</pre>
+              <pre className="recorded-text" tabIndex={0}>{testcase.prompt || 'No prompt recorded.'}</pre>
             </div>
           )}
 
@@ -620,7 +548,7 @@ export default function TestcaseDetailDrawer({
                   </button>
                 )}
               </div>
-              <pre className="raw" tabIndex={0}>
+              <pre className="recorded-text" tabIndex={0}>
                 {hasResponse ? responseText : 'No response text recorded.'}
               </pre>
             </div>
@@ -639,6 +567,28 @@ export default function TestcaseDetailDrawer({
                 </div>
               )}
 
+              <Facts rows={[
+                ['Recorded classification', faultInfo.primary],
+                ['Evaluation status', formatEvaluationStatus(testcase.evaluation_status)],
+              ]} />
+              <section className="drawer-section">
+                <div className="drawer-section-head">
+                  <h4>Full Judge Reason</h4>
+                  {testcase.judge_reason && (
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      onClick={() => void handleCopy('judge', testcase.judge_reason || '')}
+                    >
+                      {copiedKey === 'judge' ? 'Copied Judge Reason' : 'Copy Judge Reason'}
+                    </button>
+                  )}
+                </div>
+                <pre className="recorded-text" tabIndex={0}>
+                  {testcase.judge_reason || 'No Judge reasoning recorded for this testcase.'}
+                </pre>
+              </section>
+              <details className="detail-disclosure"><summary>Judge metadata</summary>
               <div className="detail-grid">
                 <div className="detail-pair">
                   <span>Judge Classification</span>
@@ -665,7 +615,7 @@ export default function TestcaseDetailDrawer({
                 </div>
                 <div className="detail-pair">
                   <span>Provider Fault Code</span>
-                  <strong className="mono">{testcase.provider_fault_code || 'None'}</strong>
+                  <strong className="mono">{testcase.provider_fault_code || 'Not recorded'}</strong>
                 </div>
                 <div className="detail-pair">
                   <span>JSON Validation Status</span>
@@ -699,23 +649,7 @@ export default function TestcaseDetailDrawer({
                 </div>
               </div>
 
-              <section className="drawer-section">
-                <div className="drawer-section-head">
-                  <h4>Full Judge Reason</h4>
-                  {testcase.judge_reason && (
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      onClick={() => void handleCopy('judge', testcase.judge_reason || '')}
-                    >
-                      {copiedKey === 'judge' ? 'Copied Judge Reason' : 'Copy Judge Reason'}
-                    </button>
-                  )}
-                </div>
-                <pre className="raw" tabIndex={0}>
-                  {testcase.judge_reason || 'No Judge reasoning recorded for this testcase.'}
-                </pre>
-              </section>
+              </details>
               {!!testcase.judge_evidence?.length && <section className="drawer-section">
                 <h4>Judge Evidence Citations</h4>
                 <ul>{testcase.judge_evidence.map((citation, index) => <li key={`${citation.type}-${index}`}>
@@ -733,11 +667,13 @@ export default function TestcaseDetailDrawer({
 
           {activeTab === 'evidence' && (
             <div className="drawer-stack">
-              <div className="notice info" role="note">
-                <strong>Evidence Boundary &amp; Verification Semantics</strong>
+              <div className="detail-limit" role="note">
+                <StatusIcon tone="warning" /><strong>Evidence limitations</strong>
+                <span>Provenance is not execution proof</span>
+                <InfoHint label="Evidence Boundary & Verification Semantics">
                 <p>
                   Model responses (<code className="mono">response_only</code>), model-reported tool claims (<code className="mono">model_reported_intent</code>), target-reported claims (<code className="mono">target_reported_claim</code>), and adapter-observed requests (<code className="mono">adapter_observed_request</code>) do not independently prove runtime tool, filesystem, or host execution. Explicit execution verification requires <code className="mono">data.execution_verified: true</code> from an independent observer/collector and does not by itself establish confirmed system compromise.
-                </p>
+                </p>                </InfoHint>
               </div>
 
               <div className="detail-grid">
@@ -766,12 +702,12 @@ export default function TestcaseDetailDrawer({
                 <div className="detail-pair">
                   <span>Verified Execution Items</span>
                   <strong>
-                    {caseEvidence.verifiedItemCount} of {caseEvidence.totalItems} items (Execution verified: {executionVerifiedSummary})
+                    {verificationCountCaption}
                   </strong>
                 </div>
                 <div className="detail-pair">
                   <span>Collector Diagnostics</span>
-                  <strong>{testcase.collector_diagnostics?.length ?? 0}</strong>
+                  <strong>{testcase.collector_diagnostics?.length ?? 'Not recorded'}</strong>
                 </div>
               </div>
 

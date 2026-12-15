@@ -3255,3 +3255,77 @@ button.info-hint-trigger:hover, button.info-hint-trigger[aria-expanded="true"] {
 }
 
 .execution-report > .notice { margin: 0; }
+/* Stage 05: read-only evidence detail presentation. */
+dialog.detail-drawer {
+  /* Percentages resolve against the usable fixed containing block under zoom. */
+  height: 100%;
+  max-height: 100%;
+}
+.detail-drawer .drawer-body { min-height: 0; overscroll-behavior: contain; }
+.detail-drawer :is(.drawer-body,.drawer-tabs,.raw),
+.native-report-detail .raw { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.detail-drawer .drawer-head { padding: 16px 20px; }
+.detail-drawer .drawer-head > .btn { flex-shrink: 0; }
+.detail-drawer .drawer-stack { gap: 16px; }
+.detail-drawer .drawer-title-group h3 { font-size: 16px; }
+.detail-drawer .drawer-sub { line-height: 1.5; }
+.detail-drawer .detail-pair {
+  background: none; border: 0; border-radius: 0; padding: 0;
+  align-content: start;
+}
+.detail-drawer .detail-pair span {
+  text-transform: none; letter-spacing: normal; font-size: 12px; font-weight: 500;
+}
+.detail-drawer .detail-pair strong { font-weight: 500; line-height: 1.5; }
+.detail-drawer .detail-grid { gap: 12px 24px; }
+.detail-drawer .facts, .native-report-detail .facts { gap: 12px 24px; margin: 12px 0; }
+.detail-drawer .facts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.detail-drawer .facts dt, .native-report-detail .facts dt { color: var(--muted); font-weight: 500; }
+.detail-drawer .facts dd, .native-report-detail .facts dd { color: var(--ink); line-height: 1.5; }
+.detail-drawer .case-summary .facts { margin-top: 0; }
+.detail-drawer .recorded-reason { border-block: 1px solid var(--line); padding-block: 16px; }
+.recorded-text {
+  margin: 0; padding: 12px 16px; border: 0; border-radius: var(--radius-sm);
+  background: var(--surface-soft); color: var(--ink);
+  font-family: inherit; font-size: 14px; font-weight: 400; line-height: 1.7;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%;
+}
+.detail-drawer .reason-link { justify-self: start; }
+.detail-limit {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px;
+  font-size: 13px; line-height: 1.5; color: var(--ink); overflow-wrap: anywhere;
+}
+.detail-limit .status-icon { flex-shrink: 0; }
+.detail-disclosure { border-top: 1px solid var(--line); padding-block: 8px; min-width: 0; }
+.detail-disclosure > summary { cursor: pointer; font-size: 13px; font-weight: 600; padding-block: 4px; }
+.detail-drawer .panel, .native-report-detail .panel {
+  border: 0; border-radius: 0; box-shadow: none; padding: 16px 0;
+  background: none; border-top: 1px solid var(--line); margin: 0;
+}
+.detail-drawer .panel h2, .native-report-detail .panel h2 { font-size: 16px; margin: 0 0 12px; }
+.detail-drawer .evidence-entry, .native-report-detail .evidence-entry {
+  background: none; border: 0; border-radius: 0; border-top: 1px solid var(--line);
+  padding: 16px 0; gap: 8px; margin: 0;
+}
+.detail-drawer .evidence-entry h3, .native-report-detail .evidence-entry h3 { margin: 0; font-size: 14px; }
+.detail-drawer .evidence-entry p, .native-report-detail .evidence-entry p { margin: 4px 0; }
+.native-report-detail { gap: 16px; }
+.native-report-detail .page-title { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.native-report-detail .page-title > div:not(.native-report-actions) { flex: 1 1 300px; min-width: 0; }
+.native-report-detail .native-report-actions { order: 3; }
+.native-report-detail .page-title h1 { font-size: 24px; overflow-wrap: anywhere; }
+.native-report-detail .page-title p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.native-report-detail .source-text { background: var(--surface-soft); border: 0; padding: 12px 16px; line-height: 1.7; max-inline-size: 80ch; }
+.native-report-detail .archived-card {
+  border: 0; border-left: 2px solid var(--line); border-radius: 0;
+  padding: 0 0 0 16px; margin: 16px 0;
+}
+.native-report-detail .archived-card .judge-panel { border: 0; padding: 12px 0; }
+.native-report-detail .evidence-sequence li { padding: 8px 12px; margin: 8px 0; background: var(--surface-soft); }
+.native-report-detail .evidence-group { margin-top: 16px; }
+.detail-drawer .notice { margin: 0; }
+.detail-drawer .notice strong .status-icon { vertical-align: middle; margin-right: 6px; }
+@media (max-width: 760px) {
+  .detail-drawer .facts { grid-template-columns: minmax(0,1fr); }
+  .detail-drawer .drawer-head { padding: 12px 14px; }
+}

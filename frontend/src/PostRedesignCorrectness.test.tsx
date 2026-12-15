@@ -327,7 +327,7 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
     fireEvent.click(within(tc3Row).getByRole('button', { name: 'View details' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('tab', { name: 'Evidence' }));
-    expect(within(dialog).getByText('0 of 1 items (Execution verified: No)')).toBeInTheDocument();
+    expect(within(dialog).getByText('0 of 1 items (Unverified)')).toBeInTheDocument();
     await within(dialog).findByText('Source-reported execution verified');
     expect(within(dialog).getByText('Source-reported execution verified').closest('div')).toHaveTextContent('false');
     expect(within(dialog).getByText(/reported result is not independent execution proof/)).toBeInTheDocument();
@@ -347,7 +347,7 @@ describe('Post UI/UX Redesign Targeted Correctness Fixes (P0 / P1 / P2)', () => 
     fireEvent.click(within(tc7Row).getByRole('button', { name: 'View details' }));
     const dialog7 = await screen.findByRole('dialog');
     fireEvent.click(within(dialog7).getByRole('tab', { name: 'Evidence' }));
-    expect(within(dialog7).getByText('2 of 3 items (Execution verified: Yes)')).toBeInTheDocument();
+    expect(within(dialog7).getByText('2 of 3 items (Verified)')).toBeInTheDocument();
   });
 
   it('P0-3: freezes Preview configuration and Select All / Select Ready Only while Start Scan is pending in flight', async () => {

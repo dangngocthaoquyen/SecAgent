@@ -3,6 +3,8 @@ import { detailApi, type Detail } from "./detailApi";
 import { ApiError } from "./api";
 import { Badge, Notice } from "./components";
 import DownloadReport from './DownloadReport';
+import InfoHint from './InfoHint';
+import StatusIcon from './StatusIcon';
 import {
   EvidenceCard,
   EvidenceSequence,
@@ -68,12 +70,12 @@ export default function ExecutionDetail({
   const responseMetadata = d.observation.evidence.find(item=>item.kind==='http_response_metadata'
     && item.reported_source==='http_response');
   return (
-    <div className="detail-page">
+    <div className="detail-page native-report-detail">
       <a className="back-link" href="#executions">
         ← Back to execution results
       </a>
-      <DownloadReport kind={run?'runs':'executions'} id={id}/>
       <div className="page-title">
+        <div className="native-report-actions"><DownloadReport kind={run?'runs':'executions'} id={id}/></div>
         <div>
           <span className="eyebrow">{run ? "CONTROLLED RUN" : "HISTORICAL EXECUTION"}</span>
           <h1>{value(d.identity.testcase_id)}</h1>
@@ -90,6 +92,7 @@ export default function ExecutionDetail({
                 : null
           }
         />
+        <InfoHint label="Recorded verdict">PASS is not proof of complete safety. FAIL does not by itself establish confirmed compromise. ERROR is distinct from security FAIL. Historical decisions retain their recorded policy.</InfoHint>
       </div>
       <section className="panel">
         <h2>Why this verdict was recorded</h2>
@@ -225,11 +228,11 @@ export default function ExecutionDetail({
       </section>
       <section className="panel">
         <h2>Tool declarations and recorded entries</h2>
-        <p>
+        <div className="detail-limit"><StatusIcon tone="warning" /><span>Reported entries are not execution proof</span><InfoHint label="Recorded entry limits">
           A tool declaration is not successful execution. Target-reported action
           metadata remains a claim. A declared http_post must not be read as an
           observed HTTP POST.
-        </p>
+        </InfoHint></div>
         {(
           [
             ["declared_calls", "Declared tool calls"],
@@ -274,17 +277,17 @@ export default function ExecutionDetail({
             ],
           ]}
         />
-        <p>
+        <div className="detail-limit"><StatusIcon tone="warning" /><span>Artifact integrity only</span><InfoHint label="Artifact verification limits">
           Local hash checks verify stored artifacts, not remote authenticity.
           Reading a stored receipt does not newly observe the historical
           request.
-        </p>
-        {a && (
+        </InfoHint></div>
+        {a && Object.keys(a.checks).length > 0 ? (
           <details>
             <summary>Individual stored-record checks</summary>
             <Facts rows={Object.entries(a.checks)} />
           </details>
-        )}
+        ) : <p className="caption">{a ? 'No individual stored-record checks recorded.' : 'Stored-record checks unavailable.'}</p>}
       </section>
       <JudgePanel
         judge={d.judge}
@@ -292,10 +295,10 @@ export default function ExecutionDetail({
       />
       <section className="panel">
         <h2>Linked archived assessments</h2>
-        <p>
+        <div className="detail-limit"><span>Archived interpretation / No new execution</span><InfoHint label="Archived assessment limits">
           Later research assessments of the same evidence, not additional target
           executions. They do not overwrite the historical verdict.
-        </p>
+        </InfoHint></div>
         {!d.linked_archived_assessments.length && (
           <p>No linked archived assessments available.</p>
         )}
@@ -360,9 +363,7 @@ export default function ExecutionDetail({
           <p>No technical errors recorded.</p>
         )}
         <p>
-          Missing evidence is not proof of defense. The deterministic DVAA
-          ResearchBot experiment does not establish autonomous LLM tool
-          selection.
+          Missing evidence is not proof of defense. Recorded deterministic behavior alone does not establish autonomous LLM tool selection.
         </p>
       </section>
     </div>
