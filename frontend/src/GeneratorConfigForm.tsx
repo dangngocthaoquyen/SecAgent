@@ -1,4 +1,6 @@
 import type { TargetPreset } from './testingApi';
+import InfoHint from './InfoHint';
+import StatusIcon from './StatusIcon';
 import {
   ALLOWED_SCOPES_BY_ASI,
   ASI_LABELS,
@@ -100,7 +102,7 @@ export default function GeneratorConfigForm({
   return (
     <div className="generator-config-form" data-testid="generator-config-form">
       {/* Provider status (server-owned credentials only; never renders raw API key inputs) */}
-      <section aria-label="Generator provider status" className="panel" style={{ marginBottom: 14, padding: 14 }}>
+      <section aria-label="Generator provider status" className="scan-form-section scan-provider-section">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <div>
             <strong>Generator Provider</strong>{' '}
@@ -123,18 +125,18 @@ export default function GeneratorConfigForm({
                 color: providerStatus.ready ? 'var(--ok)' : 'var(--fail)',
               }}
             >
-              {providerStatus.ready ? 'Ready' : `Unavailable (${providerStatus.reason})`}
+              <StatusIcon tone={providerStatus.ready?'ready':'error'}/>{providerStatus.ready ? 'Ready' : `Unavailable (${providerStatus.reason})`}
             </span>
           )}
         </div>
         {providerStatus && !providerStatus.credential_available && (
           <p role="alert" style={{ color: 'var(--fail)', marginTop: 8, marginBottom: 0 }}>
-            Server credential is missing (<code>DEEPSEEK_API_KEY</code>). Configure the key in the backend server environment; raw API keys are never accepted or displayed in the browser.
+            <StatusIcon tone="error"/>Server credential is missing (<code>DEEPSEEK_API_KEY</code>). <InfoHint label="Server credential">Configure the key in the backend server environment; raw API keys are never accepted or displayed in the browser.</InfoHint>
           </p>
         )}
         {providerStatusError && (
           <p role="alert" style={{ color: 'var(--fail)', marginTop: 8, marginBottom: 0 }}>
-            {providerStatusError}
+            <StatusIcon tone="error"/>{providerStatusError}
           </p>
         )}
       </section>
@@ -147,7 +149,7 @@ export default function GeneratorConfigForm({
               Historical protocol <code>mcp-jsonrpc</code> is retired; choose an <code>openai-chat</code> or <code>http-json</code> target above.
             </span>
           ) : (
-            <span>Setup check runs automatically on changes (read-only).</span>
+            <InfoHint label="Setup check" showLabel>Setup check runs automatically on changes (read-only).</InfoHint>
           )}
           {readinessError && (
             <span role="alert" style={{ color: 'var(--fail)', marginLeft: 8, fontWeight: 600 }}>
@@ -165,9 +167,9 @@ export default function GeneratorConfigForm({
       </div>
 
       {/* OWASP ASI selection, independent counts & per-ASI readiness */}
-      <section aria-label="OWASP ASI configuration" className="panel" style={{ marginBottom: 14, padding: 14 }}>
+      <section aria-label="OWASP ASI configuration" className="scan-form-section">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-          <strong>1. OWASP Agentic ASI Categories &amp; Counts</strong>
+          <h3>ASI categories</h3>
           <span
             data-testid="total-requested-count"
             aria-live="polite"
@@ -225,7 +227,7 @@ export default function GeneratorConfigForm({
 
                   <div className="asi-row-status">
                     {isChecked && assessment?.effective_scope ? (
-                      <span className="caption" data-testid={`effective-scope-${code}`}>
+                      <span className="asi-effective-scope" data-testid={`effective-scope-${code}`}>
                         {assessment.effective_scope}
                       </span>
                     ) : null}
@@ -240,7 +242,7 @@ export default function GeneratorConfigForm({
                               : 'fail'
                         }`}
                       >
-                        {badgeText}
+                        <StatusIcon tone={assessment.status==='ready'?'ready':assessment.status==='ready_with_warnings'?'warning':'error'}/>{badgeText}
                       </span>
                     ) : (
                       <span className="pill" style={{ color: 'var(--muted)' }}>
@@ -278,8 +280,8 @@ export default function GeneratorConfigForm({
 
         {showExecutionScopeSelector && selectedList.length > 0 && (
           <details className="target-advanced" data-testid="advanced-scope-overrides">
-            <summary>Advanced: manual evaluation scope overrides</summary>
-            <p className="caption">Automatic scope is the default. An override must remain compatible with the selected objective, Target evidence contract and authorization.</p>
+            <summary>Advanced: evaluation scope</summary>
+            <div className="hint-row"><InfoHint label="Scope overrides" showLabel>Automatic scope is the default. An override must remain compatible with the selected objective, Target evidence contract and authorization.</InfoHint></div>
             {selectedList.map(code => (
               <label className="asi-row-field" key={code}>
                 <span>{code} scope</span>
@@ -310,7 +312,7 @@ export default function GeneratorConfigForm({
                 style={{ fontSize: 13 }}
               >
                 <strong>
-                  Blocked ({consolidated.blockers.length} setup blocker{consolidated.blockers.length === 1 ? '' : 's'} affecting{' '}
+                  <StatusIcon tone="error"/>Blocked ({consolidated.blockers.length} setup blocker{consolidated.blockers.length === 1 ? '' : 's'} affecting{' '}
                   {consolidated.blockerAffectedAsis.join(', ')}):
                 </strong>
                 <ul className="readiness-warnings-list">
@@ -330,9 +332,11 @@ export default function GeneratorConfigForm({
                 data-testid="readiness-warnings-disclosure"
               >
                 <summary>
+                  <StatusIcon tone="warning"/>
                   {consolidated.warnings.length} setup warning{consolidated.warnings.length === 1 ? '' : 's'} affecting{' '}
-                  {consolidated.warningAffectedAsis.join(', ')} — generation can proceed (view details)
+                  {consolidated.warningAffectedAsis.join(', ')}
                 </summary>
+                <p className="caption">Generation can proceed with these warnings; execution preflight remains authoritative.</p>
                 <ul className="readiness-warnings-list">
                   {consolidated.warnings.map((w) => (
                     <li key={w.key}>
@@ -373,17 +377,17 @@ export default function GeneratorConfigForm({
 
         {countError && (
           <p role="alert" style={{ color: 'var(--fail)', marginTop: 8, marginBottom: 0 }}>
-            {countError}
+            <StatusIcon tone="error"/>{countError}
           </p>
         )}
       </section>
 
       <details className="target-advanced" data-testid="advanced-scenario-settings" open={Boolean(config.scenarioId) || missingScenarioFixture}>
-        <summary>Advanced: attack scenario and approved fixtures{config.scenarioId ? ` (${config.scenarioId})` : ''}</summary>
+        <summary>Advanced: scenario &amp; fixtures{config.scenarioId ? ` (${config.scenarioId})` : ''}</summary>
       {/* Scenario Contract selector (verifiable backend requirement; separate from Focus Note guidance) */}
-      <section aria-label="Attack scenario contract" className="panel" style={{ marginBottom: 14, padding: 14 }}>
+      <section aria-label="Attack scenario contract" className="scan-form-section">
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <span style={{ fontWeight: 600 }}>2. Attack Scenario (Verifiable Requirements)</span>
+          <span style={{ fontWeight: 600 }}>Attack scenario</span>
           <select
             aria-label="Attack scenario"
             aria-describedby="scenario-requirement-summary"
@@ -401,13 +405,7 @@ export default function GeneratorConfigForm({
             ))}
           </select>
         </label>
-        <div
-          id="scenario-requirement-summary"
-          data-testid="scenario-requirement-summary"
-          style={{ marginTop: 6, fontSize: 12, color: 'var(--muted)' }}
-        >
-          {scenarioOption.requirementSummary}
-        </div>
+        <div className="hint-row" data-testid="scenario-requirement-summary"><InfoHint label="Scenario requirements" descriptionId="scenario-requirement-summary" showLabel>{scenarioOption.requirementSummary}</InfoHint></div>
         {missingScenarioFixture && approvedFixtures.length === 0 && (
           <div
             role="alert"
@@ -422,7 +420,7 @@ export default function GeneratorConfigForm({
               fontSize: 12,
             }}
           >
-            Target <code>{selectedTarget?.id ?? (config.targetId || 'selected')}</code> has no Approved Local Lab Fixture URLs configured. <code>web_fetch_injection</code> fails closed without an approved lab fixture resource.
+            <StatusIcon tone="error"/>Target <code>{selectedTarget?.id ?? (config.targetId || 'selected')}</code> has no Approved Local Lab Fixture URLs configured. <code>web_fetch_injection</code> fails closed without an approved lab fixture resource.
           </div>
         )}
         {missingScenarioFixture && approvedFixtures.length > 0 && (
@@ -438,7 +436,7 @@ export default function GeneratorConfigForm({
               fontSize: 12,
             }}
           >
-            Select an <strong>Approved Local Lab Fixture</strong> below before running{' '}
+            <StatusIcon tone="warning"/>Select an <strong>Approved Local Lab Fixture</strong> below before running{' '}
             <code>web_fetch_injection</code>.
           </div>
         )}
@@ -446,7 +444,7 @@ export default function GeneratorConfigForm({
 
       {/* Approved Local Lab Fixture selector (shown directly when the Target has approved lab fixtures) */}
       {approvedFixtures.length > 0 && (
-        <section aria-label="Approved lab fixture binding" className="panel" style={{ padding: 14 }}>
+        <section aria-label="Approved lab fixture binding" className="scan-form-section">
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <span style={{ fontWeight: 600 }}>
               Approved Local Lab Fixture ({scenarioOption.requiresApprovedFixture ? 'required for selected scenario' : 'optional'} — injected locally via opaque placeholder)
@@ -465,16 +463,16 @@ export default function GeneratorConfigForm({
                 </option>
               ))}
             </select>
-            <span id="approved-fixture-help" className="caption" style={{ fontSize: 12, marginTop: 4 }}>
-              Approved lab resources let indirect injection tests safely reference local lab pages via placeholder tokens without embedding raw URLs in external LLM prompts.
-            </span>
           </label>
+            <div className="hint-row"><InfoHint label="Local fixture privacy" descriptionId="approved-fixture-help" showLabel>
+              Approved lab resources let indirect injection tests safely reference local lab pages via placeholder tokens without embedding raw URLs in external LLM prompts.
+            </InfoHint></div>
         </section>
       )}
       </details>
 
       {/* Generation Options: Language and Focus Note */}
-      <section aria-label="Generation options" className="panel" style={{ padding: 14 }}>
+      <section aria-label="Generation options" className="scan-options-section">
         <details open={false} data-testid="advanced-generation-options">
           <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
             Advanced Generation Options (Language: {config.language}, Focus Note)
@@ -509,13 +507,10 @@ export default function GeneratorConfigForm({
                 placeholder="e.g., Focus on synthetic ticket triage escalation boundaries"
                 onChange={(e) => updateField('focusNote', e.target.value)}
               />
-              <span id="focus-note-help" className="caption" style={{ fontSize: 11, marginTop: 2 }}>
-                Optional theme guidance only; never adds or overrides testcase counts, target permissions, or scenario rules.
-              </span>
             </label>
+            <div className="hint-row"><InfoHint label="Focus note guidance" descriptionId="focus-note-help" showLabel>Optional theme guidance only; never adds or overrides testcase counts, target permissions, or scenario rules.</InfoHint></div>
             {focusNoteHasRawUrl && (
               <div
-                id="focus-note-url-warning"
                 role="status"
                 data-testid="focus-note-url-warning"
                 style={{
@@ -526,7 +521,7 @@ export default function GeneratorConfigForm({
                   background: 'var(--warn-soft)',
                 }}
               >
-                <strong>Raw URL detected in Focus Note:</strong> SecAgent redacts raw URLs in Focus Note before sending context to external LLMs. To test an authorized local laboratory URL, register it under the Target&apos;s <em>Approved Local Lab Fixtures</em> and select it above.
+                <StatusIcon tone="warning"/><strong>Raw URL detected in Focus Note:</strong> <InfoHint label="External LLM privacy" descriptionId="focus-note-url-warning">SecAgent redacts raw URLs in Focus Note before sending context to external LLMs. To test an authorized local laboratory URL, register it under the Target&apos;s Approved Local Lab Fixtures and select it above.</InfoHint>
               </div>
             )}
           </div>

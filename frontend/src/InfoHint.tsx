@@ -2,8 +2,9 @@ import {useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode} fro
 import {createPortal} from 'react-dom';
 
 /** Supporting copy only: actionable errors and warning labels stay in the page. */
-export default function InfoHint({label, children, showLabel = false}: {label: string; children: ReactNode; showLabel?: boolean}) {
-  const id = useId();
+export default function InfoHint({label, children, showLabel = false, descriptionId}: {label: string; children: ReactNode; showLabel?: boolean; descriptionId?: string}) {
+  const generatedId = useId();
+  const id = descriptionId ?? generatedId;
   const button = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLSpanElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
