@@ -206,7 +206,9 @@ describe('ScanResultsView and TestcaseDetailDrawer UI Contracts', () => {
     // Evidence tab displays honest boundary warning + recorded evidence
     fireEvent.click(within(dialog).getByRole('tab', { name: 'Evidence' }));
     expect(within(dialog).getByText(/do not independently prove runtime tool/i)).toBeInTheDocument();
-    expect(within(dialog).getByText('TC0001-output')).toBeInTheDocument();
+    // This older fixture has an invalid native run ID; do not invent reading
+    // metadata or dump raw generic evidence as a replacement native report.
+    expect(within(dialog).getByText(/Normalized evidence unavailable/)).toBeInTheDocument();
 
     // Raw Report tab accurately distinguishes stored case JSON from native SecAgent report
     fireEvent.click(within(dialog).getByRole('tab', { name: 'Raw Report' }));

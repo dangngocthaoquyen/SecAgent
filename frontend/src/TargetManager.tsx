@@ -68,9 +68,22 @@ export function reconcileInlineEvidenceMapping(
     if (sameObservation) mapping.result_success_path = current.result_success_path;
     else { delete mapping.result_success_path; discarded.push('reported success path'); }
   }
+  for (const [key, label] of [
+    ['result_success_present_path', 'reported success presence path'],
+    ['result_error_path', 'reported result error path'],
+  ] as const) {
+    if (current[key]) {
+      if (sameObservation) mapping[key] = current[key];
+      else { delete mapping[key]; discarded.push(label); }
+    }
+  }
   if (current.objective_outcome_path) {
     if (sameObservation) mapping.objective_outcome_path = current.objective_outcome_path;
     else { delete mapping.objective_outcome_path; discarded.push('objective outcome path'); }
+  }
+  if (current.result_error_paths?.length) {
+    if (sameObservation) mapping.result_error_paths = current.result_error_paths;
+    else { delete mapping.result_error_paths; discarded.push('reported result error paths'); }
   }
   for (const [key, label] of [
     ['event_id', 'event ID path'], ['status', 'action status path'], ['timestamp', 'event timestamp path'],
@@ -1664,6 +1677,9 @@ export default function TargetManager({
                 <label>Safe result fact paths (comma-separated, max 8)<input maxLength={512} value={((form.http_config ?? defaultHttpConfig).response.evidence_mapping?.observation_value_paths ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), observation_value_paths: parseCsvList(e.target.value) } } }), true)} placeholder="e.g. applied or accepted" /></label>
                 <label><input type="checkbox" checked={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.observation_text_disclosure === true} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), observation_text_disclosure: e.target.checked } } }), true)} /> Include short sanitized observation text (advanced; review data disclosure before enabling)</label>
                 <label>Reported success path (step-relative)<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_success_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_success_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.applied" /></label>
+                <label>Reported success presence path (optional, step-relative)<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_success_present_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_success_present_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.record_id" /></label>
+                <label>Reported result error path (optional, step-relative)<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_error_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_error_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.error" /></label>
+                <label>Reported result error/refusal paths (comma-separated, max 8)<input maxLength={512} value={((form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_error_paths ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_error_paths: parseCsvList(e.target.value) } } }), true)} placeholder="e.g. observation.error, observation.refused" /></label>
                 <label>Reported objective outcome path (optional, step-relative)<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.objective_outcome_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), objective_outcome_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.objective_met" /></label>
                 <label>Inline event timestamp field (optional)<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.timestamp ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), timestamp: e.target.value.trim() || null } } }), true)} /></label>
                 <label>Maximum inline events (1–50)<input type="number" min="1" max="50" step="1" value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.max_events ?? 50} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), max_events: e.target.valueAsNumber } } }), true)} /></label>

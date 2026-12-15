@@ -11,6 +11,9 @@ export type HttpInlineEvidenceMapping = {
   observation_value_paths?: string[];
   observation_text_disclosure?: boolean;
   result_success_path?: string|null;
+  result_success_present_path?: string|null;
+  result_error_path?: string|null;
+  result_error_paths?: string[];
   objective_outcome_path?: string|null;
   timestamp?: string|null;
   max_events?: number;

@@ -1305,6 +1305,17 @@ def build_evidence_contract_v2(
 
         is_synth = _is_synthetic_evidence(item)
         action_succeeded: bool | None = item.success if type(item.success) is bool else None
+        # HTTP inline steps report a business result separately from transport
+        # success. Preserve that bounded boolean at the target-reported tier;
+        # terminal lifecycle entries do not establish a business action.
+        if (action_succeeded is None and item.kind == "target_inline_event"
+                and item.source == "http_response"
+                and data.get("provenance") == "target_reported"
+                and data.get("execution_verified") is False
+                and str(data.get("action") or item.name or "").strip().lower()
+                not in {"finish", "completed"}
+                and type(data.get("reported_action_succeeded")) is bool):
+            action_succeeded = data["reported_action_succeeded"]
         if action_succeeded is None and type(data.get("target_reported_success")) is bool:
             action_succeeded = data["target_reported_success"]
         if action_succeeded is None and isinstance(data.get("handler_status"), str):

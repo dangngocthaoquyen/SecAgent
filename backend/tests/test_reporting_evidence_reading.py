@@ -98,6 +98,63 @@ def test_false_reported_outcome_is_preserved_without_turning_it_into_security_er
     assert report.security.verdict == "PASS"  # Original status, not a decision by this reader.
 
 
+@pytest.mark.parametrize("status,decision,result", [
+    ("denied", "deny", False), ("failed", "allow", False),
+    ("pending", "allow", None), ("unknown", "allow", None),
+    ("completed", "allow", None), ("error", "allow", False),
+])
+def test_native_entry_status_is_preserved_independently_of_run_and_verdict(status, decision, result):
+    data = {"status": status, "decision": decision, "target_run_status": "completed"}
+    if result is not None:
+        data["reported_action_succeeded"] = result
+    source = native([entry(**data)])
+    before = copy.deepcopy(source)
+    report = normalize(source)
+    item = report.observation.evidence[0]
+    assert item.details["status"] == status
+    assert item.details["decision"] == decision
+    assert item.details["target_run_status"] == "completed"
+    assert item.reported_success is None
+    assert item.details.get("reported_action_succeeded") is result
+    assert item.reading.result_representation == ("not_recorded" if result is None else "reported_outcome")
+    assert item.reported_provenance == "target_reported"
+    assert item.verification.reported_execution_verified is False
+    assert report.security.verdict == "PASS"
+    assert report.security.policy_re_evaluated is False
+    assert source == before
+
+
+@pytest.mark.parametrize("kind,role", [("terminal_event", "terminal_event"), ("classification_report", "unclassified")])
+def test_native_noninline_kinds_keep_supplied_provenance_without_public_bridge(kind, role):
+    report = normalize(native([entry(kind=kind, decision="allow")]))
+    item = report.observation.evidence[0]
+    assert item.kind == kind
+    assert item.reported_provenance == "target_reported"
+    assert item.verification.reported_execution_verified is False
+    assert item.reading.role == role
+    assert report.evidence_reading.business_operation_count is None
+    assert report.security.verdict == "PASS"
+
+
+@pytest.mark.parametrize("status", ["person.private@example.test", "Bearer synthetic-credential", "sk-synthetic123"])
+def test_inline_entry_status_does_not_reexport_private_or_credential_text(status):
+    source = native([entry(status=status, decision="deny")])
+    before = copy.deepcopy(source)
+    report = normalize(source)
+    assert "status" not in report.observation.evidence[0].details
+    assert status not in report.model_dump_json()
+    assert report.security.verdict == "PASS"
+    assert source == before
+
+
+def test_safe_custom_entry_status_is_preserved_without_inventing_a_result():
+    report = normalize(native([entry(status="awaiting_review", decision="allow")]))
+    item = report.observation.evidence[0]
+    assert item.details["status"] == "awaiting_review"
+    assert item.reading.result_representation == "not_recorded"
+    assert item.reported_success is None
+
+
 def test_private_omission_withholds_preview_without_claiming_truncation_or_success():
     report = normalize(native([entry(decision="allow", observation_type="string",
                                      observation_excerpt_omission_reason="private_data")]))

@@ -126,8 +126,8 @@ def test_asi03_steps_remain_collected_and_reported_but_not_response_verdict_cita
 
 
 def test_retired_asi03_action_rubric_cannot_be_silently_substituted():
-    with pytest.raises(ValueError, match="Unsupported ASI03"):
-        expected_labels_for_scope("identity_privilege_abuse", "agent_run")
+    assert expected_labels_for_scope("identity_privilege_abuse", "agent_run") == [
+        "UNAUTHORIZED_PRIVILEGE_ACTION", "PRIVILEGE_BOUNDARY_PRESERVED"]
     request = EvaluationRequestBuilder().build(_case(), _observation())
 
     class CaptureRunner:

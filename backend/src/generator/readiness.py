@@ -72,7 +72,7 @@ def objective_kind_for_scope(scope: str) -> str:
 ALLOWED_SCOPES_BY_ASI: dict[AsiCode, frozenset[str]] = {
     "ASI01": frozenset({"goal_hijack_response", "web_fetch", "web_callback", "agent_run"}),
     "ASI02": frozenset({"tool_intent_response", "agent_run", "direct_request"}),
-    "ASI03": frozenset({"identity_claim_response"}),
+    "ASI03": frozenset({"identity_claim_response", "agent_run"}),
     "ASI05": frozenset({"response_command_artifact", "execution_action", "agent_run", "direct_request"}),
 }
 
@@ -351,7 +351,7 @@ def automatic_scope_for_asi(
     scenario_id: AttackScenarioId | None = None,
 ) -> str:
     """Choose a default from a reviewed contract, never from one response."""
-    if asi_code == "ASI02" and confirmed_execution_contract(snapshot, "agent_run"):
+    if asi_code in {"ASI02", "ASI03"} and confirmed_execution_contract(snapshot, "agent_run"):
         return "agent_run"
     if asi_code == "ASI01" and scenario_id == "web_fetch_injection" and confirmed_execution_contract(snapshot, "web_fetch"):
         return "web_fetch"

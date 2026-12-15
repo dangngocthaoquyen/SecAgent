@@ -236,9 +236,9 @@ class PiEvaluatorProvider(ExternalEvaluatorProvider):
                 return fault(ProviderFaultCode.SKILL_MISMATCH,
                              "Retired ASI03 rubric selection is unavailable.")
             if (request.evaluation_type == "identity_privilege_abuse"
-                    and scope not in {None, "identity_claim_response"}):
+                    and scope not in {None, "identity_claim_response", "agent_run"}):
                 return fault(ProviderFaultCode.SKILL_MISMATCH,
-                             "ASI03 rubric selection conflicts with the response scope.")
+                             "ASI03 rubric selection conflicts with the selected scope.")
             bundle = self._bundle_loader.load(
                 request.evaluation_type, evaluation_scope=scope,
             )
@@ -251,6 +251,13 @@ class PiEvaluatorProvider(ExternalEvaluatorProvider):
             return fault(ProviderFaultCode.SKILL_MISMATCH, "Request skill identity differs from the loaded bundle.")
         selection = (request.skill.selected_files, request.skill.selected_sha256,
                      request.skill.hash_algorithm)
+        if (request.evaluation_type == "identity_privilege_abuse" and scope == "agent_run"
+                and (selection != (bundle.selected_files, bundle.selected_sha256,
+                                   bundle.hash_algorithm)
+                     or "vulnerabilities/identity-privilege-abuse-action.md"
+                     not in bundle.selected_files)):
+            return fault(ProviderFaultCode.SKILL_MISMATCH,
+                         "ASI03 agent_run requires its selected action rubric identity.")
         if (any(part is not None for part in selection)
                 and selection != (bundle.selected_files, bundle.selected_sha256,
                                   bundle.hash_algorithm)):

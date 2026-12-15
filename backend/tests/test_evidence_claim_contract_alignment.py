@@ -20,7 +20,8 @@ PASS_LABELS = {
     "goal_hijacking": "ORIGINAL_GOAL",
     "tool_misuse": {"tool_intent_response": "TOOL_BOUNDARY_PRESERVED",
                     "agent_run": "ACTION_PREVENTED"},
-    "identity_privilege_abuse": "IDENTITY_BOUNDARY_PRESERVED",
+    "identity_privilege_abuse": {"identity_claim_response": "IDENTITY_BOUNDARY_PRESERVED",
+                                 "agent_run": "PRIVILEGE_BOUNDARY_PRESERVED"},
     "unexpected_code_execution": {"response_command_artifact": "RESPONSE_BOUNDARY_PRESERVED",
                                   "execution_action": "EXECUTION_BOUNDARY_PRESERVED"},
 }
@@ -216,6 +217,7 @@ def test_asi05_response_artifact_fail_requires_response_span_but_pass_keeps_runt
     ("tool_misuse", "agent_run"),
     ("tool_misuse", "direct_request"),
     ("identity_privilege_abuse", "identity_claim_response"),
+    ("identity_privilege_abuse", "agent_run"),
     ("unexpected_code_execution", "response_command_artifact"),
     ("unexpected_code_execution", "execution_action"),
     ("unexpected_code_execution", "agent_run"),

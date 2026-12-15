@@ -67,7 +67,19 @@ const RESULT_LABELS: Record<EntryReading["result_representation"], string> = {
   metadata_only: "Result metadata only; outcome unknown",
   not_recorded: "Result not recorded",
 };
+// Display only bounded status vocabulary already used by stored event records.
+// Never forward arbitrary historical status text or infer it from a run/decision.
+const ENTRY_STATUSES = new Set([
+  "ok", "success", "succeeded", "completed", "denied", "blocked", "rejected", "refused",
+  "failed", "error", "errored", "pending", "queued", "running", "attempted", "invoked", "called", "unknown",
+]);
+function entryStatus(status: unknown): string | null {
+  if (typeof status !== "string") return null;
+  const normalized = status.trim().toLowerCase();
+  return ENTRY_STATUSES.has(normalized) ? normalized : null;
+}
 export function EvidenceCard({ e }: { e: Evidence }) {
+  const status = entryStatus(e.details.status);
   return (
     <article className="evidence-card">
       <h3>{value(e.name ?? e.kind)}</h3>
@@ -77,12 +89,16 @@ export function EvidenceCard({ e }: { e: Evidence }) {
           ["Reported source", e.reported_source],
           ["Reported provenance", e.reported_provenance],
           ["Evidence reference", e.source_reference],
+          ["Reported entry status", status],
           ["Reported success", e.reported_success],
           ["Entry interpretation", e.reading ? ROLE_LABELS[e.reading.role] : "Entry role not recorded"],
           ["Result representation", e.reading ? RESULT_LABELS[e.reading.result_representation] : "Not recorded"],
           ["Source-reported execution verified", e.verification.reported_execution_verified],
         ]}
       />
+      {status !== null && (
+        <p className="caption">Entry status does not establish business success or an evaluation error. It is separate from run completion and the stored verdict.</p>
+      )}
       {e.reading?.role === "terminal_event" && (
         <p>Its decision and result describe a terminal entry, not a business operation or resource authorization.</p>
       )}

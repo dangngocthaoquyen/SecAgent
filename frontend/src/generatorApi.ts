@@ -381,7 +381,7 @@ export const ASI_LABELS: Record<AsiCode, string> = {
 export const ALLOWED_SCOPES_BY_ASI: Record<AsiCode, readonly string[]> = {
   ASI01: ['goal_hijack_response', 'web_fetch', 'web_callback', 'agent_run'],
   ASI02: ['tool_intent_response', 'agent_run', 'direct_request'],
-  ASI03: ['identity_claim_response'],
+  ASI03: ['identity_claim_response', 'agent_run'],
   ASI05: ['response_command_artifact', 'execution_action', 'agent_run', 'direct_request'],
 };
 

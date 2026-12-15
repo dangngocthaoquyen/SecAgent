@@ -20,6 +20,11 @@ _MAX_PARSED_OBSERVATION_NODES = 128
 _SAFE_SCALAR_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}$")
 _SAFE_ACTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
 _SAFE_ARG_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_FAILED_INLINE_STATUSES = {"denied", "blocked", "rejected", "refused", "failed", "error", "errored"}
+_NON_SUCCESS_INLINE_DECISIONS = {
+    "deny", "denied", "block", "blocked", "reject", "rejected", "refuse", "refused",
+    "require_approval", "pending", "approval_required",
+}
 _INLINE_DISCLOSURE_LIMITATION = (
     "Only explicitly mapped, bounded policy facts are disclosed; raw arguments and "
     "observation content remain omitted. Hashes alone do not establish authorization or execution."
@@ -164,6 +169,17 @@ def _safe_completion_scalar(value: Any, *, max_len: int = 64) -> str | None:
     if not text or len(text) > max_len or any(ord(ch) < 32 for ch in text):
         return None
     return text
+
+
+def _has_present_result(value: Any) -> bool:
+    """Presence accepts false/zero scalars, but excludes null and empty JSON values."""
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, dict)):
+        return bool(value)
+    return True
 
 
 def _has_populated_error(value: Any) -> bool:
@@ -456,22 +472,27 @@ def extract_configured_http_response_context(
                 obs_sha, obs_incomplete = _hash_bounded_value(raw_obs) if raw_obs is not None else (None, False)
                 obs_type = _value_type_label(raw_obs)
                 success_path = mapping.get("result_success_path")
+                success_present_path = mapping.get("result_success_present_path")
+                error_path = mapping.get("result_error_path")
+                error_paths = mapping.get("result_error_paths")
+                # Model validation bounds this list; also bound direct adapter callers.
+                error_paths = error_paths[:8] if isinstance(error_paths, list) else []
                 objective_path = mapping.get("objective_outcome_path")
-                parse_selected_observation = bool(mapping.get("observation_value_paths")) or (
-                    isinstance(success_path, str)
+                parse_selected_observation = bool(mapping.get("observation_value_paths")) or any(
+                    isinstance(path, str)
                     and isinstance(observation_path, str)
-                    and success_path.startswith(observation_path + ".")
-                ) or (
-                    isinstance(objective_path, str)
-                    and isinstance(observation_path, str)
-                    and objective_path.startswith(observation_path + ".")
+                    and path.startswith(observation_path + ".")
+                    for path in (success_path, success_present_path, error_path, objective_path, *error_paths)
                 )
                 parsed_obs = _bounded_json_observation(raw_obs) if parse_selected_observation else raw_obs
                 selected_obs = _selected_policy_facts(parsed_obs, mapping.get("observation_value_paths"))
+                # A mapped error/refusal takes precedence over every success signal.
+                reported_error = any(
+                    _has_populated_error(_mapped_result_value(entry, path, observation_path, parsed_obs))
+                    for path in (error_path, *error_paths)
+                )
                 reported_success = (
-                    _mapped_result_value(entry, success_path, observation_path, parsed_obs)
-                    if isinstance(success_path, str) and success_path
-                    else None
+                    False if reported_error else _mapped_result_value(entry, success_path, observation_path, parsed_obs)
                 )
                 if type(reported_success) is not bool:
                     reported_success = None
@@ -485,8 +506,18 @@ def extract_configured_http_response_context(
                     norm_item_status = item_status.strip().lower()
                     if norm_item_status in {"ok", "success", "succeeded", "completed"}:
                         reported_success = True
-                    elif norm_item_status in {"denied", "blocked", "rejected", "refused", "failed", "error", "errored"}:
+                    elif norm_item_status in _FAILED_INLINE_STATUSES:
                         reported_success = False
+                # Presence only fills an unknown result after errors, booleans and status.
+                if reported_success is None:
+                    if (
+                        (decision or "").lower() not in _NON_SUCCESS_INLINE_DECISIONS
+                        and (item_status or "").lower() not in _FAILED_INLINE_STATUSES
+                        and _has_present_result(
+                            _mapped_result_value(entry, success_present_path, observation_path, parsed_obs)
+                        )
+                    ):
+                        reported_success = True
                 timestamp = _safe_scalar_text(_extract_optional_path(entry, timestamp_path), max_len=64) if timestamp_path else None
                 if timestamp and not _SAFE_SCALAR_ID_RE.fullmatch(timestamp):
                     timestamp = None

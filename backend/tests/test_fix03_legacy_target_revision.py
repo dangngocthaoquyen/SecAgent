@@ -20,7 +20,11 @@ from workflow.models import CatalogConfig, Preset
 # Those two algorithms were unchanged by the three-fix commit; only the nested
 # HttpInlineEvidenceMapping model acquired three new fields.
 LEGACY_INLINE_REVISION = "746434f59a52233665bb17caed1326d56dbb288d5658ff382670ca310ed05ca6"
-NEW_MAPPING_DEFAULTS = ("argument_value_paths", "observation_value_paths", "result_success_path", "objective_outcome_path")
+NEW_MAPPING_DEFAULTS = (
+    "argument_value_paths", "observation_value_paths", "result_success_path", "objective_outcome_path",
+    "result_success_present_path", "result_error_path",
+    "result_error_paths",
+)
 
 
 def _preset(*, inline: bool = True) -> Preset:
@@ -137,6 +141,9 @@ def test_legacy_review_context_and_workflow_api_initialize(tmp_path) -> None:
     ("argument_value_paths", ["code"]),
     ("observation_value_paths", ["applied"]),
     ("result_success_path", "observation.applied"),
+    ("result_success_present_path", "observation.record_id"),
+    ("result_error_path", "observation.error"),
+    ("result_error_paths", ["observation.error", "observation.refused"]),
 ])
 def test_active_evidence_mapping_fields_change_revision_and_require_review(tmp_path, field, value) -> None:
     preset = _preset()

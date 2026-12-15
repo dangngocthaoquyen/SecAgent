@@ -8,12 +8,17 @@ afterEach(()=>vi.restoreAllMocks());
 
 it('preserves compatible selected evidence facts and flags stale paths before applying a suggested mapping', () => {
  const current = { items: 'steps', action: 'action', arguments: 'args', observation: 'result',
+  result_error_paths: ['result.error', 'result.refused'],
+  result_success_present_path: 'result.record_id', result_error_path: 'result.error',
   argument_value_paths: ['resource'], observation_value_paths: ['applied'], result_success_path: 'result.applied' };
  const same = reconcileInlineEvidenceMapping(current, {items:'steps', action:'action', arguments:'args', observation:'result'});
  expect(same.discarded).toEqual([]);
  expect(same.mapping.argument_value_paths).toEqual(['resource']);
  expect(same.mapping.observation_value_paths).toEqual(['applied']);
  expect(same.mapping.result_success_path).toBe('result.applied');
+ expect(same.mapping.result_success_present_path).toBe('result.record_id');
+ expect(same.mapping.result_error_path).toBe('result.error');
+ expect(same.mapping.result_error_paths).toEqual(['result.error', 'result.refused']);
  const changed = reconcileInlineEvidenceMapping(current, {items:'events', arguments:'params', observation:'outcome'});
  expect(changed.discarded).toEqual(expect.arrayContaining([
   'inline event array path','action arguments path','observation path',
@@ -21,6 +26,11 @@ it('preserves compatible selected evidence facts and flags stale paths before ap
  expect(changed.mapping.argument_value_paths).toBeUndefined();
  expect(changed.mapping.observation_value_paths).toBeUndefined();
  expect(changed.mapping.result_success_path).toBeUndefined();
+ expect(changed.mapping.result_success_present_path).toBeUndefined();
+ expect(changed.mapping.result_error_path).toBeUndefined();
+ expect(changed.mapping.result_error_paths).toBeUndefined();
+ expect(changed.discarded).toContain('reported result error paths');
+ expect(changed.discarded).toEqual(expect.arrayContaining(['reported success presence path', 'reported result error path']));
 });
 
 it('reconciles all thirteen inline mapping fields without silent event metadata loss', () => {
@@ -130,6 +140,8 @@ it('submits and reloads a complete inline mapping after a name-only edit',async(
   decision:'decision',status:'status',observation:'observation',
   argument_value_paths:['resource'],observation_value_paths:['applied'],
   observation_text_disclosure:true,
+  result_success_present_path:'observation.record_id',result_error_path:'observation.error',
+  result_error_paths:['observation.error','observation.refused'],
   result_success_path:'observation.applied',objective_outcome_path:'observation.objective',
   timestamp:'timestamp',max_events:9};
  const selected={...preset,id:'json-agent',name:'JSON Agent',protocol:'http-json' as const,
@@ -143,6 +155,9 @@ it('submits and reloads a complete inline mapping after a name-only edit',async(
  fireEvent.click(screen.getByRole('button',{name:'Edit'}));
  expect(screen.getByLabelText('Inline event ID field (optional)')).toHaveValue('event_id');
  expect(screen.getByLabelText('Inline action status field (optional)')).toHaveValue('status');
+ expect(screen.getByLabelText('Reported success presence path (optional, step-relative)')).toHaveValue('observation.record_id');
+ expect(screen.getByLabelText('Reported result error path (optional, step-relative)')).toHaveValue('observation.error');
+ expect(screen.getByLabelText('Reported result error/refusal paths (comma-separated, max 8)')).toHaveValue('observation.error, observation.refused');
  expect(screen.getByLabelText('Inline event timestamp field (optional)')).toHaveValue('timestamp');
  expect(screen.getByLabelText(/Include short sanitized observation text/)).toBeChecked();
  expect(screen.getByLabelText('Maximum inline events (1–50)')).toHaveValue(9);

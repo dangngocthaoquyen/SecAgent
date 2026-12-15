@@ -118,6 +118,10 @@ class HttpInlineEvidenceMapping(ClosedModel):
         default=False, exclude_if=lambda enabled: enabled is False,
     )
     result_success_path: DottedPath | None = None
+    # Presence-based success is opt-in and remains target-reported, never verified.
+    result_success_present_path: DottedPath | None = None
+    result_error_path: DottedPath | None = None
+    result_error_paths: list[DottedPath] = Field(default_factory=list, max_length=8)
     objective_outcome_path: DottedPath | None = None
     timestamp: DottedPath | None = None
     max_events: int = Field(default=50, ge=1, le=50)

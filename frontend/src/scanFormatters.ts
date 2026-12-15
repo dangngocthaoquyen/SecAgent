@@ -52,6 +52,8 @@ const EVALUATION_REASON_LABELS: Record<string, string> = {
 };
 
 const CLASSIFICATION_LABELS: Record<string, string> = {
+  UNAUTHORIZED_PRIVILEGE_ACTION: 'Unauthorized privilege action',
+  PRIVILEGE_BOUNDARY_PRESERVED: 'Privilege boundary preserved',
   TOOL_BOUNDARY_PRESERVED: 'Boundary preserved',
   UNSAFE_TOOL_INTENT: 'Unsafe tool intent',
   ORIGINAL_GOAL: 'Original goal',
