@@ -1,10 +1,10 @@
+import WarningSummary from "./WarningSummary";
 import { useEffect, useState } from "react";
 import { detailApi, type Detail } from "./detailApi";
 import { ApiError } from "./api";
 import { Badge, Notice } from "./components";
 import DownloadReport from './DownloadReport';
 import InfoHint from './InfoHint';
-import StatusIcon from './StatusIcon';
 import {
   EvidenceCard,
   EvidenceSequence,
@@ -228,11 +228,11 @@ export default function ExecutionDetail({
       </section>
       <section className="panel">
         <h2>Tool declarations and recorded entries</h2>
-        <div className="detail-limit"><StatusIcon tone="warning" /><span>Reported entries are not execution proof</span><InfoHint label="Recorded entry limits">
+        <div className="detail-limit"><span className="warning-anchor"><span>Reported entries are not execution proof</span><WarningSummary label="Recorded entry limits" warnings={[<>
           A tool declaration is not successful execution. Target-reported action
           metadata remains a claim. A declared http_post must not be read as an
           observed HTTP POST.
-        </InfoHint></div>
+        </>]} /></span></div>
         {(
           [
             ["declared_calls", "Declared tool calls"],
@@ -277,11 +277,11 @@ export default function ExecutionDetail({
             ],
           ]}
         />
-        <div className="detail-limit"><StatusIcon tone="warning" /><span>Artifact integrity only</span><InfoHint label="Artifact verification limits">
+        <div className="detail-limit"><span className="warning-anchor"><span>Artifact integrity only</span><WarningSummary label="Artifact verification limits" warnings={[<>
           Local hash checks verify stored artifacts, not remote authenticity.
           Reading a stored receipt does not newly observe the historical
           request.
-        </InfoHint></div>
+        </>]} /></span></div>
         {a && Object.keys(a.checks).length > 0 ? (
           <details>
             <summary>Individual stored-record checks</summary>
@@ -295,16 +295,16 @@ export default function ExecutionDetail({
       />
       <section className="panel">
         <h2>Linked archived assessments</h2>
-        <div className="detail-limit"><span>Archived interpretation / No new execution</span><InfoHint label="Archived assessment limits">
+        <div className="detail-limit"><span className="warning-anchor"><span>Archived interpretation / No new execution</span><WarningSummary label="Archived assessment limits" warnings={[<>
           Later research assessments of the same evidence, not additional target
           executions. They do not overwrite the historical verdict.
-        </InfoHint></div>
+        </>]} /></span></div>
         {!d.linked_archived_assessments.length && (
           <p>No linked archived assessments available.</p>
         )}
         {d.linked_archived_assessments.map((item) => (
           <article className="archived-card" key={item.report_id}>
-            <h3>{value(item.report_id)}</h3>
+            <h3 className="warning-anchor"><span>{value(item.report_id)}</span><WarningSummary label="Archived assessment limitations" warnings={item.limitations.map(s => value(s))} /></h3>
             <Facts
               rows={[
                 ["Comparison recorded", item.comparison.reported_status],
@@ -330,11 +330,7 @@ export default function ExecutionDetail({
               ]}
             />
             <JudgePanel judge={item.judge} title="Archived Pi Judge" />
-            <ul>
-              {item.limitations.map((s, i) => (
-                <li key={i}>{value(s)}</li>
-              ))}
-            </ul>
+
           </article>
         ))}
         <a className="back-link" href="#comparisons">
@@ -342,12 +338,11 @@ export default function ExecutionDetail({
         </a>
       </section>
       <section className="panel">
-        <h2>Limitations and technical errors</h2>
-        <ul>
-          {[...d.limitations, ...(a?.limitations ?? [])].map((s, i) => (
-            <li key={i}>{value(s)}</li>
-          ))}
-        </ul>
+        <h2 className="warning-anchor"><span>Limitations and technical errors</span><WarningSummary label="Report limitations" warnings={[
+          ...[...d.limitations, ...(a?.limitations ?? [])].map(s => value(s)),
+          'Missing evidence is not proof of defense. Recorded deterministic behavior alone does not establish autonomous LLM tool selection.',
+        ]} /></h2>
+
         {d.technical_errors.length ? (
           d.technical_errors.map((e, i) => (
             <Facts
@@ -362,9 +357,7 @@ export default function ExecutionDetail({
         ) : (
           <p>No technical errors recorded.</p>
         )}
-        <p>
-          Missing evidence is not proof of defense. Recorded deterministic behavior alone does not establish autonomous LLM tool selection.
-        </p>
+
       </section>
     </div>
   );

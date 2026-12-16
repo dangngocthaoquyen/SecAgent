@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import ScanResultsView from './ScanResultsView';
 import TestcaseDetailDrawer from './TestcaseDetailDrawer';
@@ -196,7 +196,8 @@ describe('G20 Phase 1 — Mutually Exclusive PASS/FAIL/ERROR Results UI', () => 
     // Expandable technical details preserves reason codes without cluttering KPI headline
     const alert = screen.getByTestId('v3-error-summary-alert');
     expect(alert).toHaveTextContent('2 cases ended in ERROR');
-    expect(alert).toHaveTextContent('The test could not be completed or evaluated reliably.');
+    fireEvent.click(within(alert).getByRole('button', {name:'ERROR and evaluated coverage: 1 warning'}));
+    expect(screen.getByRole('region', {name:'ERROR and evaluated coverage: 1 warning'})).toHaveTextContent('The test could not be completed or evaluated reliably.');
     expect(alert).toHaveTextContent('Technical details');
     expect(alert).toContainElement(screen.getByTestId('technical-diagnostics-banner'));
     expect(screen.getAllByTestId('technical-diagnostics-banner')).toHaveLength(1);

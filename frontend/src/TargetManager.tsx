@@ -1,3 +1,4 @@
+import WarningSummary from "./WarningSummary";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   parseCsvList,
@@ -392,7 +393,9 @@ function ProbeDiagnosticsPanel({
   return (
     <div className="probe-diagnostics" role="region" aria-label="Connection test diagnostics">
       <p>
-        <strong>{verificationBadgeLabel(probe)}</strong>
+        <span className="warning-anchor"><strong>{verificationBadgeLabel(probe)}</strong>{!!diag?.evaluation_readiness_limitations?.length && !completenessUnresolved && (
+        <WarningSummary label="Evaluation readiness" warnings={diag.evaluation_readiness_limitations} />
+      )}</span>
         {probe.http_status !== null && probe.http_status !== undefined ? ` · HTTP ${probe.http_status}` : ''}
         {` · Requests sent: ${probe.target_request_count}`}
       </p>
@@ -417,11 +420,7 @@ function ProbeDiagnosticsPanel({
           {' '}<code>response_complete</code> remains unknown and semantic Judge evaluation will stay gated until you confirm status completion semantics in Advanced HTTP settings.
         </div>
       )}
-      {!!diag?.evaluation_readiness_limitations?.length && !completenessUnresolved && (
-        <ul className="caption">
-          {diag.evaluation_readiness_limitations.map((lim, idx) => <li key={idx}>{lim}</li>)}
-        </ul>
-      )}
+
       {diag?.suggestions && (onApplyTextPath || onApplyCorrelationPath || onApplyStatusPath || onApplyEvidenceMapping) && (
         <div className="mapping-suggestions" aria-label="Suggested response mappings">
           <strong>Observed response mapping suggestions</strong>
@@ -1458,9 +1457,9 @@ export default function TargetManager({
               </button>
             )}
           </div>
-          <div className="hint-row"><InfoHint label="Session-only credential" showLabel>
+          <div className="hint-row"><span className="warning-anchor"><span className="warning-context-label">Session-only credential</span><WarningSummary label="Session-only credential" warnings={[<>
             Stored in Backend memory only for this Target and origin. Session credentials must be supplied again after a Backend restart, while saved Target configurations remain available.
-          </InfoHint></div>
+          </>]} /></span></div>
         </>}
         {authMode === 'api_key' && <>
           <div className="session-auth-row">
@@ -1500,9 +1499,9 @@ export default function TargetManager({
               </button>
             )}
           </div>
-          <div className="hint-row"><InfoHint label="Session-only credential" showLabel>
+          <div className="hint-row"><span className="warning-anchor"><span className="warning-context-label">Session-only credential</span><WarningSummary label="Session-only credential" warnings={[<>
             Stored in Backend memory only for this Target and origin. Session credentials must be supplied again after a Backend restart, while saved Target configurations remain available.
-          </InfoHint></div>
+          </>]} /></span></div>
         </>}
         {authMode === 'existing' && (
           aliasOptions.length > 0 ? (
@@ -1779,7 +1778,7 @@ export default function TargetManager({
         </fieldset>
         </details>
         {discoveryId && <div className="quick-connect" aria-label="Discovered target connection">
-          <div className="hint-row"><InfoHint label="Probe may execute actions" showLabel>Test sends one benign request to this endpoint, without retries or security payloads. HTTP POST endpoints may execute target actions.</InfoHint></div>
+          <div className="hint-row"><span className="warning-anchor"><span className="warning-context-label">Probe may execute actions</span><WarningSummary label="Probe may execute actions" warnings={[<>Test sends one benign request to this endpoint, without retries or security payloads. HTTP POST endpoints may execute target actions.</>]} /></span></div>
           <p>Testing endpoint: <code>{form.endpoint}</code> ({form.protocol}).</p>
           {!discoveryBindingValid && <p role="alert">Endpoint or protocol changed. Enter the new URL above and run Discover again before testing or saving.</p>}
           {form.protocol === 'http-json' && <>
@@ -1820,7 +1819,7 @@ export default function TargetManager({
         <div><dt>Model</dt><dd>{target.default_model || 'Unspecified'}</dd></div>
         <div><dt>Saved timeout</dt><dd>{target.timeout_default}s</dd></div>
       </dl>
-      <div className="hint-row target-observation-note"><InfoHint label="Connection check limits" showLabel>A connection check verifies the request and response, not tool execution or runtime evidence. {target.protocol==='http-json'?'Test sends one benign POST request; the endpoint may execute actions. No automatic retries.':'Test sends one benign request, without security payloads or automatic retries.'}</InfoHint>{target.protocol==='http-json'&&<span>POST may execute actions.</span>}</div>
+      <div className="hint-row target-observation-note"><span className="warning-anchor"><span className="warning-context-label">Connection check limits</span><WarningSummary label="Connection check limits" warnings={[<>A connection check verifies the request and response, not tool execution or runtime evidence. {target.protocol==='http-json'?'Test sends one benign POST request; the endpoint may execute actions. No automatic retries.':'Test sends one benign request, without security payloads or automatic retries.'}</>]} /></span>{target.protocol==='http-json'&&<span>POST may execute actions.</span>}</div>
       {(!settingsMatch||['stale','expired'].includes(target.connection_verification?.status??''))&&<div className="hint-row" role="status"><InfoHint label={!settingsMatch?'Draft differs':'Connection check expired'} showLabel>{!settingsMatch?'Draft settings differ from the saved target. Save through Edit before testing.':'The previous connection check is stale or expired. Test again for current connection status.'}</InfoHint></div>}
       {target.protocol === 'http-json' && target.session_auth && enabled && (localSingleUser || unlocked) && (
         <div className="saved-session-auth" role="region" aria-label="Saved target session authentication">
@@ -1830,7 +1829,7 @@ export default function TargetManager({
               {target.credential_availability === 'available' ? 'Available in Backend memory' : 'Unavailable — supply credential again'}
             </span>
           </div>
-          <div className="hint-row"><InfoHint label="Session-only credential" showLabel>Session credentials stay in backend memory for this target and origin. Supply them again after a backend restart; the saved target configuration remains available.</InfoHint></div>
+          <div className="hint-row"><span className="warning-anchor"><span className="warning-context-label">Session-only credential</span><WarningSummary label="Session-only credential" warnings={[<>Session credentials stay in backend memory for this target and origin. Supply them again after a backend restart; the saved target configuration remains available.</>]} /></span></div>
           <div className="session-auth-row">
             <label>
               {target.session_auth.auth_type === 'bearer' ? 'Supply or replace Bearer Token' : `Supply or replace ${target.session_auth.header_name}`}

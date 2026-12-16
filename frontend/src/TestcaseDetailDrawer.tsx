@@ -1,3 +1,4 @@
+import WarningSummary from "./WarningSummary";
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   classifyJudgeFault,
@@ -306,8 +307,8 @@ export default function TestcaseDetailDrawer({
               )}
             </div>
             {historicalPolicy && <div className="detail-limit" role="note">
-              <StatusIcon tone="warning" /><span>Historical v{historicalPolicy} policy</span>
-              <InfoHint label="Historical policy">Recorded verdicts retain their original policy. A historical PASS with technical failures is not converted to ERROR; technical failures may overlap historical verdicts. {recordedDegraded && 'Degraded evaluation is recorded at report level; it does not independently establish degradation for this testcase.'}</InfoHint>
+              <span className="warning-anchor"><span>Historical v{historicalPolicy} policy</span>
+              <WarningSummary label="Historical policy" warnings={[<>Recorded verdicts retain their original policy. A historical PASS with technical failures is not converted to ERROR; technical failures may overlap historical verdicts. {recordedDegraded && 'Degraded evaluation is recorded at report level; it does not independently establish degradation for this testcase.'}</>]} /></span>
               {recordedDegraded && <strong>Report-level degraded evaluation</strong>}
             </div>}
             <h3 id={titleId} className="mono">{testcase.case_id}</h3>
@@ -402,11 +403,11 @@ export default function TestcaseDetailDrawer({
                 </div>
               )}
               {faultInfo.isProviderFault && (
-                <div className="notice warn" role="status">
-                  <strong><StatusIcon tone="warning" />Judge Provider Fault Recorded ({faultInfo.rawCode ?? 'provider_fault'})</strong>
-                  <p>
+                <div className="warning-context" role="status">
+                  <span className="warning-anchor"><strong>Judge Provider Fault Recorded ({faultInfo.rawCode ?? 'provider_fault'})</strong>
+                  <WarningSummary label="Recorded Judge fault" warnings={[<>
                     The semantic Judge encountered an operational fault ({faultInfo.primary}). This technical error does not imply confirmed target exploitation.
-                  </p>
+                  </>]} /></span>
                 </div>
               )}
 
@@ -416,14 +417,14 @@ export default function TestcaseDetailDrawer({
                 <pre className="recorded-text" tabIndex={0}>{testcase.reason || 'No evaluation reason recorded.'}</pre>
               </section>
               {testcase.judge_reason && <button type="button" className="btn ghost sm reason-link" onClick={() => setActiveTab('judge')}>Open Judge Tab</button>}
-              <section aria-label="Evidence context">
+              <section aria-label="Evidence context"><h4 className="warning-anchor"><span>Evidence context</span>{!!testcase.evidence_limitations?.length && <WarningSummary label="Evidence limitations" warnings={testcase.evidence_limitations} />}</h4>
                 <Facts rows={[
                   ['Evaluation Scope', formatEvaluationScope(testcase.evaluation_scope)],
                   ['Action Trace Completeness', formatActionTraceCompleteness(testcase.action_trace_completeness)],
                   ['Provenance Tiers', testcase.provenance_tiers?.join(', ') || 'Not recorded'],
                   ['Response Completeness', completenessLabel],
                 ]} />
-                {!!testcase.evidence_limitations?.length && <p className="detail-limit"><StatusIcon tone="warning" /><span>Evidence Limitations:</span><span>{testcase.evidence_limitations.join(', ')}</span></p>}
+
               </section>
                 {testcase.web_fetch_observation && testcase.web_fetch_observation.status !== 'NOT_APPLICABLE' && (
                   <section
@@ -526,9 +527,9 @@ export default function TestcaseDetailDrawer({
           {activeTab === 'response' && (
             <div className="drawer-stack">
               {testcase.response_complete === false && (
-                <div className="notice warn" role="status">
-                  <strong>Incomplete Target Response</strong>
-                  <p>This response was flagged as incomplete by the runner or transport layer.</p>
+                <div className="warning-context" role="status">
+                  <span className="warning-anchor"><strong>Incomplete Target Response</strong>
+                  <WarningSummary label="Incomplete response" warnings={['This response was flagged as incomplete by the runner or transport layer.']} /></span>
                 </div>
               )}
               <div className="drawer-section-head">
@@ -557,13 +558,13 @@ export default function TestcaseDetailDrawer({
           {activeTab === 'judge' && (
             <div className="drawer-stack">
               {faultInfo.isProviderFault && (
-                <div className="notice warn" role="status">
-                  <strong>Operational Judge Fault: {faultInfo.primary}</strong>
-                  <p>
+                <div className="warning-context" role="status">
+                  <span className="warning-anchor"><strong>Operational Judge Fault: {faultInfo.primary}</strong>
+                  <WarningSummary label="Operational Judge fault" warnings={[<>
                     Provider fault code: <code>{faultInfo.rawCode ?? 'provider_fault'}</code>.
                     JSON validation: <code>{testcase.json_validation_status ?? 'Not recorded'}</code>.
                     A provider timeout or transport failure is a technical error, not a security verdict.
-                  </p>
+                  </>]} /></span>
                 </div>
               )}
 
@@ -668,12 +669,11 @@ export default function TestcaseDetailDrawer({
           {activeTab === 'evidence' && (
             <div className="drawer-stack">
               <div className="detail-limit" role="note">
-                <StatusIcon tone="warning" /><strong>Evidence limitations</strong>
-                <span>Provenance is not execution proof</span>
-                <InfoHint label="Evidence Boundary & Verification Semantics">
+                <span className="warning-anchor"><strong>Evidence limitations</strong>
+                <WarningSummary label="Evidence Boundary & Verification Semantics" warnings={[<>
                 <p>
                   Model responses (<code className="mono">response_only</code>), model-reported tool claims (<code className="mono">model_reported_intent</code>), target-reported claims (<code className="mono">target_reported_claim</code>), and adapter-observed requests (<code className="mono">adapter_observed_request</code>) do not independently prove runtime tool, filesystem, or host execution. Explicit execution verification requires <code className="mono">data.execution_verified: true</code> from an independent observer/collector and does not by itself establish confirmed system compromise.
-                </p>                </InfoHint>
+                </p>                </>]} /></span><span>Provenance is not execution proof</span>
               </div>
 
               <div className="detail-grid">

@@ -1,3 +1,4 @@
+import WarningSummary from './WarningSummary';
 import { formatCaseAsiCategory } from './scanFormatters';
 import { type DatasetEnvelope, type GenericRunPreview } from './testingApi';
 import StatusIcon from './StatusIcon';
@@ -235,7 +236,9 @@ export default function ScanPreviewPanel({
           )}
           {preview.capability_summary && (
             <div className="scan-summary-card" aria-label="Capabilities and Evidence Availability">
-              <strong>Capabilities &amp; Evidence Availability:</strong>
+              <div className="warning-anchor"><strong>Capabilities &amp; Evidence Availability:</strong>              {preview.capability_summary.limitations.length > 0 && (
+                <WarningSummary label="Capability limitations" warnings={preview.capability_summary.limitations} />
+              )}</div>
               <p className="caption">
                 Evidence: {preview.capability_summary.evidence_availability.join(', ') || 'response_text'}
               </p>
@@ -248,9 +251,7 @@ export default function ScanPreviewPanel({
                   ? ` · Unverified: ${preview.capability_summary.unverified_scopes.join(', ')}`
                   : ''}
               </p>
-              {preview.capability_summary.limitations.length > 0 && (
-                <p className="caption">{preview.capability_summary.limitations[0]}</p>
-              )}
+
             </div>
           )}
         </section>
@@ -374,7 +375,7 @@ export default function ScanPreviewPanel({
                     <td><span className="pill">{formatCaseAsiCategory(item.asi_code || item.category)}</span></td>
                     <td>
                       <span className={`pill ${item.status === 'ready' ? 'ok' : item.status === 'blocked' ? 'fail' : 'warn'}`}>
-                        <StatusIcon tone={item.status==='ready'?'ready':item.status==='blocked'?'error':'warning'}/>{item.status}
+                        {(item.status==='ready'||item.status==='blocked')&&<StatusIcon tone={item.status==='ready'?'ready':'error'}/>}{item.status}
                       </span>
                     </td>
                     <td className="caption">{item.reason || 'Ready'}</td>
@@ -391,10 +392,10 @@ export default function ScanPreviewPanel({
 
       <div className="scan-preview-actions">
         {preview.context_revision_mismatch && (
-          <details className="scan-preview-context" data-testid="context-reassessment-warning">
-            <summary><StatusIcon tone="warning"/>Context changed</summary>
-            <code>{preview.generation_context_revision_sha256}</code> → <code>{(preview.evaluation_context_revisions || []).join(', ') || 'unavailable'}</code>
-          </details>
+          <div className="warning-context" data-testid="context-reassessment-warning">
+            <span className="warning-anchor"><strong>Context changed</strong>
+            <WarningSummary label="Preview context revisions" warnings={[<><code>{preview.generation_context_revision_sha256}</code> → <code>{(preview.evaluation_context_revisions || []).join(', ') || 'unavailable'}</code></>]} /></span>
+          </div>
         )}
 
         <div className="auth-actions">

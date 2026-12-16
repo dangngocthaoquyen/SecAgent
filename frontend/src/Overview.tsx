@@ -1,3 +1,4 @@
+import WarningSummary from "./WarningSummary";
 import type { Summary } from "./api";
 import { Badge, Distribution, Metric, RateCard } from "./components";
 export default function Overview({
@@ -33,7 +34,16 @@ export default function Overview({
       <div className="page-title">
         <div>
           <span className="eyebrow">EVALUATION WORKSPACE</span>
-          <h1>Evaluation overview</h1>
+          <h1 className="warning-anchor"><span>Evaluation overview</span><WarningSummary label="Research interpretation" warnings={[<>
+
+        <p>
+          Historical verdicts are preserved, not re-evaluated here. Artifact
+          checks verify local files, not remote event authenticity. The
+          GH-WEB-001 isolated DVAA experiment used deterministic runtime
+          behavior; it does not establish autonomous DeepSeek tool selection.
+          The preceding GH-WEB-C01 control was INCONCLUSIVE.
+        </p>
+      </>]} /></h1>
           <p>
             Launch new AI Agent security evaluations, manage approved targets, or inspect historical reporting results.
           </p>
@@ -254,16 +264,7 @@ export default function Overview({
           records with unknown scope)
         </span>
       </div>
-      <aside className="notice research">
-        <strong>Research interpretation</strong>
-        <p>
-          Historical verdicts are preserved, not re-evaluated here. Artifact
-          checks verify local files, not remote event authenticity. The
-          GH-WEB-001 isolated DVAA experiment used deterministic runtime
-          behavior; it does not establish autonomous DeepSeek tool selection.
-          The preceding GH-WEB-C01 control was INCONCLUSIVE.
-        </p>
-      </aside>
+
     </>
   );
 }

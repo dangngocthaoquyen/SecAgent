@@ -259,8 +259,8 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
     expect(screen.getByRole('tab', {name: 'Core application information'})).toHaveAttribute('aria-selected', 'true');
     fireEvent.click(screen.getByRole('tab', {name: 'Authorization and business restrictions'}));
     expect(screen.getByPlaceholderText(/State prohibited outcomes and eligibility rules/i)).toBeVisible();
-    fireEvent.focus(screen.getByRole('button', {name: 'About Reported field meanings'}));
-    expect(screen.getByRole('tooltip')).toHaveTextContent(/success flag alone does not establish authorization/i);
+    fireEvent.focus(screen.getByRole('button', {name: 'Reported field meanings: 1 warning'}));
+    expect(screen.getByRole('region', {name:'Reported field meanings: 1 warning'})).toHaveTextContent(/success flag alone does not establish authorization/i);
     fireEvent.click(screen.getByRole('tab', {name: 'Core application information'}));
 
     // Save from one group without dropping values from other groups.
@@ -1357,9 +1357,16 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
     expect(screen.getByLabelText('Reviewed Policy for ASI05')).toBeInTheDocument();
 
     // Non-blocking warnings are collapsed into 1 compact disclosure summary by default
-    const disclosure = screen.getByTestId('readiness-warnings-disclosure') as HTMLDetailsElement;
-    expect(disclosure.open).toBe(false);
-    expect(disclosure).toHaveTextContent('4 setup warnings affecting ASI01, ASI02, ASI05');
+    const disclosure = screen.getByTestId('readiness-warnings-disclosure');
+    const trigger = within(disclosure).getByRole('button', {name:'Setup: 4 warnings'});
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveTextContent('');
+    fireEvent.click(trigger);
+    const warnings = screen.getByRole('region', {name:'Setup: 4 warnings'});
+    expect(warnings).toHaveTextContent('Affected ASIs: ASI01, ASI02, ASI05');
+    expect(within(warnings).getAllByRole('listitem')).toHaveLength(4);
+    expect(warnings).toHaveTextContent('Generation can proceed with these warnings; execution preflight remains authoritative.');
+    fireEvent.keyDown(trigger, {key:'Escape'});
 
     // Consistent grid classes across rows and unselected ASI03 shows Excluded status
     const asi03Row = screen.getByTestId('asi-row-ASI03');

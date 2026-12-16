@@ -109,9 +109,9 @@ it("keeps response completeness, trace coverage, entry counts and scope sufficie
   expect(within(panel).getByText("complete")).toBeInTheDocument();
   expect(within(panel).getByText("unknown")).toBeInTheDocument();
   expect(within(panel).getByText("Not established")).toBeInTheDocument();
-  fireEvent.click(within(panel).getByRole("button", {name: "About Evidence coverage limits"}));
-  expect(screen.getByRole("tooltip")).toHaveTextContent("Additional events do not expand");
-  expect(screen.getByRole("tooltip")).toHaveTextContent("not automatically sufficient");
+  fireEvent.click(within(panel).getByRole("button", {name: "Evidence coverage limits: 3 warnings"}));
+  expect(screen.getByRole("region", {name:"Evidence coverage limits: 3 warnings"})).toHaveTextContent("Additional events do not expand");
+  expect(screen.getByRole("region", {name:"Evidence coverage limits: 3 warnings"})).toHaveTextContent("not automatically sufficient");
 });
 
 it("reads legacy detail without inventing coverage or role counts", () => {

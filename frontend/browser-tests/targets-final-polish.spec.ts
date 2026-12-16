@@ -1,3 +1,4 @@
+import {expectWarningAlignment} from './warning-alignment';
 import {expect, test, type Page, type Route} from '@playwright/test';
 import {preset, valid, workflowHealth} from '../src/test/targetFixtures';
 import {applicationRecord, longApplicationText} from '../src/test/applicationDetailFixtures';
@@ -102,39 +103,42 @@ for (const zoom of [100, 125]) {
     await expect(page.getByText('External provider', {exact: true})).toBeVisible();
     await expect(page.getByText('Unverified suggestions', {exact: true})).toBeVisible();
     await expect(page.getByText('Operator confirmed', {exact: true})).toBeVisible();
-    const hint = page.getByRole('button', {name: 'About External provider', exact: true});
-    expect(await hint.evaluate(node => getComputedStyle(node).height)).toBe('24px');
+    const hint = page.getByRole('button', {name: 'External provider: 1 warning', exact: true});
+    expect(await hint.evaluate(node => getComputedStyle(node).height)).toBe('28px');
     await hint.hover();
-    await expect(page.getByRole('tooltip')).toContainText('configured external model provider');
-    await page.getByRole('tooltip').hover();
-    await expect(page.getByRole('tooltip')).toBeVisible();
+    await expect(page.getByRole('region', {name:'External provider: 1 warning'})).toContainText('configured external model provider');
+    await page.getByRole('region', {name:'External provider: 1 warning'}).hover();
+    await expect(page.getByRole('region', {name:'External provider: 1 warning'})).toBeVisible();
     await page.mouse.move(1, 1);
-    await expect(page.getByRole('tooltip')).toHaveCount(0);
+    await expect(page.getByRole('region', {name:'External provider: 1 warning'})).toHaveCount(0);
     await hint.focus();
-    await expect(page.getByRole('tooltip')).toBeVisible();
+    await expect(page.getByRole('region', {name:'External provider: 1 warning'})).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('region', {name:'External provider: 1 warning'})).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', {name: 'Save Application Context', exact: true})).toBeFocused();
     await page.keyboard.press('Shift+Tab');
     await expect(hint).toBeFocused();
     for (const key of ['Enter', 'Space']) {
       await page.keyboard.press('Escape');
-      await expect(page.getByRole('tooltip')).toHaveCount(0);
+      await expect(page.getByRole('region', {name:'External provider: 1 warning'})).toHaveCount(0);
       await page.keyboard.press(key);
-      await expect(page.getByRole('tooltip')).toBeVisible();
+      await expect(page.getByRole('region', {name:'External provider: 1 warning'})).toBeVisible();
     }
-    const box = await page.getByRole('tooltip').boundingBox();
+    const box = await page.getByRole('region', {name:'External provider: 1 warning'}).boundingBox();
     expect(box).not.toBeNull();
     expect(box!.x).toBeGreaterThanOrEqual(0);
     expect(box!.y).toBeGreaterThanOrEqual(0);
     expect(box!.x + box!.width).toBeLessThanOrEqual(1536);
     expect(box!.y + box!.height).toBeLessThanOrEqual(864);
     await noHorizontalOverflow(page);
+    await expectWarningAlignment(page);
     await page.screenshot({path: testInfo.outputPath(`info-hint-1536-${zoom}.png`)});
     await page.keyboard.press('Escape');
     await hint.click();
-    await expect(page.getByRole('tooltip')).toBeVisible();
+    await expect(page.getByRole('region', {name:'External provider: 1 warning'})).toBeVisible();
     await page.getByRole('textbox', {name: 'Purpose'}).click();
-    await expect(page.getByRole('tooltip')).toHaveCount(0);
+    await expect(page.getByRole('region', {name:'External provider: 1 warning'})).toHaveCount(0);
     expect(calls.unexpected).toEqual([]);
     expect(calls.errors).toEqual([]);
   });
@@ -166,6 +170,7 @@ for (const viewport of [{width: 1920, height: 1080}, {width: 1536, height: 864},
       await noOverlappingItems(page, '.target-next > *');
       await noOverlappingItems(page, '.app-context-field');
       await page.evaluate(() => window.scrollTo(0, 0));
+      await expectWarningAlignment(page);
       await page.screenshot({path: testInfo.outputPath(`targets-${viewport.width}-${zoom}.png`), fullPage: true});
       await purpose.fill('Unsaved fixture draft');
       for (const tab of await page.getByRole('tab').all()) {
@@ -183,8 +188,8 @@ for (const viewport of [{width: 1920, height: 1080}, {width: 1536, height: 864},
       await expect(page.getByRole('tab', {name: 'Core application information'})).toBeFocused();
       await page.getByRole('tab', {name: 'Authorization and business restrictions'}).click();
       await expect(page.getByRole('textbox', {name: 'Business rules & restrictions'})).toHaveValue(longApplicationText);
-      await page.getByRole('button', {name: 'About Reported field meanings'}).focus();
-      await expect(page.getByRole('tooltip')).toContainText(/success flag alone/);
+      await page.getByRole('button', {name: 'Reported field meanings: 1 warning'}).focus();
+      await expect(page.getByRole('region', {name:'Reported field meanings: 1 warning'})).toContainText(/success flag alone/);
       await page.keyboard.press('Escape');
       if (zoom === 100) await page.screenshot({path: testInfo.outputPath(`boundaries-${viewport.width}.png`), fullPage: true});
       expect(calls.unexpected).toEqual([]);
@@ -208,11 +213,13 @@ test('loading and failed Application Detail never show an editable blank form; r
   await expect(page.getByText('Loading application detail…')).toBeVisible();
   await expect(page.locator('.application-context textarea')).toHaveCount(0);
   await expect(page.getByRole('button', {name: 'Save Application Context'})).toHaveCount(0);
+  await expectWarningAlignment(page);
   await page.screenshot({path: testInfo.outputPath('application-loading.png'), fullPage: true});
   release();
   await expect(page.getByRole('alert')).toContainText('service_unavailable');
   await expect(page.getByRole('alert')).toContainText('Fixture service unavailable');
   await expect(page.locator('.application-context textarea')).toHaveCount(0);
+  await expectWarningAlignment(page);
   await page.screenshot({path: testInfo.outputPath('application-error.png'), fullPage: true});
   shouldFail = false;
   await page.getByRole('button', {name: 'Retry loading'}).click();
@@ -241,6 +248,7 @@ for (const width of [1536, 1024]) {
           expect(await page.locator('.asi-row-card').evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth + 1))).toBe(true);
           await noOverlappingItems(page, '.asi-row-main > *');
         }
+        await expectWarningAlignment(page);
         await page.screenshot({path: testInfo.outputPath(`${route}-${width}-${zoom}.png`), fullPage: true});
       }
     }

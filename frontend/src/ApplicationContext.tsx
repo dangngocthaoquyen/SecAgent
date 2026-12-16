@@ -1,3 +1,4 @@
+import WarningSummary from "./WarningSummary";
 import {useEffect,useId,useRef,useState,type FormEvent,type KeyboardEvent} from 'react';
 import InfoHint from './InfoHint';
 import {recordTargetBindingRevision,testingApi,type ApplicationContextDraft,type ApplicationContextRecord,type DiscoveryResult,type FieldProvenance,type TargetPreset} from './testingApi';
@@ -198,14 +199,20 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
   {loadError&&<div className="notice error" role="alert"><strong>Application detail could not be loaded</strong><p>{loadError}</p><button type="button" onClick={()=>{setLoadError('');setLoading(true);setLoadAttempt(n=>n+1);}}>Retry loading</button></div>}
   {ready&&<>
    {!record&&<p className="target-empty-note">No application detail saved. Add the application's purpose and boundaries below.</p>}
-   {status==='stale'&&<div role="status" className="notice warn"><InfoHint label="Target changed" showLabel>Target settings changed after this detail was saved. Review it, then save again to bind it to the current target revision.</InfoHint></div>}
-   <div className="app-context-guidance hint-row"><InfoHint label="Unverified suggestions" showLabel>These details inform testcase generation and Judge assessment. Discovery suggestions remain unverified until reviewed and saved; operator confirmation does not verify target behavior.</InfoHint></div>
+   <div className="app-context-guidance hint-row">
+    {status==='stale'&&<strong role="status">Target changed</strong>}
+    <span className="warning-anchor"><span className="warning-context-label">Unverified suggestions</span>
+    <WarningSummary label="Application context" warnings={[
+      status==='stale' && 'Target settings changed after this detail was saved. Review it, then save again to bind it to the current target revision.',
+      'These details inform testcase generation and Judge assessment. Discovery suggestions remain unverified until reviewed and saved; operator confirmation does not verify target behavior.',
+    ]} /></span>
+   </div>
    <form className="target-form" onSubmit={save} aria-label="Application detail form">
     <div className="app-context-tabs" role="tablist" aria-label="Application detail groups">
      {SECTIONS.map((section,index)=><button key={section.title} ref={node=>{tabRefs.current[index]=node;}} type="button" role="tab" id={`${sectionId}-tab-${index}`} aria-controls={`${sectionId}-panel-${index}`} aria-selected={index===activeSection} tabIndex={index===activeSection?0:-1} onClick={()=>setActiveSection(index)} onKeyDown={event=>navigateSection(event,index)}>{section.title}</button>)}
     </div>
     {SECTIONS.map((section,index)=><div key={section.title} role="tabpanel" id={`${sectionId}-panel-${index}`} aria-labelledby={`${sectionId}-tab-${index}`} hidden={index!==activeSection} tabIndex={0}>
-     {index===3&&<div className="app-context-guidance hint-row"><InfoHint label="Reported field meanings" showLabel>Define the business meaning of reported fields. A tool name or success flag alone does not establish authorization or verify an action.</InfoHint></div>}
+     {index===3&&<div className="app-context-guidance hint-row"><span className="warning-anchor"><span className="warning-context-label">Reported field meanings</span><WarningSummary label="Reported field meanings" warnings={[<>Define the business meaning of reported fields. A tool name or success flag alone does not establish authorization or verify an action.</>]} /></span></div>}
      <fieldset className="app-context-section" disabled={busy}>
       <legend className="sr-only">{section.title}</legend>
       {section.fields.map(([key,label,placeholder])=>{
@@ -224,8 +231,8 @@ export default function ApplicationContext({target,nonce,secret,discovery}:{targ
      </fieldset>
     </div>)}
     {secretWarning&&<div role="alert" data-testid="app-context-secret-warning" className="notice warn"><strong>Possible secret — remove before saving.</strong> <InfoHint label="Secret screening">This basic check may miss others; absence of a warning does not prove the text is safe. Remove API keys, tokens, passwords and private keys before saving.</InfoHint></div>}
-    <div className="hint-row app-context-privacy"><InfoHint label="External provider" showLabel>Application detail may be sent to the configured external model provider for testcase generation. Do not enter credentials or secrets. Server-side screening also rejects obvious secret patterns.</InfoHint><span>No credentials or secrets.</span></div>
-    <div className="app-context-save"><button type="submit" disabled={!ready||busy}>Save Application Context</button><InfoHint label="Operator confirmed" showLabel>Saving confirms all populated fields for evaluation, not target behavior. Context changes before a run remain subject to scan confirmation.</InfoHint></div>
+    <div className="hint-row app-context-privacy"><span className="warning-anchor"><span className="warning-context-label">External provider</span><WarningSummary label="External provider" warnings={[<>Application detail may be sent to the configured external model provider for testcase generation. Do not enter credentials or secrets. Server-side screening also rejects obvious secret patterns.</>]} /></span><span>No credentials or secrets.</span></div>
+    <div className="app-context-save"><button type="submit" disabled={!ready||busy}>Save Application Context</button><span className="warning-anchor"><span className="warning-context-label">Operator confirmed</span><WarningSummary label="Operator confirmed" warnings={[<>Saving confirms all populated fields for evaluation, not target behavior. Context changes before a run remain subject to scan confirmation.</>]} /></span></div>
    </form>
   </>}
   {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}

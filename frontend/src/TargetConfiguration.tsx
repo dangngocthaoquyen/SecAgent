@@ -1,3 +1,4 @@
+import WarningSummary from "./WarningSummary";
 import { useCallback,useEffect,useRef,useState } from 'react';
 import { testingApi,draftFor,saveScanHandoff,type TargetPreset,type ValidationResult } from './testingApi';
 import TargetManager,{targetKey,type ConnectionState} from './TargetManager';
@@ -38,7 +39,7 @@ export default function TargetConfiguration({initialTargetId='',onSelectDataset}
   {catalog&&<section className="panel target-main" aria-label="Target selection and connection">
    <TargetManager initialConnect={false} existingSelector={!!catalog.length&&<div className="target-selection">
     <div><label htmlFor="target-platform">Platform</label><select id="target-platform" value={platform} onChange={e=>selectPlatform(e.target.value)}>{platforms.map(([id,name])=><option key={id} value={id}>{value(name)}</option>)}</select></div>
-    <div><label htmlFor="target-preset">Target</label><select id="target-preset" value={selected} onChange={e=>select(e.target.value)}>{available.map(t=><option key={t.id} value={t.id}>{value(t.name)}</option>)}</select></div>
+    <div><div className="warning-anchor"><label htmlFor="target-preset">Target</label>{target&&!discoveryFlowActive&&<WarningSummary label="Target limitations" warnings={target.limitations.map(s=>value(s))} />}</div><select id="target-preset" value={selected} onChange={e=>select(e.target.value)}>{available.map(t=><option key={t.id} value={t.id}>{value(t.name)}</option>)}</select></div>
    </div>} existingTargetIds={catalog.map(t=>t.id)} existingProfiles={catalog} credentialAliases={credentialAliases} credentialAliasAvailability={credentialAliasAvailability} evidenceEnabled={evidenceEnabled} enabled={managementEnabled} localSingleUser={localSingleUser} nonce={nonce} target={target} settingsMatch={settingsMatch} configurationInvalid={!!result&&result.configuration_status==='invalid'&&!approvalRequired} onConnectionChange={updateConnection} onDiscoveryFlowChange={active=>{setDiscoveryFlowActive(active);if(active){invalidate();setConnection(null);}}} onChanged={id=>{invalidate();desiredTarget.current=id;setRevision(n=>n+1);}}/>
    {!discoveryFlowActive&&catalog.length===0&&<div className="target-empty"><h2>No targets yet</h2></div>}
   </section>}
@@ -54,11 +55,14 @@ export default function TargetConfiguration({initialTargetId='',onSelectDataset}
     <button disabled={busy||!nonce||retiredProtocol} onClick={()=>void validate()}>Validate Configuration</button>
     <p className="approved-endpoint">Full endpoint URL: <code>{target.endpoint}</code></p>
     <Facts rows={[["Request mapping",target.request_mapping],["Response parser",target.response_parser],["Credential alias",target.credential_alias],["Credential availability",target.credential_availability],["HTTP method",target.method],["Declared capabilities",target.capabilities.join(', ')],["Capability basis",target.capability_basis],...(target.capability_summary?([["Compatible scopes",target.capability_summary.compatible_scopes.join(', ')||'none'],["Unsupported scopes",target.capability_summary.unsupported_scopes.join(', ')||'none'],["Unverified scopes",target.capability_summary.unverified_scopes.join(', ')||'none'],["Evidence availability",target.capability_summary.evidence_availability.join(', ')]] as [string,unknown][]):[]),["Security execution authorization","Separate per-run grant required"]]}/>
-    <Facts rows={protocols.map(p=>[p.id,p.state])}/><ul>{target.limitations.map((s,i)=><li key={i}>{value(s)}</li>)}</ul>
+    <Facts rows={protocols.map(p=>[p.id,p.state])}/>
    </details>
    <section className="panel target-readiness" aria-label="Readiness summary">
     <div><h2>{feedback}</h2>{result?.errors.map(code=><p key={code} className="target-readiness-reason">{code.replaceAll('_',' ')}</p>)}
-     <div className="hint-row"><InfoHint label={retiredProtocol?'Read-only protocol':ready?'Response-level connection':'Connection not verified'} showLabel>{retiredProtocol?'Historical protocol is read-only. Use an HTTP target for new scans.':ready?'Connection verified for response-level planning. Tool execution is not independently verified.':'Configuration validation does not contact the target or prove a working connection.'}</InfoHint><InfoHint label="Per-run authorization" showLabel>Dataset, scope and a separate execution grant are checked before each run.</InfoHint></div>
+     <div className="hint-row"><span>{retiredProtocol?'Read-only protocol':ready?'Response-level connection':'Connection not verified'}</span><span className="warning-anchor"><span>Per-run authorization</span><WarningSummary label="Connection and authorization limits" warnings={[
+      retiredProtocol?'Historical protocol is read-only. Use an HTTP target for new scans.':ready?'Connection verified for response-level planning. Tool execution is not independently verified.':'Configuration validation does not contact the target or prove a working connection.',
+      'Dataset, scope and a separate execution grant are checked before each run.',
+     ]} /></span></div>
     </div>
     <div className="target-next">
      <a className="target-primary-link" href="#datasets" onClick={()=>onSelectDataset?.(target.id)}>Select Dataset</a>

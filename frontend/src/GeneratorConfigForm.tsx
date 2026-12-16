@@ -1,3 +1,4 @@
+import WarningSummary from "./WarningSummary";
 import type { TargetPreset } from './testingApi';
 import InfoHint from './InfoHint';
 import StatusIcon from './StatusIcon';
@@ -169,7 +170,17 @@ export default function GeneratorConfigForm({
       {/* OWASP ASI selection, independent counts & per-ASI readiness */}
       <section aria-label="OWASP ASI configuration" className="scan-form-section">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-          <h3>ASI categories</h3>
+          <h3 className="warning-anchor"><span>ASI categories</span><span data-testid="readiness-warnings-disclosure">
+              <WarningSummary label="Setup" warnings={consolidated.warnings.map(w => <>
+                <strong>{w.title}</strong> ({w.affectedAsis.join(', ')}): {w.message}
+                {w.perAsiDetails.length > 0 && <div className="sublabel">
+                  Code: <code>{w.code}</code> · Scopes: {w.perAsiDetails.map(d => `${d.asiCode}: ${d.effectiveScope ?? 'none'}`).join(', ')}
+                </div>}
+              </>)}>
+                <p>Generation can proceed with these warnings; execution preflight remains authoritative.</p>
+                <p>Affected ASIs: {consolidated.warningAffectedAsis.join(', ')}</p>
+              </WarningSummary>
+            </span></h3>
           <span
             data-testid="total-requested-count"
             aria-live="polite"
@@ -242,7 +253,7 @@ export default function GeneratorConfigForm({
                               : 'fail'
                         }`}
                       >
-                        <StatusIcon tone={assessment.status==='ready'?'ready':assessment.status==='ready_with_warnings'?'warning':'error'}/>{badgeText}
+                        {assessment.status !== 'ready_with_warnings' && <StatusIcon tone={assessment.status==='ready'?'ready':'error'}/>}{badgeText}
                       </span>
                     ) : (
                       <span className="pill" style={{ color: 'var(--muted)' }}>
@@ -326,34 +337,7 @@ export default function GeneratorConfigForm({
               </div>
             )}
 
-            {consolidated.warnings.length > 0 && (
-              <details
-                className="readiness-warnings-disclosure"
-                data-testid="readiness-warnings-disclosure"
-              >
-                <summary>
-                  <StatusIcon tone="warning"/>
-                  {consolidated.warnings.length} setup warning{consolidated.warnings.length === 1 ? '' : 's'} affecting{' '}
-                  {consolidated.warningAffectedAsis.join(', ')}
-                </summary>
-                <p className="caption">Generation can proceed with these warnings; execution preflight remains authoritative.</p>
-                <ul className="readiness-warnings-list">
-                  {consolidated.warnings.map((w) => (
-                    <li key={w.key}>
-                      <strong>{w.title}</strong> ({w.affectedAsis.join(', ')}): {w.message}
-                      {w.perAsiDetails.length > 0 && (
-                        <div className="sublabel" style={{ marginTop: 2 }}>
-                          Code: <code className="mono">{w.code}</code> · Scopes:{' '}
-                          {w.perAsiDetails
-                            .map((d) => `${d.asiCode}: ${d.effectiveScope ?? 'none'}`)
-                            .join(', ')}
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
+
 
             {readiness && consolidated.assessedAsiList.length > 0 && (
               <details className="readiness-tech-details" data-testid="readiness-technical-details">
@@ -431,8 +415,8 @@ export default function GeneratorConfigForm({
               marginTop: 8,
               padding: 8,
               borderRadius: 6,
-              border: '1px solid var(--warn)',
-              background: 'var(--warn-soft)',
+              border: '1px solid var(--line)',
+              background: 'var(--surface-soft)',
               fontSize: 12,
             }}
           >
@@ -513,15 +497,9 @@ export default function GeneratorConfigForm({
               <div
                 role="status"
                 data-testid="focus-note-url-warning"
-                style={{
-                  fontSize: 12,
-                  padding: 8,
-                  borderRadius: 6,
-                  border: '1px solid var(--warn)',
-                  background: 'var(--warn-soft)',
-                }}
+                className="warning-context"
               >
-                <StatusIcon tone="warning"/><strong>Raw URL detected in Focus Note:</strong> <InfoHint label="External LLM privacy" descriptionId="focus-note-url-warning">SecAgent redacts raw URLs in Focus Note before sending context to external LLMs. To test an authorized local laboratory URL, register it under the Target&apos;s Approved Local Lab Fixtures and select it above.</InfoHint>
+                <span className="warning-anchor"><strong>Raw URL detected in Focus Note:</strong> <WarningSummary label="External LLM privacy" descriptionId="focus-note-url-warning" warnings={['SecAgent redacts raw URLs in Focus Note before sending context to external LLMs. To test an authorized local laboratory URL, register it under the Target’s Approved Local Lab Fixtures and select it above.']} /></span>
               </div>
             )}
           </div>

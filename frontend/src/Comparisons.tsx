@@ -1,3 +1,4 @@
+import WarningSummary from "./WarningSummary";
 import { useEffect, useState } from "react";
 import { detailApi, type ComparisonsResponse } from "./detailApi";
 import { Notice } from "./components";
@@ -46,7 +47,12 @@ export default function Comparisons({
       <div className="page-title">
         <div>
           <span className="eyebrow">ADVANCED REPORTING · EVALUATION CONTEXTS</span>
-          <h1>Rule / Pi comparison</h1>
+          <h1 className="warning-anchor"><span>Rule / Pi comparison</span><WarningSummary label="Comparison limitations" warnings={[<>
+        Agreement is not ground truth. A disagreement never replaces a
+        historical verdict or overrides stored collector evidence. Target
+        execution and observation completeness are not established by Judge
+        agreement.
+      </>]} /></h1>
           <p>
             Recorded comparisons from manifest-selected reports, not accuracy measurements or new security
             decisions.
@@ -124,12 +130,7 @@ export default function Comparisons({
           ))}
         </section>
       ))}
-      <aside className="notice">
-        Agreement is not ground truth. A disagreement never replaces a
-        historical verdict or overrides stored collector evidence. Target
-        execution and observation completeness are not established by Judge
-        agreement.
-      </aside>
+
     </div>
   );
 }

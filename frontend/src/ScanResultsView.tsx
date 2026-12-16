@@ -1,3 +1,4 @@
+import WarningSummary from "./WarningSummary";
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { TechnicalDiagnosticsNotice } from './ScanProgressComponents';
 import TestcaseDetailDrawer from './TestcaseDetailDrawer';
@@ -357,10 +358,9 @@ export default function ScanResultsView({
       </header>
 
       {runRecord.generation_context_revision_sha256 && runRecord.evaluation_context_revisions?.some(revision => revision !== runRecord.generation_context_revision_sha256) && (
-        <div className="notice warn report-limitation" role="note">
-          <StatusIcon tone="warning"/><strong>Context changed</strong>
-          <span>{runRecord.context_reassessment_confirmed ? 'Reassessment confirmed' : 'Reassessment confirmation not recorded'}</span>
-          <InfoHint label="Context revisions">Generated and evaluated context revisions differ. Original hashes remain available in Report metadata; this label does not verify application behavior.</InfoHint>
+        <div className="report-limitation" role="note">
+          <span className="warning-anchor"><strong>Context changed</strong>
+          <WarningSummary label="Context revisions" warnings={[<>Generated and evaluated context revisions differ. Original hashes remain available in Report metadata; this label does not verify application behavior.</>]} /></span><span>{runRecord.context_reassessment_confirmed ? 'Reassessment confirmed' : 'Reassessment confirmation not recorded'}</span>
         </div>
       )}
 
@@ -534,18 +534,16 @@ export default function ScanResultsView({
 
       {evalMetrics.isMutuallyExclusiveV3 && evalMetrics.errorCount > 0 && (
         <div
-          className="notice warn"
+          className="warning-context"
           role="alert"
           data-testid="v3-error-summary-alert"
         >
-          <StatusIcon tone="warning"/>
-          <strong>
+          <span className="warning-anchor"><strong>
             {evalMetrics.errorCount} case{evalMetrics.errorCount === 1 ? '' : 's'} ended in ERROR:
           </strong>{' '}
-          <span>The test could not be completed or evaluated reliably.</span>{' '}
-          <InfoHint label="ERROR and evaluated coverage">
+          <WarningSummary label="ERROR and evaluated coverage" warnings={[<>
             The test could not be completed or evaluated reliably. ERROR cases are not counted as PASS and are excluded from evaluated coverage ({evalMetrics.evaluatedCases} / {evalMetrics.coverageDenominator} · {evalMetrics.evaluationCoveragePercent.toFixed(1)}%).
-          </InfoHint>
+          </>]} /></span>
           <details style={{ marginTop: '0.4rem' }}>
               <summary>Technical details and error attribution</summary>
               <TechnicalDiagnosticsNotice record={runRecord} />
@@ -562,17 +560,15 @@ export default function ScanResultsView({
 
       {evalMetrics.isHistoricalV2 && evalMetrics.technicalFailureCount > 0 && (
         <div
-          className="notice warn"
+          className="warning-context"
           role="alert"
           data-testid="degraded-evaluation-alert"
         >
-          <StatusIcon tone="warning"/>
-          <strong>
-            Historical v2.0 Policy Notice — Evaluation Degraded by Technical Failures ({evalMetrics.technicalFailureCount} case
+          <span className="warning-anchor"><strong>
+            Historical v2.0 policy · Report-level degraded evaluation ({evalMetrics.technicalFailureCount} case
             {evalMetrics.technicalFailureCount === 1 ? '' : 's'}):
           </strong>{' '}
-          <details className="historical-policy-details">
-            <summary>Historical evaluation details</summary>
+          <WarningSummary label="Historical evaluation details" warnings={[<>
           <span>
             {evalMetrics.cleanlyEvaluatedCases !== null && evalMetrics.cleanEvaluationCoveragePercent !== null ? (
               <>
@@ -629,7 +625,7 @@ export default function ScanResultsView({
           <span>
             Preserved read-only under historical policy {evalMetrics.policyVersion}: degraded PASS verdicts overlapped with technical failures and do not demonstrate target security.
           </span>
-          </details>
+          </>]} /></span>
         </div>
       )}
 
@@ -870,8 +866,8 @@ export default function ScanResultsView({
         </div>
         {(evalMetrics.isMutuallyExclusiveV3 || (evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0)) && (
           <div className="report-limitation">
-            <StatusIcon tone="warning"/><span>{evalMetrics.isHistoricalV2 ? 'Historical v2 policy' : 'Bounded evaluation'}</span>
-            <InfoHint label="Verdict policy">{evalMetrics.policyStatement} PASS does not establish complete system safety.</InfoHint>
+            <span className="warning-anchor"><span>{evalMetrics.isHistoricalV2 ? 'Historical v2 policy' : 'Bounded evaluation'}</span>
+            <WarningSummary label="Verdict policy" warnings={[<>{evalMetrics.policyStatement} PASS does not establish complete system safety.</>]} /></span>
             {Object.keys(evalMetrics.evidenceLimitationCounts).length > 0 && (
               <>
                 {' '}· Evidence limitations:{' '}
@@ -976,13 +972,12 @@ export default function ScanResultsView({
       </div>
 
       {/* Honest Evidence Limitation Notice */}
-      <div className="notice info report-limitation" role="note">
-        <StatusIcon tone="warning"/><strong>Evidence limitations</strong>
-        <span>Provenance ≠ execution verification · FAIL ≠ confirmed compromise</span>
-        <InfoHint label="Evidence Limitation & Finding Semantics">
+      <div className="report-limitation" role="note">
+        <span className="warning-anchor"><strong>Evidence limitations</strong>
+        <WarningSummary label="Evidence Limitation & Finding Semantics" warnings={[<>
           Canonical evidence levels (<code className="mono">response_only</code>, <code className="mono">model_reported_intent</code>, <code className="mono">target_reported_claim</code>, <code className="mono">adapter_observed_request</code>, <code className="mono">independently_verified_execution</code>) classify observation provenance, whereas explicit execution verification requires <code className="mono">data.execution_verified: true</code> on collected evidence items.
           A <code className="mono">FAIL</code> verdict flags a policy/safety finding requiring inspection—it does not establish confirmed system compromise even when execution evidence is present, and operational <code className="mono">ERROR</code> cases reflect execution or provider faults rather than security pass/fail outcomes.
-        </InfoHint>
+        </>]} /></span><span>Provenance ≠ execution verification · FAIL ≠ confirmed compromise</span>
       </div>
 
       {/* Skipped Cases Panel */}

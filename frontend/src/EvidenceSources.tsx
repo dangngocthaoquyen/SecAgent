@@ -1,3 +1,4 @@
+import WarningSummary from "./WarningSummary";
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import InfoHint from './InfoHint';
 import {testingApi,type TargetPreset,type EvidenceSource,type EvidenceSourceDraft,type EvidenceSourceList,type EvidenceSemantics,type EvidenceMapping} from './testingApi';
@@ -33,7 +34,7 @@ export default function EvidenceSources({target,nonce,secret,authorized}:{target
  const grantFor=(source:EvidenceSource)=>data?.allowed_endpoints.some(grant=>grant.url===source.endpoint&&grant.credential_ref===source.credential_ref)??false;
  return <details className="panel target-fold evidence-sources">
   <summary><span>Evidence Sources</span><span className="target-pill">Optional / Local analysis</span></summary>
-  <div className="hint-row"><InfoHint label="Local snapshots · Unverified" showLabel>Read-only HTTP JSON snapshots. Discovery, allowlisting, configuration, reachability, collection, correlation and independent verification are separate steps. Snapshots stay outside evaluation and Judge requests.</InfoHint></div>
+  <div className="hint-row"><span className="warning-anchor"><span className="warning-context-label">Local snapshots · Unverified</span><WarningSummary label="Local snapshots · Unverified" warnings={[<>Read-only HTTP JSON snapshots. Discovery, allowlisting, configuration, reachability, collection, correlation and independent verification are separate steps. Snapshots stay outside evaluation and Judge requests.</>]} /></span></div>
   {!authorized?<p className="caption">Unlock target management to configure sources.</p>:<>
    {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
    {!data&&!error&&<p role="status">Loading evidence sources…</p>}
@@ -51,7 +52,7 @@ export default function EvidenceSources({target,nonce,secret,authorized}:{target
       <div><dt>Evidence verified</dt><dd>Not independently verified</dd></div>
      </dl>
      <div className="header-actions"><button disabled={busy} onClick={()=>edit(source)}>Edit</button><button disabled={busy||!source.enabled||source.configuration_status!=='configured'} onClick={()=>void collect(source)}>{busy?'Working...':'Test Source'}</button></div>
-     <div className="hint-row"><InfoHint label="Snapshot limits" showLabel>Test Source requests one read-only snapshot from the saved endpoint. Collection does not verify an agent action or grant execution permission.</InfoHint></div>
+     <div className="hint-row"><span className="warning-anchor"><span className="warning-context-label">Snapshot limits</span><WarningSummary label="Snapshot limits" warnings={[<>Test Source requests one read-only snapshot from the saved endpoint. Collection does not verify an agent action or grant execution permission.</>]} /></span></div>
      <details><summary>Source details</summary><p className="caption">Last checked: {source.last_checked_at??'Never'}. Snapshot status does not prove an agent action.</p>{source.collection_error&&<p>{source.collection_error.replaceAll('_',' ')}</p>}<p className="caption">Source revision: <code>{source.revision}</code></p>{source.latest_capture_id&&<p className="caption">Capture: <code>{source.latest_capture_id}</code></p>}</details>
     </article>)}
     {!form&&<button onClick={()=>{setForm(initial(target));setEditing(null);}} disabled={busy||!data.allowed_endpoints.length}>Add Evidence Source</button>}
@@ -69,7 +70,7 @@ export default function EvidenceSources({target,nonce,secret,authorized}:{target
      <div className="hint-row"><InfoHint label="Mapping help" showLabel>Use dotted object keys. Leave array path empty for a top-level array. Only mapped fields are retained. Missing IDs remain uncorrelated.</InfoHint></div>
      {mappingFields.map(([key,label])=><label key={key}>{label}<input maxLength={511} value={form.mapping[key]??''} onChange={e=>setForm({...form,mapping:{...form.mapping,[key]:e.target.value|| (key==='items'?'':null)}})}/></label>)}
      <label>Reported semantics<select value={form.semantics} onChange={e=>setForm({...form,semantics:e.target.value as EvidenceSemantics})}>{semantics.map(s=><option key={s} value={s}>{s.replaceAll('_',' ')}</option>)}</select></label>
-     <div className="hint-row"><InfoHint label="Target-reported · Unverified" showLabel>A semantics label does not grant trust. All records are target-reported and unverified.</InfoHint></div>
+     <div className="hint-row"><span className="warning-anchor"><span className="warning-context-label">Target-reported · Unverified</span><WarningSummary label="Target-reported · Unverified" warnings={[<>A semantics label does not grant trust. All records are target-reported and unverified.</>]} /></span></div>
      <label>Timeout (seconds)<input type="number" required min={1} max={10} value={form.timeout_seconds} onChange={e=>setForm({...form,timeout_seconds:e.target.valueAsNumber})}/></label>
      <label>Response size limit (bytes)<input type="number" required min={256} max={262144} value={form.max_response_bytes} onChange={e=>setForm({...form,max_response_bytes:e.target.valueAsNumber})}/></label>
      <label>Maximum events<input type="number" required min={1} max={500} value={form.max_events} onChange={e=>setForm({...form,max_events:e.target.valueAsNumber})}/></label>

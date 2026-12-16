@@ -1269,7 +1269,7 @@ nav a {
 .mapping-suggestions { display:grid; gap:8px; padding:10px 12px; border:1px solid #d5e4ec; border-radius:8px; background:#f3f8fb; }
 .mapping-suggestions ul { margin:0; padding-left:18px; display:grid; gap:6px; }
 .mapping-suggestions li { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
-.readiness-warning { padding:10px 12px; border:1px solid #eed6a4; border-radius:8px; background:#fff9eb; color:#6b4600; font-size:13px; }
+.readiness-warning { padding:8px 12px; border:1px solid var(--line); border-left:3px solid var(--warn); border-radius:var(--radius-sm); background:var(--surface-soft); color:var(--ink); font-size:13px; }
 .target-management .target-form > p { margin:0; font-size:14px; color:#5b6e80; }
 .target-management .target-form label:not(.target-consent) { display:grid; gap:7px; }
 .target-management .target-form .target-consent { display:flex; }
@@ -1744,10 +1744,11 @@ nav a {
   border-radius: var(--radius-sm);
 }
 .notice.warn {
-  background: #fffbeb;
-  border: 1px solid #fde68a;
-  color: #92400e;
-  padding: 12px 15px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warn);
+  color: var(--ink);
+  padding: 8px 12px;
   border-radius: var(--radius-sm);
 }
 .notice.error {
@@ -2777,19 +2778,6 @@ dialog.detail-drawer::backdrop {
   gap: 8px;
   margin-top: 10px;
 }
-.readiness-warnings-disclosure {
-  border: 1px solid #fde68a;
-  background: #fffbeb;
-  border-radius: 8px;
-  padding: 8px 12px;
-  font-size: 13px;
-  color: #78350f;
-}
-.readiness-warnings-disclosure > summary {
-  cursor: pointer;
-  font-weight: 600;
-  list-style-position: inside;
-}
 .readiness-warnings-list {
   margin: 8px 0 0;
   padding-left: 18px;
@@ -3028,6 +3016,28 @@ button.info-hint-trigger > span { display: grid; place-items: center; width: 15p
 button.info-hint-trigger:hover, button.info-hint-trigger[aria-expanded="true"] { background: var(--teal-soft); color: var(--teal); }
 .info-hint-popup { position: fixed; z-index: 100; display: block; width: max-content; max-width: min(320px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); box-shadow: 0 4px 16px #172b3b24; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .info-hint-popup[hidden] { display: none; }
+.warning-summary { display: inline-flex; vertical-align: middle; align-items: center; flex: none; }
+/* Keep a warning attached to its own heading/status, including when the outer row wraps. */
+.warning-anchor,
+:is(h1, h2, h3, h4).warning-anchor {
+  display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 8px;
+  min-width: 0; max-width: 100%; vertical-align: middle;
+}
+.warning-anchor > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.warning-anchor > [data-testid="readiness-warnings-disclosure"] { display: inline-flex; flex: none; }
+.warning-anchor > label { margin: 0; }
+.warning-summary > button.warning-summary-trigger { display: inline-grid; place-items: center; width: 28px; height: 28px; min-height: 28px; padding: 4px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--warn); box-shadow: none; }
+.warning-summary-trigger .status-icon { width: 18px; height: 18px; margin: 0; }
+.warning-summary > button.warning-summary-trigger:hover, .warning-summary > button.warning-summary-trigger[aria-expanded="true"] { background: var(--surface-soft); }
+.warning-summary-trigger:focus-visible, .warning-summary-popup:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.warning-summary-popup { width: 420px; max-width: calc(100vw - 24px); text-align: left; scrollbar-width: thin; scrollbar-color: var(--line) transparent; overscroll-behavior: contain; }
+.warning-summary-popup ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 8px; }
+.warning-summary-popup li, .warning-summary-popup p { overflow-wrap: anywhere; white-space: normal; }
+.warning-summary-popup p { margin: 8px 0 0; }
+.warning-summary-popup .warning-summary-title { display: block; font-size: 13px; }
+.warning-context-label { font-size: 12px; line-height: 1.4; }
+.warning-context { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; color: var(--ink); font-size: 13px; margin: 8px 0; }
+.warning-context > details { flex-basis: 100%; }
 .info-hint-popup code { white-space: normal; overflow-wrap: anywhere; }
 
 /* Dataset workspace: bounded tables, flat details, inherited Stage 01 tokens. */
@@ -3135,7 +3145,6 @@ button.info-hint-trigger:hover, button.info-hint-trigger[aria-expanded="true"] {
 .generator-config-form .asi-row-field input[type="number"] { flex: 0 0 70px; }
 .generator-config-form .asi-row-field select { height: auto; min-height: 36px; }
 .generator-config-form [data-testid="advanced-scope-overrides"] > label { display: grid; grid-template-columns: 100px minmax(0,1fr); gap: 12px; margin-top: 8px; }
-.generator-config-form .readiness-warnings-disclosure { padding: 8px 12px; border: 0; border-left: 3px solid var(--warn); border-radius: var(--radius-sm); background: var(--warn-soft); color: var(--ink); }
 .generator-config-form .readiness-warnings-list { overflow-wrap: anywhere; line-height: 1.5; }
 .generator-config-form .readiness-consolidated-stack .notice { border: 0; border-left: 3px solid var(--fail); }
 .generator-config-form .scan-options-section { padding: 0; margin: 0; }
