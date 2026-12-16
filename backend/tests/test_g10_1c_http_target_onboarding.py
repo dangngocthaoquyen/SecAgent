@@ -693,7 +693,7 @@ def test_f03_http_json_probe_diagnostics_statuses_sample_probe_timeout_and_redac
 # ---------------------------------------------------------------------------
 
 
-def test_f04_launcher_forwards_only_registered_target_credentials_to_workflow(tmp_path, monkeypatch):
+def test_f04_launcher_forwards_only_registered_target_credentials_to_workflow(tmp_path, monkeypatch, isolated_launcher):
     """Registered _TOKEN/_API_KEY/_SECRET/custom target creds reach workflow.api ONLY; unregistered secrets dropped everywhere."""
     import start_secagent_local as launcher
 
@@ -742,6 +742,7 @@ def test_f04_launcher_forwards_only_registered_target_credentials_to_workflow(tm
     )
 
     assert launcher.main(["--no-browser", "--catalog", str(catalog_file)]) == 2
+    isolated_launcher.assert_started([cmd for cmd, _ in calls])
 
     wf_cmd, wf_env = next((cmd, env) for cmd, env in calls if "workflow.api" in cmd)
     rep_env = next(env for cmd, env in calls if "reporting.api" in cmd)
@@ -1061,7 +1062,7 @@ def test_e2e_discovery_to_save_and_probe_across_scenarios_b_c_d_and_stale_invali
 # ---------------------------------------------------------------------------
 
 
-def test_r01_additive_credential_alias_sync_preserves_existing_targets_reviews_and_backups(tmp_path):
+def test_r01_additive_credential_alias_sync_preserves_existing_targets_reviews_and_backups(tmp_path, isolated_launcher):
     """R-01: Existing managed catalog fails closed without opt-in, safely merges additive aliases with atomic backup on opt-in, and rejects removals/rebinds/policy drift."""
     from workflow.catalog import CatalogError
     from workflow.management import ManagedProfile, ReviewProfile, SaveProfile
@@ -1187,6 +1188,7 @@ def test_r01_additive_credential_alias_sync_preserves_existing_targets_reviews_a
         mp.setattr(launcher.shutil, "which", lambda _: "node")
         mp.setattr(launcher.subprocess, "Popen", lambda cmd, **kw: calls.append(list(cmd)) or FakeProc())
         assert launcher.main(["--no-browser", "--catalog", str(cat_file), "--sync-credential-aliases"]) == 2
+        isolated_launcher.assert_started(calls)
         wf_cmd = next(cmd for cmd in calls if "workflow.api" in cmd)
         assert "--sync-credential-aliases" in wf_cmd
     finally:

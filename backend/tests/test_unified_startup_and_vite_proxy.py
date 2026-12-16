@@ -82,7 +82,7 @@ def test_runtime_settings_validation_and_bounds(tmp_path):
     assert "dvaa_mcp_receipt_root" not in loaded_legacy
 
 
-def test_launcher_unified_defaults_credential_missing_and_retired_flags(tmp_path, monkeypatch):
+def test_launcher_unified_defaults_credential_missing_and_retired_flags(tmp_path, monkeypatch, isolated_launcher, capsys):
     import start_secagent_local as launcher
 
     judge_cfg = tmp_path / "judge.json"
@@ -127,6 +127,7 @@ def test_launcher_unified_defaults_credential_missing_and_retired_flags(tmp_path
             lambda cmd, **kw: calls.append((cmd, kw["env"])) or FakeProc(),
         )
         assert launcher.main(argv) == 2
+        isolated_launcher.assert_started([cmd for cmd, _ in calls])
         return next((cmd, env) for cmd, env in calls if "workflow.api" in cmd)
 
     # 1. Default startup with runtime.json and missing Judge key:
@@ -139,7 +140,10 @@ def test_launcher_unified_defaults_credential_missing_and_retired_flags(tmp_path
     assert wf_env["SECAGENT_JUDGE_SETUP_REASON"] == "credential_missing"
 
     # 2. Explicit CLI --judge-config without key fails closed instead of starting degraded.
+    monkeypatch.setattr(launcher.subprocess, "Popen", lambda *_a, **_kw: pytest.fail("Rejected config must not launch children"))
+    capsys.readouterr()
     assert launcher.main(["--no-browser", "--judge-config", str(judge_cfg)]) == 2
+    assert "Judge credential is unavailable in this process." in capsys.readouterr().err
 
     # 3. Retired batch/MCP flags fail cleanly with argparse exit code 2.
     for retired_flag in ("--enable-custom-imported-batch", "--enable-asi01-batch", "--mcp-action-catalog"):
@@ -148,7 +152,7 @@ def test_launcher_unified_defaults_credential_missing_and_retired_flags(tmp_path
         assert retired_exc.value.code == 2
 
 
-def test_judge_credential_reaches_workflow_api_only(tmp_path, monkeypatch):
+def test_judge_credential_reaches_workflow_api_only(tmp_path, monkeypatch, isolated_launcher):
     import start_secagent_local as launcher
     from workflow import api
 
@@ -177,6 +181,7 @@ def test_judge_credential_reaches_workflow_api_only(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher.subprocess, "Popen",
         lambda cmd, **kw: calls.append((cmd, kw["env"])) or FakeProc())
     assert launcher.main(["--no-browser"]) == 2
+    isolated_launcher.assert_started([cmd for cmd, _ in calls])
     workflow_cmd, workflow_env = next((cmd, env) for cmd, env in calls if "workflow.api" in cmd)
     assert workflow_env["SHARED_TEST_CREDENTIAL"] == sentinel
     assert "--enable-web-hybrid-judge" in workflow_cmd
@@ -187,6 +192,7 @@ def test_judge_credential_reaches_workflow_api_only(tmp_path, monkeypatch):
 
     # Exercise the actual Workflow API startup preflight without binding a port,
     # sending a testcase, or constructing a Pi provider request.
+    monkeypatch.setattr(launcher.subprocess, "Popen", lambda *_a, **_kw: pytest.fail("API preflight must not start subprocesses"))
     from testing.evaluation_config import RunnerEvaluationConfig, validate_live_pi_config
     validate_live_pi_config(RunnerEvaluationConfig.model_validate_json(judge.read_bytes()),
                             environ=workflow_env)
@@ -194,16 +200,34 @@ def test_judge_credential_reaches_workflow_api_only(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "ControlledDispatcher", lambda *args, **kwargs:
         RealDispatcher(*args, output_boundary=tmp_path, **kwargs))
     started = []
+    # API assembly is in-process; no external generator is constructed or called.
+    from types import SimpleNamespace
+    monkeypatch.setattr(api, "create_server_generator_provider", lambda: SimpleNamespace(
+        generate=lambda *_a, **_kw: pytest.fail("Generator must not run during startup preflight")))
     def fake_run(app, **_kwargs):
         assert isinstance(app, api.Flask)
         started.append(True)
     monkeypatch.setattr(api.Flask, "run", fake_run)
     monkeypatch.setattr(os, "environ", workflow_env)
-    assert api.main(["--catalog", str(ROOT / "configs/workflow/authorized-targets.example.json"),
+    assert api.main(["--catalog", str(isolated_launcher.seed),
         "--target-data-dir", str(tmp_path / "operator"), "--enable-controlled-runs",
         "--run-output-dir", str(tmp_path / "runs"),
         "--enable-web-hybrid-judge", "--web-hybrid-config", str(judge)]) == 0
     assert started == [True]
+
+
+@pytest.mark.parametrize("missing", ["node", "vite"])
+def test_isolated_launcher_keeps_dependency_rejection(tmp_path, monkeypatch, isolated_launcher, capsys, missing):
+    import start_secagent_local as launcher
+
+    monkeypatch.setattr(launcher, "local_data_dir", lambda _: tmp_path)
+    monkeypatch.setattr(launcher.shutil, "which", lambda _: None if missing == "node" else "node")
+    monkeypatch.setattr(launcher, "reporting_manifest", lambda _: pytest.fail("Dependency rejection must precede manifest creation"))
+    if missing == "vite":
+        isolated_launcher.vite.unlink()  # Only this test's inert temporary file.
+    assert launcher.main(["--no-browser"]) == 2
+    assert "Python and Node dependencies must be installed before launch." in capsys.readouterr().err
+    # isolated_launcher still rejects any process, socket or browser activity.
 
 
 def test_vite_proxy_forwards_active_routes_and_blocks_retired_routes(tmp_path):

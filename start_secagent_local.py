@@ -187,6 +187,7 @@ def main(argv=None) -> int:
     parser.add_argument("--judge-config", help="Operator-owned non-secret RunnerEvaluationConfig JSON; explicitly enables Hybrid Judge")
     parser.add_argument("--evidence-policy", help="Operator-owned non-secret HTTP evidence endpoint allowlist; collection remains manual")
     args = parser.parse_args(argv)
+    judge_config_explicit = args.judge_config is not None
     data = local_data_dir(args.data_dir)
     _, storage_warning = check_storage_free_space(data)
     if storage_warning:
@@ -254,13 +255,19 @@ def main(argv=None) -> int:
                     workflow_env[name] = os.environ[name]
                     workflow_credential_names.add(name)
         judge_path = None
-        if args.judge_config:
+        if args.judge_config is not None:
             judge_path = Path(args.judge_config).absolute()
             if not judge_path.is_file() or judge_path.resolve().is_relative_to(ROOT):
                 raise ValueError("Judge configuration must be an operator-owned file outside the repository.")
             sys.path.insert(0, str(BACKEND))
             from testing.evaluation_config import RunnerEvaluationConfig, validate_live_pi_config
-            judge_settings = RunnerEvaluationConfig.model_validate_json(judge_path.read_bytes())
+            try:
+                judge_settings = RunnerEvaluationConfig.model_validate_json(judge_path.read_bytes())
+            except (OSError, ValueError):
+                # Validation errors can include untrusted configuration values.
+                raise ValueError('Judge configuration is invalid or unreadable.') from None
+            if judge_settings.pi is None:
+                raise ValueError('Judge configuration requires Pi configuration.')
             names = judge_settings.pi.credential_env
             for name in names:
                 common.pop(name, None)
@@ -269,7 +276,7 @@ def main(argv=None) -> int:
                 validate_live_pi_config(judge_settings)
                 workflow_env.update({name: os.environ[name] for name in names})
                 workflow_credential_names.update(names)
-            elif settings.get('judge_config') == args.judge_config:
+            elif not judge_config_explicit and settings.get('judge_config') == args.judge_config:
                 judge_path = None  # Configured reference; credential not present in this process.
                 workflow_env['SECAGENT_JUDGE_SETUP_REASON'] = 'credential_missing'
             else:
