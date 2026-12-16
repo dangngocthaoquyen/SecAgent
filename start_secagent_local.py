@@ -1,8 +1,10 @@
 """Start SecAgent's three loopback services with one in-memory local credential."""
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import socket
@@ -34,15 +36,15 @@ def check_storage_free_space(data: Path) -> tuple[int, str | None]:
         return (
             free_bytes,
             f"CRITICAL: Low disk space on {data} ({free_mb:.1f} MiB free; recommended >= 250 MiB). "
-            "Workflow checkpoints or scan reports may fail with ENOSPC. Free space or migrate data "
-            "and restart with `--data-dir <drive_with_space>` (e.g. `D:\\SecAgent-Data`).",
+            "Managed data writes may fail with ENOSPC. Native report copies use the separate "
+            "repository results/local-controlled-runs root; --data-dir does not move them.",
         )
     if free_bytes < MIN_RECOMMENDED_FREE_BYTES:
         return (
             free_bytes,
             f"WARNING: Low disk space on {data} ({free_mb:.1f} MiB free; recommended >= 250 MiB). "
-            "Consider freeing space or migrating runtime data with `--data-dir <drive_with_space>` "
-            "before running large scans.",
+            "Check both storage roots before running scans. --data-dir does not move native "
+            "report copies in repository results/local-controlled-runs.",
         )
     return free_bytes, None
 
@@ -174,6 +176,55 @@ def ready(url: str, predicate, *, attempts: int = 60) -> bool:
             pass
         time.sleep(0.25)
     return False
+
+
+class _NoStatusRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Never forward the local operator capability to a redirected destination.
+        return None
+
+
+def generator_status_snapshot(port: int, operator_token: str, nonce: str) -> dict | None:
+    """Optional local configuration snapshot, never a readiness gate or provider probe."""
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/testing/generator/status",
+        headers={"X-SecAgent-Operator": operator_token, "X-SecAgent-Validation": nonce},
+        method="GET",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoStatusRedirect())
+    try:
+        with opener.open(request, timeout=1) as response:
+            if response.status != 200:
+                return None
+            raw = response.read(65537)
+            if len(raw) > 65536:
+                return None
+            value = json.loads(raw)
+            return value if isinstance(value, dict) else None
+    except (OSError, ValueError, UnicodeError, RecursionError, http.client.HTTPException):
+        # Response bodies, configuration values and exception text are not diagnostics.
+        return None
+
+
+def configuration_status_label(status, *, judge: bool = False) -> str:
+    """Render only fixed labels; local configuration is not remote availability."""
+    if not isinstance(status, dict):
+        return "unknown (status unavailable)"
+    configured = status.get("judge_configured" if judge else "configured")
+    ready_value = status.get("judge_ready" if judge else "ready")
+    credential = status.get("credential_available")
+    if ready_value is True:
+        return ("configured (local checks only)" if configured is True and credential is True
+                else "unknown (incomplete status)")
+    if ready_value is not False:
+        return "unknown (incomplete status)"
+    if configured is False:
+        return "unavailable (not configured)"
+    if credential is False:
+        return "unavailable (credential missing)"
+    if status.get("reason") == "executable_missing":
+        return "unavailable (executable missing)"
+    return "unavailable (local checks incomplete)"
 
 
 def main(argv=None) -> int:
@@ -309,20 +360,44 @@ def main(argv=None) -> int:
         token = ""  # The workflow child environment alone retains selected credentials.
         if not ready(f"http://127.0.0.1:{report_port}/api/reports/health",
                      lambda response: json.load(response).get("status") == "ok"):
+            print("Reporting API: unavailable (health check failed)")
             raise RuntimeError("Reporting API did not become ready.")
+        print("Reporting API: ready (health endpoint)")
+        workflow_health = {}
+
+        def workflow_ready(response):
+            h = json.load(response)
+            accepted = (h.get("status") == "ok"
+                        and h.get("operator_mode") == "local_single_user"
+                        and h.get("mode") == "controlled_execution_enabled"
+                        and h.get("generic_runner_enabled") is True
+                        and h.get("evaluation_modes") == ["hybrid"])
+            if accepted:
+                workflow_health.update(h)
+            return accepted
+
         if not ready(f"http://127.0.0.1:{workflow_port}/api/testing/health",
-                     lambda response: (lambda h: h.get("status") == "ok"
-                         and h.get("operator_mode") == "local_single_user"
-                         and h.get("mode") == "controlled_execution_enabled"
-                         and h.get("generic_runner_enabled") is True
-                         and h.get("evaluation_modes") == ["hybrid"])(json.load(response)),
+                     workflow_ready,
                      attempts=60):
+            print("Workflow API: unavailable (console health check failed)")
             raise RuntimeError("Workflow API did not become ready in bounded local mode.")
+        print("Workflow API: ready (console service)")
         url = f"http://127.0.0.1:{frontend_port}/#targets"
         if not ready(f"http://127.0.0.1:{frontend_port}/",
                      lambda response: response.status == 200):
+            print("Frontend: unavailable (HTTP check failed)")
             raise RuntimeError("Frontend did not become ready.")
-        print(f"SecAgent is ready at {url}")
+        print("Frontend: ready (HTTP 200)")
+        print("Judge configuration: " + configuration_status_label(workflow_health.get("judge_status"), judge=True))
+        nonce = workflow_health.get("validation_nonce")
+        generator_label = "not checked (status capability unavailable)"
+        if isinstance(nonce, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", nonce):
+            snapshot = generator_status_snapshot(workflow_port, workflow_env["SECAGENT_WORKFLOW_OPERATOR_TOKEN"], nonce)
+            generator_label = configuration_status_label(snapshot.get("provider") if snapshot else None)
+        print("Generator configuration: " + generator_label)
+        print("Provider connectivity / target readiness: not checked")
+        print(f"SecAgent console is ready at {url}")
+        print("Console availability does not authorize execution; operation-specific checks still apply.")
         print("Press Ctrl+C here to stop only these SecAgent services.")
         if not args.no_browser:
             webbrowser.open(url)

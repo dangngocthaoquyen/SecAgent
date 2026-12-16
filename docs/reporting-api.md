@@ -1,5 +1,7 @@
 # Phase 2C.2 — API báo cáo chỉ đọc trên localhost
 
+> Current local startup: [launcher guide](local-startup.md). Reporting reads native copies from the repository results root; see the [two-root backup contract](storage-backup.md). Manual API examples below are not a full-console readiness check.
+
 ## Kiến trúc
 
 Đã kiểm tra dependency và entry points: backend khai báo httpx/Pydantic/PyYAML,
@@ -128,7 +130,7 @@ authentication; auth/ACL/TLS/rate limits/shared deployment chưa triển khai.
 Terminal 1 (environment đã có requirements-reporting):
 
 ```powershell
-Set-Location D:\SecAgent-W5-Judge
+# Run from the repository root.
 $env:PYTHONPATH='backend/src'
 $env:SECAGENT_NO_DOCKER='1'
 python -m reporting.api --manifest configs/reporting/asi01-lab-example.json --port 8091

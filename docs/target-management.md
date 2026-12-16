@@ -1,34 +1,29 @@
 # Operator target management
 
-## Default local single-user mode
+## Current local startup
 
 Run `python start_secagent_local.py` from the repository root after installing
-the Python and frontend dependencies described in the README. One launcher
-starts the loopback frontend, Workflow API and Reporting API, and prints the
-frontend URL. It selects the user's local application data directory for the
-managed catalog and a bounded controlled-run root under repository `results`.
-It leaves other running services untouched by selecting free loopback ports.
-Stop the launched services with Ctrl+C in the launcher terminal.
+the Python and frontend dependencies listed in the README. The supported
+[local startup guide](local-startup.md) defines configuration precedence,
+component status labels and direct-child shutdown limits. Use one launcher per
+runtime store; choosing another port does not isolate its data.
 
-The launcher creates a random operator credential in memory and passes it to
-the Workflow API and local frontend proxy. The proxy adds it only to the
-existing privileged Workflow routes. The browser does not receive or enter the
-credential. Direct Workflow API administration still requires authentication;
-the frontend proxy enforces loopback host and same-origin requests, and the
-Workflow API retains its origin and validation-nonce checks. This is a local
-single-user trust model, not a remote multi-user authentication service.
+Managed target state is under the selected data directory. Native report copies
+also use repository `results/local-controlled-runs`; preserve both roots as
+specified in the [storage and backup contract](storage-backup.md).
 
-In the frontend, add or edit a target, validate, and save. New or changed
-targets are unreviewed. For a supported literal-IP endpoint, the first **Test
-Connection** requires a confirmation showing the exact endpoint. That action
-records the revision-bound target review and sends one bounded benign request.
-Subsequent probes of the unchanged target do not repeat the confirmation.
-If a safe probe is unsupported, the frontend instead offers an explicit
-exact-endpoint authorization confirmation before test selection; it makes no
-reachability or compatibility claim.
-Execution still requires explicit per-run confirmation, a fresh plan, the
-one-use GH-C01 grant and all existing admission checks. No Judge is enabled by
-the local launcher; evaluation defaults to rule-only.
+The local proxy carries an ephemeral operator credential, while Workflow retains
+same-origin, nonce, revision and operation-specific authorization checks. Saved
+configuration, connection state and execution permission are distinct. The
+current evaluation methodology is Hybrid; there is no rule-only startup default.
+Judge and Generator have separate local configuration status, and console
+readiness does not establish external connectivity.
+
+## Historical target interaction notes
+
+The following material records earlier target-management interactions. It is not
+the current startup guide or a guarantee about present confirmation UI, mode
+names or provider readiness. Existing server checks remain authoritative.
 
 The **Discover from URL** option accepts an explicitly confirmed literal
 loopback HTTP(S) URL and reads at most three fixed metadata documents. It

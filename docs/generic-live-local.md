@@ -3,21 +3,23 @@
 Status: **implemented; awaiting human live acceptance**. Automated checks use
 an in-process HTTP boundary. They have not contacted DVAA, AIGoat or CodeBot.
 
-## Start and configure
+## Current startup reference
 
-From the repository root, with the existing Python and Node dependencies:
+This page is a historical integration handoff, not the current launcher or
+provider-activation guide. Use [Local startup](local-startup.md) and the
+[storage and backup contract](storage-backup.md). The old imported-batch
+launcher switches have been removed; the current command from the repository
+root is `python start_secagent_local.py`.
 
-```powershell
-python start_secagent_local.py --enable-custom-imported-batch --enable-imported-live-local
-```
+The launcher manages three web services. Console availability does not establish
+Judge/Generator readiness or authorize a scan. One launcher per runtime store is
+supported. No provider is activated by following the startup summary.
 
-The launcher starts the Workflow API, Reporting API and frontend with an
-internal local proxy credential. Both **Offline Mock** and **Live Local** are
-available in the Dataset Library. No execution mode is chosen silently: the
-browser sends the selected transport mode in both preview and submission,
-and the server binds it into the plan hash and batch snapshot. The default
-choice is Offline Mock. The launcher otherwise stays deny by default for
-imported live execution.
+## Historical workflow record
+
+The remaining interaction notes describe the earlier integration baseline;
+mode names, confirmation UI and defaults are not authoritative for this release.
+They are retained as history, not instructions to run a live acceptance test.
 
 In **Targets**, add an OpenAI-compatible chat profile using the operator's
 complete endpoint URL, model and timeout. An example for the human's first

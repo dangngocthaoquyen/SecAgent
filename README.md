@@ -5,7 +5,7 @@ AI Agent Security Testing Framework — empirical security evaluation workbench 
 ## Local architecture (3 loopback services)
 
 - **Reporting backend** (`127.0.0.1:8091`, `reporting.api`): read-only reporting API, historical report readers, and saved-runs index.
-- **Workflow backend** (`127.0.0.1:8092`, `workflow.api`): managed HTTP targets (`http_chat` / `http_json`), application context, testcase generation (DeepSeek / Pi), dataset import/export, Generic Runner execution, cancel/resume, and evidence collection.
+- **Workflow backend** (`127.0.0.1:8092`, `workflow.api`): managed HTTP targets (`http_chat` / `http_json`), application context, testcase generation (server-owned DeepSeek provider), dataset management, Generic Runner execution, cancel/resume, and evidence collection. Judge evaluation has a separate configured Pi integration boundary.
 - **Frontend UI** (`127.0.0.1:5173`, `frontend/`): React + TypeScript + Vite single-page workbench proxying `/api/reports/` and `/api/testing/` to loopback backends with per-session operator credentials.
 
 ## Start the local application
@@ -20,11 +20,21 @@ Pop-Location
 python start_secagent_local.py
 ```
 
-The launcher starts the reporting (`:8091`), workflow (`:8092`), and Vite (`:5173`) processes on loopback, opens the browser, and stops its child processes cleanly on Ctrl+C. It generates ephemeral in-memory session credentials for both backends and injects them via the Vite loopback proxy; target profiles and runtime data persist in the user's local application data directory outside the repository.
+The launcher manages three loopback web services, opens the browser, and reports their readiness separately. Preferred ports are 8091, 8092 and 5173; it selects free alternatives when needed. It generates an ephemeral operator credential and injects it through the Vite proxy. Judge and Generator configuration statuses are separate from web-service readiness; no provider connectivity or target probe is performed by the startup summary.
+
+`SecAgent console is ready` means the web-service health checks passed. It does not authorize execution or establish that every component is ready. `configured (local checks only)`, `unavailable`, `unknown` and `not checked` retain different meanings; see the [local startup guide](docs/local-startup.md).
+
+Use **one launcher per runtime store**. Alternate ports do not make concurrent writers safe. Ctrl+C requests cleanup of the three direct children; graceful shutdown of an active workload and its whole process tree is not established. Do not treat launcher exit alone as proof that all writers have stopped.
+
+The release deliberately keeps **two storage roots**: managed runtime state under the selected data directory and native report copies under repository `results/local-controlled-runs`. `--data-dir` changes only the managed root. Read the [storage and backup contract](docs/storage-backup.md) before planning backup or restore.
 
 ### Runtime configuration (`runtime.json`)
 
-The local launcher reads `%LOCALAPPDATA%\SecAgent\config\runtime.json` (or `$XDG_CONFIG_HOME/secagent/runtime.json`). Retired MCP configuration keys (`mcp_action_catalog`, `reviewed_mcp_catalog_sha256`, `dvaa_mcp_receipt_root`) from earlier installations are ignored with a startup migration warning rather than crashing startup; unknown keys remain rejected.
+The default data directory is `%LOCALAPPDATA%\SecAgent` on Windows (with a home-directory fallback), or `~/.local/share/secagent` on non-Windows systems. The optional reference file is **`<data-dir>/runtime.json`**, without an extra `config` directory. The launcher does not use `XDG_CONFIG_HOME`.
+
+`--data-dir` selects another absolute directory outside the repository; `--runtime-config` explicitly selects a reference file. Explicit command-line configuration references take precedence over runtime references. Relative references resolve from the launcher's working directory, not from the JSON file. An invalid explicit Judge configuration or missing credential rejects startup before child launch, even if its path matches the runtime reference. The existing implicit-reference console fallback does not relax execution gates.
+
+Retired MCP reference keys are ignored with a migration warning; unknown keys remain rejected. Configuration references do not grant execution permission. This guide does not configure or activate external providers.
 
 ## Evaluation methodology and scope
 
@@ -35,7 +45,7 @@ The local launcher reads `%LOCALAPPDATA%\SecAgent\config\runtime.json` (or `$XDG
 
 ## Offline verification commands
 
-All offline unit, integration, and mocked browser tests run without live targets or paid API calls:
+Use synthetic fixtures and mock external boundaries. The latest reviewed backend CI run (#13) reports 2292 passed, **3 failed**, 8 skipped and 20 warnings. CI-01–03 still have incomplete executable/provider/transport isolation; the full suite below must not be advertised as safely provider-independent or release-green. Do not install a provider or supply real credentials to bypass those failures. Isolated Task 08/10 tests and mocked UI tests are separate evidence.
 
 ```powershell
 # Backend tests (from repository root)
