@@ -1,3 +1,4 @@
+import {expectWarningAlignment} from './warning-alignment';
 import { expect, test, type Page } from '@playwright/test';
 import { reportFixture } from '../src/test/reportPresentationFixtures';
 import { health, overview, page as reports } from '../src/test/fixtures';
@@ -60,7 +61,7 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 1536, height: 86
     const popup = await page.getByRole('tooltip').boundingBox();
     expect(popup!.x).toBeGreaterThanOrEqual(0); expect(popup!.x + popup!.width).toBeLessThanOrEqual(viewport.width);
     await page.keyboard.press('Escape'); await expect(page.getByRole('tooltip')).toHaveCount(0);
-    await annotate(page); await page.screenshot({ path: info.outputPath('history.png') });
+    await expectWarningAlignment(page); await annotate(page); await page.screenshot({ path: info.outputPath('history.png') });
     await page.goto(`/#scan/${reportFixture().generic_run_id}`);
     await expect(page.getByRole('heading', { name: 'Execution Report', level: 1 })).toBeVisible();
     await expect(page.locator('.sidebar').getByRole('link', {name:'Execution Results'})).toHaveAttribute('aria-current','page');
@@ -89,6 +90,7 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 1536, height: 86
     const controls = page.locator('.findings-card .filters');
     expect(await controls.evaluate(node => Array.from(node.children).every(child => child.getBoundingClientRect().right <= node.getBoundingClientRect().right + 1))).toBe(true);
     await annotate(page); await page.locator('.findings-card').scrollIntoViewIfNeeded();
+    await expectWarningAlignment(page);
     await page.screenshot({ path: info.outputPath('findings.png') });
     expect(unexpected).toEqual([]);
   });
@@ -123,7 +125,8 @@ test('unresolved run ID does not imply historical navigation and leaving a repor
   await mockReports(page,'run-loading'); await page.goto(`/#scan/${reportFixture().generic_run_id}`);
   await expect(page.locator('.sidebar').getByRole('link',{name:'New Scan'})).toHaveAttribute('aria-current','page');
   await expect(page.getByRole('heading',{name:'Execution Report'})).toHaveCount(0);
-  await page.unroute('**/*'); await mockReports(page);
+  // Register the new mock first; never expose a polling gap to the Vite API proxy.
+  await mockReports(page);
   await page.reload(); await expect(page.getByRole('heading',{name:'Execution Report',exact:true})).toBeVisible();
   await expect(page.locator('.sidebar').getByRole('link',{name:'Execution Results'})).toHaveAttribute('aria-current','page');
   await page.locator('.sidebar').getByRole('link',{name:'Datasets'}).click();

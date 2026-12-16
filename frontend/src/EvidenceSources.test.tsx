@@ -53,11 +53,11 @@ it('keeps unverified snapshot and privacy labels visible with complete supportin
  await screen.findByText('Detector log');
  expect(screen.getByText('Local snapshots · Unverified')).toBeVisible();
  expect(screen.getByText('Not independently verified')).toBeVisible();
- fireEvent.focus(screen.getByRole('button',{name:'About Local snapshots · Unverified'}));
- expect(screen.getByRole('tooltip')).toHaveTextContent('Snapshots stay outside evaluation and Judge requests.');
+ fireEvent.focus(screen.getByRole('button',{name:'Local snapshots · Unverified: 1 warning'}));
+ expect(screen.getByRole('region', {name:'Local snapshots · Unverified: 1 warning'})).toHaveTextContent('Snapshots stay outside evaluation and Judge requests.');
  fireEvent.keyDown(document,{key:'Escape'});
- fireEvent.focus(screen.getByRole('button',{name:'About Snapshot limits'}));
- expect(screen.getByRole('tooltip')).toHaveTextContent('Collection does not verify an agent action or grant execution permission.');
+ fireEvent.focus(screen.getByRole('button',{name:'Snapshot limits: 1 warning'}));
+ expect(screen.getByRole('region', {name:'Snapshot limits: 1 warning'})).toHaveTextContent('Collection does not verify an agent action or grant execution permission.');
  fireEvent.keyDown(document,{key:'Escape'});
  fireEvent.click(screen.getByRole('button',{name:'Edit'}));
  expect(screen.getByText('No secrets')).toBeVisible();

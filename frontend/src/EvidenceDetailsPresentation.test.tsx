@@ -63,9 +63,9 @@ it.each([['2.0','PASS'],['1.0','INCONCLUSIVE']])('preserves explicit historical 
   expect(within(screen.getByRole('dialog')).getByText(verdict, {exact:true})).toBeVisible();
   expect(screen.getByText('Execution: error')).toBeVisible();
   if (version === '2.0') {
-    fireEvent.focus(screen.getByRole('button', {name:'About Historical policy'}));
-    expect(screen.getByRole('tooltip')).toHaveTextContent('at report level');
-    expect(screen.getByRole('tooltip')).toHaveTextContent('does not independently establish degradation for this testcase');
+    fireEvent.focus(screen.getByRole('button', {name:'Historical policy: 1 warning'}));
+    expect(screen.getByRole('region', {name:'Historical policy: 1 warning'})).toHaveTextContent('at report level');
+    expect(screen.getByRole('region', {name:'Historical policy: 1 warning'})).toHaveTextContent('does not independently establish degradation for this testcase');
   }
 });
 
@@ -87,12 +87,12 @@ it('uses one tab stop and consumes hint Escape before modal Escape', () => {
   fireEvent.keyDown(screen.getByRole('tab', {name:'Overview'}), {key:'End'});
   expect(screen.getByRole('tab', {name:'Raw Report'})).toHaveAttribute('tabindex','0');
   fireEvent.click(screen.getByRole('tab', {name:'Evidence'}));
-  const hint = screen.getByRole('button', {name:'About Evidence Boundary & Verification Semantics'});
+  const hint = screen.getByRole('button', {name:'Evidence Boundary & Verification Semantics: 1 warning'});
   fireEvent.click(hint);
-  expect(screen.getByRole('tooltip').closest('dialog')).toBe(dialog);
-  expect(screen.getByRole('tooltip')).toHaveTextContent('do not independently prove runtime');
+  expect(screen.getByRole('region', {name:'Evidence Boundary & Verification Semantics: 1 warning'}).closest('dialog')).toBe(dialog);
+  expect(screen.getByRole('region', {name:'Evidence Boundary & Verification Semantics: 1 warning'})).toHaveTextContent('do not independently prove runtime');
   fireEvent.keyDown(hint, {key:'Escape'});
-  expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+  expect(screen.queryByRole('region', {name:'Evidence Boundary & Verification Semantics: 1 warning'})).not.toBeInTheDocument();
   expect(close).not.toHaveBeenCalled();
   fireEvent.keyDown(document, {key:'Escape'});
   expect(close).toHaveBeenCalledOnce();
@@ -107,6 +107,7 @@ it.each([true, false])('distinguishes empty checks from missing verification (%s
   render(<ExecutionDetail id={response.execution.report_id} snapshot={hash} onConnection={() => {}} />);
   expect(await screen.findByText(present ? 'No individual stored-record checks recorded.' : 'Stored-record checks unavailable.')).toBeVisible();
   expect(screen.queryByText('Individual stored-record checks')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name:/Report limitations: \d+ warnings?/}));
   expect(screen.getByText(/Recorded deterministic behavior alone/)).toBeVisible();
   expect(screen.queryByText(/DVAA ResearchBot experiment/)).not.toBeInTheDocument();
   expect(screen.getByText('Original recorded limitation remains unchanged.')).toBeVisible();

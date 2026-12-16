@@ -96,15 +96,15 @@ it('retains stale, external provider, unverified and non-exhaustive secret warni
   render(<ApplicationContext {...props}/>);
   await screen.findByRole('textbox', {name: 'Purpose'});
   expect(screen.getByRole('status')).toHaveTextContent('Target changed');
-  fireEvent.focus(screen.getByRole('button', {name: 'About Target changed'}));
-  expect(screen.getByRole('tooltip')).toHaveTextContent(/bind it to the current target revision/);
+  fireEvent.focus(screen.getByRole('button', {name: 'Application context: 2 warnings'}));
+  expect(screen.getByRole('region', {name:'Application context: 2 warnings'})).toHaveTextContent(/bind it to the current target revision/);
   fireEvent.keyDown(document, {key: 'Escape'});
   expect(screen.getByText('External provider')).toBeVisible();
   expect(screen.getByText('Unverified suggestions')).toBeVisible();
   expect(screen.getByText(/configured external model provider/)).toHaveTextContent(/Server-side screening/);
   expect(screen.getByText(/Discovery suggestions remain unverified/)).toHaveTextContent(/does not verify target behavior/);
-  fireEvent.focus(screen.getByRole('button', {name: 'About Operator confirmed'}));
-  expect(screen.getByRole('tooltip')).toHaveTextContent(/Context changes before a run/);
+  fireEvent.focus(screen.getByRole('button', {name: 'Operator confirmed: 1 warning'}));
+  expect(screen.getByRole('region', {name:'Operator confirmed: 1 warning'})).toHaveTextContent(/Context changes before a run/);
   fireEvent.keyDown(document, {key: 'Escape'});
   fireEvent.change(screen.getByRole('textbox', {name: 'Purpose'}), {target: {value: 'password=synthetic-placeholder'}});
   expect(screen.getByRole('alert')).toHaveTextContent(/Possible secret/);
@@ -113,8 +113,8 @@ it('retains stale, external provider, unverified and non-exhaustive secret warni
   expect(screen.getByRole('tooltip')).toHaveTextContent(/API keys, tokens, passwords and private keys/);
   fireEvent.keyDown(document, {key: 'Escape'});
   fireEvent.click(screen.getByRole('tab', {name: 'Authorization and business restrictions'}));
-  fireEvent.focus(screen.getByRole('button', {name: 'About Reported field meanings'}));
-  expect(screen.getByRole('tooltip')).toHaveTextContent(/success flag alone/);
+  fireEvent.focus(screen.getByRole('button', {name: 'Reported field meanings: 1 warning'}));
+  expect(screen.getByRole('region', {name:'Reported field meanings: 1 warning'})).toHaveTextContent(/success flag alone/);
   expect(screen.getByRole('alert')).toBeVisible();
 });
 

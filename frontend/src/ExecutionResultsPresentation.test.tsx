@@ -45,8 +45,9 @@ describe('Execution Results read-only presentation', () => {
     expect(metric).not.toHaveTextContent('Reason breakdown unavailable');
     const warning = screen.getByTestId('degraded-evaluation-alert');
     expect(warning).toBeVisible();
-    fireEvent.click(within(warning).getByText('Historical evaluation details'));
-    expect(warning).toHaveTextContent('degraded PASS verdicts overlapped with technical failures');
+    expect(warning).toHaveTextContent('Report-level degraded evaluation');
+    fireEvent.click(within(warning).getByRole('button', {name:'Historical evaluation details: 1 warning'}));
+    expect(screen.getByRole('region', {name:'Historical evaluation details: 1 warning'})).toHaveTextContent('degraded PASS verdicts overlapped with technical failures');
   });
 
   it('labels both denominators, retains full metadata and preserves filter state when metadata opens', () => {

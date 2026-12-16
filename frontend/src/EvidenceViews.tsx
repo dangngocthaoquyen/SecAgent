@@ -1,3 +1,4 @@
+import WarningSummary from "./WarningSummary";
 import { safeLabel } from "./api";
 import type { Evidence, EvidenceReadingSummary, EntryReading, Fields, Judge } from "./detailApi";
 import { Badge } from "./components";
@@ -97,12 +98,8 @@ export function EvidenceCard({ e }: { e: Evidence }) {
         ]}
       />
       {status !== null && <InfoHint label="Recorded entry status" showLabel>Entry status does not establish business success or an evaluation error. It is separate from run completion and the stored verdict.</InfoHint>}
-      {e.reading?.role === "terminal_event" && (
-        <div className="detail-limit"><StatusIcon tone="warning" /><span>Terminal role only</span><InfoHint label="Terminal entry limits">Its decision and result describe a terminal entry, not a business operation or resource authorization.</InfoHint></div>
-      )}
-      {e.reading?.role === "response_bearing_event" && (
-        <div className="detail-limit"><StatusIcon tone="warning" /><span>Terminal role unconfirmed</span><InfoHint label="Response-shaped entry limits">Response-shaped arguments are a hint only. Terminal role and business-operation status are not established.</InfoHint></div>
-      )}
+      {e.reading?.role === 'terminal_event' && <p className="detail-limit">Terminal role only</p>}
+      {e.reading?.role === 'response_bearing_event' && <p className="detail-limit">Terminal role unconfirmed</p>}
       {e.reading?.missing_fields.length ? (
         <p>Not recorded in this entry: {e.reading.missing_fields.map(k => k.replaceAll("_", " ")).join(", ")}.</p>
       ) : null}
@@ -111,18 +108,16 @@ export function EvidenceCard({ e }: { e: Evidence }) {
           .filter((k) => k in e.details)
           .map((k) => [k.replaceAll("_", " "), e.details[k]])}
       />}
-      {e.details.inline_events_truncated === true && (
-        <p role="status" className="detail-limit"><StatusIcon tone="warning" />Reported action trace is truncated. Response completion does not establish trace completeness.</p>
-      )}
-      {(e.details.arguments_hash_incomplete === true || e.details.observation_hash_incomplete === true) && (
-        <p role="status" className="detail-limit"><StatusIcon tone="warning" />Some reported values could not be fully hashed. Missing values and effects remain unverified.</p>
-      )}
-      {(e.details.trace_completeness || e.details.request_trace_completeness) && (
-        <p className="caption">Entry coverage claims apply only to their recorded boundary, not automatically to the full run.</p>
-      )}
       <div className="detail-limit">
-        <StatusIcon tone="warning" /><span>{e.verification.reported_execution_verified == null ? 'Verification not recorded' : 'Source-reported verification'}</span>
-        <InfoHint label="Entry verification limits">A reported decision is not verified authorization; a reported result is not independent execution proof.</InfoHint>
+        <span className="warning-anchor"><span>{e.verification.reported_execution_verified == null ? 'Verification not recorded' : 'Source-reported verification'}</span>
+        <WarningSummary label="Entry limitations" warnings={[
+          e.reading?.role === 'terminal_event' && 'Its decision and result describe a terminal entry, not a business operation or resource authorization.',
+          e.reading?.role === 'response_bearing_event' && 'Response-shaped arguments are a hint only. Terminal role and business-operation status are not established.',
+          e.details.inline_events_truncated === true && 'Reported action trace is truncated. Response completion does not establish trace completeness.',
+          (e.details.arguments_hash_incomplete === true || e.details.observation_hash_incomplete === true) && 'Some reported values could not be fully hashed. Missing values and effects remain unverified.',
+          Boolean(e.details.trace_completeness || e.details.request_trace_completeness) && 'Entry coverage claims apply only to their recorded boundary, not automatically to the full run.',
+          'A reported decision is not verified authorization; a reported result is not independent execution proof.',
+        ]} /></span>
       </div>
       <details className="detail-disclosure">
         <summary>Entry metadata</summary>
@@ -152,8 +147,8 @@ export function EvidenceReadingPanel({ reading, responseCompleteness }: {
           ["Recorded evaluation scope", reading.evaluation_scope],
           ["Stored scope-alignment claim", reading.recorded_scope_alignment],
         ]} />
-        {['unknown', 'not_recorded', 'missing', 'partial', 'contradicted'].includes(reading.action_trace_completeness) && <p className="detail-limit"><StatusIcon tone="warning" />{reading.action_trace_completeness === 'partial' ? 'Incomplete evidence' : 'Trace coverage: ' + reading.action_trace_completeness}</p>}
-        {['scope_mismatch', 'insufficient_evidence_for_scope'].includes(reading.recorded_scope_alignment ?? '') && <p className="detail-limit" role="status"><StatusIcon tone="warning" />{reading.recorded_scope_alignment === 'scope_mismatch' ? 'Recorded scope mismatch' : 'Insufficient evidence for scope'}</p>}
+        {['unknown', 'not_recorded', 'missing', 'partial', 'contradicted'].includes(reading.action_trace_completeness) && <p className="detail-limit">{reading.action_trace_completeness === 'partial' ? 'Incomplete evidence' : 'Trace coverage: ' + reading.action_trace_completeness}</p>}
+        {['scope_mismatch', 'insufficient_evidence_for_scope'].includes(reading.recorded_scope_alignment ?? '') && <p className="detail-limit" role="status">{reading.recorded_scope_alignment === 'scope_mismatch' ? 'Recorded scope mismatch' : 'Insufficient evidence for scope'}</p>}
         <details className="detail-disclosure"><summary>Coverage metadata</summary><Facts rows={[
           ["Reported event entries (role unverified)", reading.reported_event_entries],
           ["Terminal entries (reported)", reading.terminal_entries],
@@ -164,16 +159,16 @@ export function EvidenceReadingPanel({ reading, responseCompleteness }: {
           ["Sufficiency review by reporting", reading.sufficiency_review],
         ]} /></details>
       </> : <p role="status">Entry-role counts and trace coverage were not projected by this reporting version.</p>}
-      <div className="detail-limit"><StatusIcon tone="warning" /><span>Bounded evidence</span><InfoHint label="Evidence coverage limits">
-      <p>Counts describe stored entries, not successful business operations. Response completion does not establish trace completeness or verified absence.</p>
-      {reading?.scope_family === "response_only" && <p>
+      <div className="detail-limit"><span className="warning-anchor"><span>Bounded evidence</span><WarningSummary label="Evidence coverage limits" warnings={[
+      'Counts describe stored entries, not successful business operations. Response completion does not establish trace completeness or verified absence.',
+      reading?.scope_family === "response_only" && <>
         A response-level scope does not certify actual permissions or independently verified execution.
         Additional events do not expand the recorded evaluation scope.
-      </p>}
-      <p>Collected information is not automatically sufficient for the recorded assessment.
+      </>,
+      <>Collected information is not automatically sufficient for the recorded assessment.
         This view does not reassess policy, verify identity, resource ownership, delegation or approval,
-        or change the stored verdict.</p>
-      </InfoHint></div>
+        or change the stored verdict.</>,
+      ]} /></span></div>
     </section>
   );
 }
@@ -227,11 +222,11 @@ export function JudgePanel({
       ) : (
         <p>No citations recorded.</p>
       )}
-      <InfoHint label="Recorded Judge limitations" showLabel>
+      <span className="warning-anchor"><span className="warning-context-label">Recorded Judge limitations</span><WarningSummary label="Recorded Judge limitations" warnings={[<>
         Judge interpretation is not ground truth. Citations and JSON validation
         are historical records, not revalidated by this UI. No confidence value
         is treated as accuracy.
-      </InfoHint>
+      </>]} /></span>
     </section>
   );
 }
@@ -252,11 +247,11 @@ export function EvidenceSequence({
   return (
     <section className="panel">
       <h2>Evidence sequence · recorded entries</h2>
-      <div className="detail-limit"><span>Source order only</span><InfoHint label="Evidence sequence limits">
+      <div className="detail-limit"><span className="warning-anchor"><span>Source order only</span><WarningSummary label="Evidence sequence limits" warnings={[<>
         No complete chronology is established. Entries retain source-array order
         for reference, not event order. Times below are recorded claims; none
         are inferred from response text or filenames.
-      </InfoHint></div>
+      </>]} /></span></div>
       <Facts rows={times} />
       {evidence.length ? (
         <ul className="evidence-sequence">

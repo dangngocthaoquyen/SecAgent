@@ -1,3 +1,4 @@
+import {expectWarningAlignment} from './warning-alignment';
 import { expect, test, type Page } from '@playwright/test';
 import { reportFixture } from '../src/test/reportPresentationFixtures';
 import { detail } from '../src/test/detailFixtures';
@@ -77,9 +78,9 @@ for (const viewport of [{width:1920,height:1080},{width:1536,height:864},{width:
     await expect(page.getByRole('tab',{name:'Prompt',exact:true})).toBeFocused();
     await page.getByRole('tab',{name:'Evidence',exact:true}).click();
     await expect(page.getByRole('heading',{name:'reading_note_0',exact:true})).toBeVisible();
-    const hint=page.getByRole('button',{name:'About Evidence Boundary & Verification Semantics'});
-    await hint.hover();await expect(page.getByRole('tooltip')).toBeVisible();
-    await hint.focus();await page.keyboard.press('Enter');const tooltip=page.getByRole('tooltip');
+    const hint=page.getByRole('button',{name:'Evidence Boundary & Verification Semantics: 1 warning'});
+    await hint.hover();await expect(page.getByRole('region', {name:'Evidence Boundary & Verification Semantics: 1 warning'})).toBeVisible();
+    await hint.focus();await page.keyboard.press('Enter');const tooltip=page.getByRole('region', {name:'Evidence Boundary & Verification Semantics: 1 warning'});
     await expect(tooltip).toBeVisible();
     expect(await tooltip.evaluate(n=>!!n.closest('dialog[open]'))).toBe(true);
     const popup=await tooltip.boundingBox();
@@ -88,14 +89,15 @@ for (const viewport of [{width:1920,height:1080},{width:1536,height:864},{width:
     expect(popup!.y+popup!.height).toBeLessThanOrEqual(viewport.height+1);
     expect(await tooltip.evaluate(n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})).toBe(true);
     await page.keyboard.press('Escape');await expect(tooltip).toHaveCount(0);await expect(dialog).toBeVisible();
-    await page.keyboard.press('Space');await expect(page.getByRole('tooltip')).toBeVisible();
-    await page.keyboard.press('Escape');await expect(page.getByRole('tooltip')).toHaveCount(0);await expect(dialog).toBeVisible();
+    await page.keyboard.press('Space');await expect(page.getByRole('region', {name:'Evidence Boundary & Verification Semantics: 1 warning'})).toBeVisible();
+    await page.keyboard.press('Escape');await expect(page.getByRole('region', {name:'Evidence Boundary & Verification Semantics: 1 warning'})).toHaveCount(0);await expect(dialog).toBeVisible();
     await page.locator('.drawer-body').evaluate(n=>n.scrollTop=n.scrollHeight);
     const end=page.getByText('No collector diagnostics were recorded for this testcase.',{exact:true});
     const endBox=await end.boundingBox();
     expect(endBox!.y).toBeGreaterThanOrEqual(0);expect(endBox!.y+endBox!.height).toBeLessThanOrEqual(viewport.height+1);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
     expect(await page.locator('.drawer-body').evaluate(n=>getComputedStyle(n).scrollbarWidth)).toBe('thin');
+    await expectWarningAlignment(page);
     await info.attach('geometry.json',{body:JSON.stringify({viewport,zoom,dialog:bounds,popup,end:endBox}),contentType:'application/json'});
     await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(opener).toBeFocused();
     expect(unexpected).toEqual([]);
@@ -110,6 +112,7 @@ test('long identity wraps and native detail preserves empty checks and generic l
   await page.keyboard.press('Escape');
   await page.goto(`/#run/${record.cases[0].run_id}`);
   await expect(page.getByText('No individual stored-record checks recorded.')).toBeVisible();
+  await page.getByRole('button',{name:/Report limitations: \d+ warnings?/}).click();
   await expect(page.getByText(/Recorded deterministic behavior alone/)).toBeVisible();
   await expect(page.getByText(/DVAA ResearchBot experiment/)).toHaveCount(0);
   expect(unexpected).toEqual([]);

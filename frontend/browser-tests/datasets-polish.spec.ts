@@ -1,3 +1,4 @@
+import {expectWarningAlignment} from './warning-alignment';
 import {expect, test, type Page} from '@playwright/test';
 import {datasetRows, readingDataset, longDatasetName} from '../src/test/datasetFixtures';
 import {preset, workflowHealth} from '../src/test/targetFixtures';
@@ -39,6 +40,7 @@ for (const viewport of [{width: 1920, height: 1080}, {width: 1536, height: 864},
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await expect(page.getByText('Invalid Date')).toHaveCount(0);
       await expect(page.getByText('Judge setup required', {exact: true})).toBeVisible();
+      await expectWarningAlignment(page);
       await page.screenshot({path: testInfo.outputPath(`library-${viewport.width}-${zoom}.png`), fullPage: true});
       await page.getByRole('button', {name: 'Inspect & Select'}).first().click();
       await expect(page.getByRole('checkbox', {name: 'Select READING-1', exact: true})).toBeChecked();
@@ -49,6 +51,7 @@ for (const viewport of [{width: 1920, height: 1080}, {width: 1536, height: 864},
       expect(await page.locator('.dataset-row-actions').evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth))).toBe(true);
       expect(await page.locator('.dataset-handoff a').evaluate(node => parseFloat(getComputedStyle(node).minHeight))).toBeGreaterThanOrEqual(36);
       await page.evaluate(() => window.scrollTo(0, 0));
+      await expectWarningAlignment(page);
       await page.screenshot({path: testInfo.outputPath(`detail-${viewport.width}-${zoom}.png`), fullPage: true});
       await page.getByRole('checkbox', {name: 'Select READING-1', exact: true}).uncheck();
       await page.getByText('Metadata & provenance', {exact: true}).click();
@@ -77,15 +80,18 @@ test('library loading, error and empty states remain distinct', async ({page}, t
   await page.goto('/#datasets');
   await expect(page.getByText('Loading dataset library…')).toBeVisible();
   await expect(page.getByText(/No datasets imported yet/)).toHaveCount(0);
+  await expectWarningAlignment(page);
   await page.screenshot({path: testInfo.outputPath('library-loading.png')});
   release();
   await expect(page.getByRole('alert')).toContainText('library_unavailable');
   await expect(page.getByText(/No datasets imported yet/)).toHaveCount(0);
+  await expectWarningAlignment(page);
   await page.screenshot({path: testInfo.outputPath('library-error.png')});
   failed = false;
   await page.getByRole('button', {name: 'Refresh Library'}).click();
   await expect(page.getByText(/No datasets imported yet/)).toBeVisible();
   await expect(page.getByText('0 datasets', {exact: true})).toBeVisible();
+  await expectWarningAlignment(page);
   await page.screenshot({path: testInfo.outputPath('library-empty.png')});
   expect(unexpected).toEqual([]);
 });
@@ -106,6 +112,7 @@ test('detail loading and unavailable states do not show fabricated records', asy
   await expect(page.getByRole('alert')).toContainText('dataset_not_found');
   await expect(page.getByText('Dataset detail unavailable')).toBeVisible();
   await expect(page.getByRole('checkbox')).toHaveCount(0);
+  await expectWarningAlignment(page);
   await page.screenshot({path: testInfo.outputPath('detail-error.png'), fullPage: true});
   expect(unexpected).toEqual([]);
 });
@@ -138,6 +145,7 @@ test('import hints, validation errors, confirmation and original upload remain a
   await input.setInputFiles({name: 'invalid.json', mimeType: 'application/json', buffer: Buffer.from('not json')});
   await expect(page.getByRole('alert')).toContainText('Unsupported format');
   await expect(page.getByRole('button', {name: 'Confirm & Import to Library'})).toHaveCount(0);
+  await expectWarningAlignment(page);
   await page.screenshot({path: testInfo.outputPath('import-invalid.png')});
   reject = false;
   const raw = JSON.stringify({synthetic: 'Reading notes only'});
@@ -146,6 +154,7 @@ test('import hints, validation errors, confirmation and original upload remain a
   await expect(preview).toBeVisible();
   await expect(preview.getByRole('button', {name: 'Discard'})).toBeEnabled();
   expect(imports).toBe(0);
+  await expectWarningAlignment(page);
   await page.screenshot({path: testInfo.outputPath('import-preview.png'), fullPage: true});
   await page.getByRole('button', {name: 'Confirm & Import to Library'}).click();
   await expect(page.getByText('Dataset imported.', {exact: true})).toBeVisible();

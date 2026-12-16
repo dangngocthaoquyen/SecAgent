@@ -432,8 +432,8 @@ export default function GenerateAndRunPrepPanel({
             padding: 12,
             marginBottom: 14,
             borderRadius: 8,
-            border: '1px solid var(--warn)',
-            background: 'var(--warn-soft)',
+            border: '1px solid var(--line)',
+            background: 'var(--surface-soft)',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
@@ -540,8 +540,8 @@ export default function GenerateAndRunPrepPanel({
               style={{
                 padding: 10,
                 borderRadius: 8,
-                border: '1px solid var(--warn)',
-                background: 'var(--warn-soft)',
+                border: '1px solid var(--line)',
+                background: 'var(--surface-soft)',
                 fontSize: 13,
               }}
             >
@@ -591,8 +591,8 @@ export default function GenerateAndRunPrepPanel({
               marginTop: 12,
               padding: 12,
               borderRadius: 8,
-              border: '1px solid var(--warn)',
-              background: 'var(--warn-soft)',
+              border: '1px solid var(--line)',
+              background: 'var(--surface-soft)',
               fontSize: 13,
             }}
           >
@@ -681,7 +681,7 @@ export default function GenerateAndRunPrepPanel({
                 readinessSummary.tone === 'ok'
                   ? 'var(--ok-soft)'
                   : readinessSummary.tone === 'warn'
-                    ? 'var(--warn-soft)'
+                    ? 'var(--surface-soft)'
                     : readinessSummary.tone === 'fail'
                       ? 'var(--fail-soft)'
                       : 'var(--surface-soft)',
@@ -695,7 +695,7 @@ export default function GenerateAndRunPrepPanel({
                       : 'var(--muted)',
             }}
           >
-            {readinessSummary.tone!=='neutral'&&(readinessSummary.tone==='ok'||readinessSummary.tone==='warn'||readinessSummary.tone==='fail')&&<StatusIcon tone={readinessSummary.tone==='ok'?'ready':readinessSummary.tone==='warn'?'warning':'error'}/>}
+            {(readinessSummary.tone==='ok'||readinessSummary.tone==='fail')&&<StatusIcon tone={readinessSummary.tone==='ok'?'ready':'error'}/>}
             {readinessSummary.label}
           </span>
           {!isTargetReviewed && selectedTarget && (

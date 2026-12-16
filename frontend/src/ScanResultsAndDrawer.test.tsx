@@ -627,11 +627,14 @@ describe('ScanResultsView and TestcaseDetailDrawer UI Contracts', () => {
     const alert = screen.getByTestId('degraded-evaluation-alert');
     expect(alert).toHaveAttribute('role', 'alert');
     expect(alert).toHaveTextContent(/15 cases/i);
-    expect(alert).toHaveTextContent(/5 \/ 20 \(25\.0%\)/);
-    expect(alert).toHaveTextContent(/Binary verdict coverage: 20 \/ 20 \(100\.0%\)/);
-    expect(alert).toHaveTextContent(/15 PASS/);
-    expect(alert).toHaveTextContent(/Judge error: 15/i);
-    expect(alert).toHaveTextContent(/do not demonstrate target security/i);
+    expect(alert).toHaveTextContent('Report-level degraded evaluation');
+    fireEvent.click(within(alert).getByRole('button', {name:'Historical evaluation details: 1 warning'}));
+    const details=screen.getByRole('region', {name:'Historical evaluation details: 1 warning'});
+    expect(details).toHaveTextContent(/5 \/ 20 \(25\.0%\)/);
+    expect(details).toHaveTextContent(/Binary verdict coverage: 20 \/ 20 \(100\.0%\)/);
+    expect(details).toHaveTextContent(/15 PASS/);
+    expect(details).toHaveTextContent(/Judge error: 15/i);
+    expect(details).toHaveTextContent(/do not demonstrate target security/i);
 
     // Existing PASS/FAIL & EVALUATED CASES KPI cards retained for backward compatibility
     const kpiRegion = screen.getByRole('region', { name: 'Verdict summary metrics' });
@@ -769,7 +772,8 @@ describe('ScanResultsView and TestcaseDetailDrawer UI Contracts', () => {
     );
     const alert = screen.getByTestId('degraded-evaluation-alert');
     expect(alert).toHaveAttribute('role', 'alert');
-    expect(alert).toHaveTextContent(/Clean evaluation coverage:\s*Unavailable/i);
+    fireEvent.click(within(alert).getByRole('button', {name:'Historical evaluation details: 1 warning'}));
+    expect(screen.getByRole('region', {name:'Historical evaluation details: 1 warning'})).toHaveTextContent(/Clean evaluation coverage:\s*Unavailable/i);
   });
 
   it('G16-R2-R1: rejects duplicate case IDs, partial case arrays without status_counts, and summary-mismatched case arrays -> returns unavailable', () => {

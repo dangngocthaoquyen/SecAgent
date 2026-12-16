@@ -1,3 +1,4 @@
+import WarningSummary from "./WarningSummary";
 import {useEffect,useState,useRef,type ChangeEvent} from 'react';
 import {testingApi,saveScanHandoff,type DatasetSummary,type DatasetEnvelope,type ImportedTestcase,type TargetPreset} from './testingApi';
 import InfoHint from './InfoHint';
@@ -26,7 +27,7 @@ function DatasetInformation({dataset}:{dataset:DatasetSummary}){
 
 function DatasetMetadata({dataset}:{dataset:DatasetSummary}){
  return <details className="dataset-metadata"><summary>Metadata & provenance</summary>
-  <div className="hint-row"><InfoHint label="Dataset provenance" showLabel>Identifiers and hashes refer to the imported dataset. Source labels describe supplied metadata, not independent verification. Dates display in your local timezone; the original timestamp is preserved below.</InfoHint></div>
+  <div className="hint-row"><span className="warning-anchor"><span className="warning-context-label">Dataset provenance</span><WarningSummary label="Dataset provenance" warnings={[<>Identifiers and hashes refer to the imported dataset. Source labels describe supplied metadata, not independent verification. Dates display in your local timezone; the original timestamp is preserved below.</>]} /></span></div>
   <dl className="dataset-information">
    <div><dt>Dataset ID</dt><dd><code>{dataset.dataset_id}</code></dd></div>
    <div><dt>Source identifier</dt><dd><code>{dataset.source_tool||'Not provided'}</code></dd></div>
