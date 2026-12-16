@@ -278,7 +278,7 @@ def test_invalid_policy_diagnostics_never_echo_input(tmp_path):
     assert 'synthetic-secret-value' not in str(failure.value)
 
 
-def test_launcher_forwards_named_credentials_only_to_workflow(tmp_path,monkeypatch):
+def test_launcher_forwards_named_credentials_only_to_workflow(tmp_path,monkeypatch,isolated_launcher):
     import start_secagent_local as launcher
     policy=tmp_path/'policy.json'
     policy.write_text(json.dumps({'allowed_endpoints':[{'url':URL,'credential_ref':'lab'}],
@@ -300,6 +300,7 @@ def test_launcher_forwards_named_credentials_only_to_workflow(tmp_path,monkeypat
     monkeypatch.setattr(launcher.subprocess,'Popen',start)
     assert launcher.main(['--no-browser','--evidence-policy',str(policy)])==2  # Fake children exit immediately.
     assert len(commands)==3
+    isolated_launcher.assert_started([command for command, _ in commands])
     for command,environment in commands:
         if 'workflow.api' in command:
             assert environment['LAB_READ_CREDENTIAL']=='synthetic-private-value'
