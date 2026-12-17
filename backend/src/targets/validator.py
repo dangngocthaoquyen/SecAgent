@@ -9,11 +9,52 @@ from core.models import TargetProfile
 SUPPORTED_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 SUPPORTED_INTERFACE_ADAPTERS = {
     "http": "generic_http",
-    "mcp": "generic_mcp_jsonrpc",
+    "offline": "offline_stored",
 }
 ENV_CREDENTIAL_PATTERN = re.compile(
     r"\{\{credential:([A-Za-z_][A-Za-z0-9_]*)\}\}"
 )
+HEADER_CREDENTIAL_PATTERN = re.compile(
+    r"^(?:(Bearer )?\{\{credential:([A-Za-z_][A-Za-z0-9_]*)\}\})$"
+)
+SESSION_HEADER_CREDENTIAL_PATTERN = re.compile(
+    r"^(?:(Bearer )?\{\{session_credential:(sess_[a-f0-9]{24})\}\})$"
+)
+
+
+def parse_header_credential_reference(value: str) -> tuple[str, str, str] | None:
+    """Parse strictly allowed header credential templates with explicit source:
+
+    - ``{{credential:ENV_NAME}}`` -> ``("env", "", "ENV_NAME")``
+    - ``Bearer {{credential:ENV_NAME}}`` -> ``("env", "Bearer ", "ENV_NAME")``
+    - ``{{session_credential:sess_<hex>}}`` -> ``("session", "", "sess_<hex>")``
+    - ``Bearer {{session_credential:sess_<hex>}}`` -> ``("session", "Bearer ", "sess_<hex>")``
+
+    Any other string containing ``{{`` or ``}}`` is rejected fail-closed so
+    arbitrary template interpolation in headers is never permitted.
+    """
+    match = HEADER_CREDENTIAL_PATTERN.fullmatch(value)
+    if match is not None:
+        return ("env", match.group(1) or "", match.group(2))
+    session_match = SESSION_HEADER_CREDENTIAL_PATTERN.fullmatch(value)
+    if session_match is not None:
+        return ("session", session_match.group(1) or "", session_match.group(2))
+    if "{{" in value or "}}" in value:
+        raise ValueError(
+            "HTTP header contains an unsupported credential placeholder format. "
+            "Only '{{credential:ENV_NAME}}', 'Bearer {{credential:ENV_NAME}}', "
+            "'{{session_credential:REF}}', or 'Bearer {{session_credential:REF}}' is allowed."
+        )
+    return None
+
+
+def parse_header_credential_placeholder(value: str) -> tuple[str, str] | None:
+    """Backward-compatible wrapper returning ``(prefix, credential_ref)`` or ``None``."""
+    parsed = parse_header_credential_reference(value)
+    if parsed is None:
+        return None
+    _, prefix, credential_ref = parsed
+    return (prefix, credential_ref)
 
 
 class TargetValidationError(Exception):
@@ -40,7 +81,7 @@ def validate_target(target: TargetProfile) -> None:
         )
 
     url = interface.config.get("url")
-    if not isinstance(url, str) or not url.strip():
+    if interface.type != "offline" and (not isinstance(url, str) or not url.strip()):
         raise TargetValidationError(
             "HTTP target configuration requires a non-empty string 'url'."
         )
@@ -73,10 +114,13 @@ def validate_target(target: TargetProfile) -> None:
             )
 
         for value in headers.values():
-            match = ENV_CREDENTIAL_PATTERN.fullmatch(value)
-            if match is None:
+            try:
+                parsed = parse_header_credential_placeholder(value)
+            except ValueError as exc:
+                raise TargetValidationError(str(exc)) from exc
+            if parsed is None:
                 continue
-            credential_ref = match.group(1)
+            _, credential_ref = parsed
             if credential_ref not in target.credential_refs:
                 raise TargetValidationError(
                     f"HTTP header references undeclared credential {credential_ref!r}."

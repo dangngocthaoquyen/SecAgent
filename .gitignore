@@ -33,3 +33,28 @@ Thumbs.db
 # Garak generated smoke reports
 results/smoke/week4/*.report.html
 results/smoke/week4/*.report.jsonl
+
+.pytest-tmp/
+
+# Local Judge captures, prepared requests, live/offline run reports and smoke output.
+# Reviewed replay inputs belong under backend/tests/fixtures, not results/.
+results/judge-validation/
+results/smoke/week5/
+results/local-controlled-runs/
+/results/e2e-browser-acceptance/
+/results/live-action-evidence/
+/results/live-asi01/
+/results/live-asi05-execution-pilot/
+/results/live-final-integration/
+/results/live-toolbot-mcp-hybrid-acceptance/
+
+# Generated Playwright / UI test artifacts.
+/frontend/artifacts/
+/test-results/
+
+# Local agent auth/workspaces (never version credentials or session state).
+.pi/
+.pi-coding-agent/
+.codex/auth.json
+.aws/credentials
+*.credentials.json
