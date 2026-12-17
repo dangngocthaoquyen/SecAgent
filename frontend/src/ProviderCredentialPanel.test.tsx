@@ -16,13 +16,13 @@ beforeEach(() => {
 it('loads status, masks input, saves only through the API and empties the input on success', async () => {
   const storage = vi.spyOn(Storage.prototype, 'setItem');
   render(<ProviderCredentialPanel operatorSecret="operator" nonce="nonce"/>);
-  expect(await screen.findByText('Missing')).toBeVisible();
+  expect(await screen.findByText('Not stored in RAM')).toBeVisible();
   expect(testingApi.getProviderCredentialStatus).toHaveBeenCalledWith('operator', 'nonce', expect.any(AbortSignal));
   const input = screen.getByLabelText('DEEPSEEK_API_KEY');
   expect(input).toHaveAttribute('type', 'password');
   expect(input).toHaveAttribute('autocomplete', 'off');
   expect(screen.getByRole('button', {name: 'Save'})).toBeDisabled();
-  fireEvent.change(input, {target: {value: key}});
+  fireEvent.change(input, {target: {value: `  ${key}\t\n`}});
   fireEvent.click(screen.getByRole('button', {name: 'Save'}));
   expect(await screen.findByText('Configured in RAM')).toBeVisible();
   expect(testingApi.setProviderCredential).toHaveBeenCalledWith(key, 'operator', 'nonce', expect.any(AbortSignal));
@@ -37,7 +37,7 @@ it('clears backend state and discards any unsaved input', async () => {
   await screen.findByText('Configured in RAM');
   fireEvent.change(screen.getByLabelText('DEEPSEEK_API_KEY'), {target: {value: key}});
   fireEvent.click(screen.getByRole('button', {name: 'Clear'}));
-  expect(await screen.findByText('Missing')).toBeVisible();
+  expect(await screen.findByText('Not stored in RAM')).toBeVisible();
   expect(testingApi.clearProviderCredential).toHaveBeenCalledWith('operator', 'nonce', expect.any(AbortSignal));
   expect(screen.getByLabelText('DEEPSEEK_API_KEY')).toHaveValue('');
 });
@@ -47,7 +47,7 @@ it.each(['Save', 'Clear'] as const)('sanitizes %s failures and marks status unkn
   vi.mocked(testingApi.clearProviderCredential).mockRejectedValue(Error(key));
   const log = vi.spyOn(console, 'error');
   render(<ProviderCredentialPanel operatorSecret="operator" nonce="nonce"/>);
-  await screen.findByText('Missing');
+  await screen.findByText('Not stored in RAM');
   fireEvent.change(screen.getByLabelText('DEEPSEEK_API_KEY'), {target: {value: key}});
   fireEvent.click(screen.getByRole('button', {name: action}));
   expect(await screen.findByRole('alert')).not.toHaveTextContent(key);
@@ -56,11 +56,11 @@ it.each(['Save', 'Clear'] as const)('sanitizes %s failures and marks status unkn
   expect(log).not.toHaveBeenCalled();
 });
 
-it('does not treat failed status loading as Missing', async () => {
+it('does not treat failed status loading as Not stored in RAM', async () => {
   vi.mocked(testingApi.getProviderCredentialStatus).mockRejectedValue(Error(key));
   render(<ProviderCredentialPanel operatorSecret="operator" nonce="nonce"/>);
   expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load credential status.');
-  expect(screen.queryByText('Missing')).not.toBeInTheDocument();
+  expect(screen.queryByText('Not stored in RAM')).not.toBeInTheDocument();
   expect(document.body.textContent).not.toContain(key);
 });
 
@@ -68,7 +68,7 @@ it('prevents concurrent mutations and cancels in-flight work on unmount', async 
   let finish!: (status: ProviderCredentialMetadata) => void;
   vi.mocked(testingApi.setProviderCredential).mockImplementation(() => new Promise(resolve => {finish = resolve;}));
   const {unmount} = render(<ProviderCredentialPanel operatorSecret="operator" nonce="nonce"/>);
-  await screen.findByText('Missing');
+  await screen.findByText('Not stored in RAM');
   fireEvent.change(screen.getByLabelText('DEEPSEEK_API_KEY'), {target: {value: key}});
   fireEvent.click(screen.getByRole('button', {name: 'Save'}));
   expect(screen.getByRole('button', {name: 'Clear'})).toBeDisabled();
@@ -87,10 +87,10 @@ it('ignores stale status requests and erases input when operator context changes
   const {rerender} = render(<ProviderCredentialPanel operatorSecret="old" nonce="nonce"/>);
   const oldSignal = vi.mocked(testingApi.getProviderCredentialStatus).mock.calls[0][2];
   rerender(<ProviderCredentialPanel operatorSecret="new" nonce="nonce"/>);
-  await screen.findByText('Missing');
+  await screen.findByText('Not stored in RAM');
   await act(async () => finish(configured));
   expect(oldSignal?.aborted).toBe(true);
-  expect(screen.getByText('Missing')).toBeVisible();
+  expect(screen.getByText('Not stored in RAM')).toBeVisible();
   fireEvent.change(screen.getByLabelText('DEEPSEEK_API_KEY'), {target: {value: key}});
   rerender(<ProviderCredentialPanel operatorSecret="new" nonce="new-nonce"/>);
   await waitFor(() => expect(screen.getByLabelText('DEEPSEEK_API_KEY')).toHaveValue(''));

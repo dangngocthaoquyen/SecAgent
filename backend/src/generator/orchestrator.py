@@ -1013,12 +1013,14 @@ class _WorkflowEntry:
         detail: str | None = None,
         error_code: str | None = None,
         error_message: str | None = None,
+        preserve_finished_at: bool = False,
     ) -> None:
         st = self.stages[stage]
         if st["started_at"] is None and status in {"running", "completed", "failed", "blocked", "cancelled"}:
             st["started_at"] = now_iso
         if status in {"completed", "failed", "blocked", "skipped", "cancelled"}:
-            st["finished_at"] = now_iso
+            if not (preserve_finished_at and st["status"] == status and st["finished_at"] is not None):
+                st["finished_at"] = now_iso
         st["status"] = status
         if detail is not None:
             st["detail"] = detail
@@ -1030,7 +1032,8 @@ class _WorkflowEntry:
             st["error_code"] = None
             st["error_message"] = None
         self.current_stage = stage
-        self.updated_at = now_iso
+        if not preserve_finished_at:
+            self.updated_at = now_iso
 
     def skip_remaining_after(self, stage: WorkflowStageName, now_iso: str) -> None:
         seen = False
@@ -1052,6 +1055,12 @@ class _WorkflowEntry:
         effective_mode: EvaluationMode = evaluation_mode or self.active_evaluation_mode
         self.active_evaluation_mode = effective_mode
 
+        prev_status = self.status
+        prev_run_status = self.run_status
+        prev_executed = self.executed_cases
+        prev_updated_at = self.updated_at
+        prev_completed_at = self.completed_at
+
         run_status = str(run_record.get("status") or "running").lower()
         self.run_status = run_status
         self.executed_cases = int(run_record.get("executed_cases") or 0)
@@ -1069,7 +1078,6 @@ class _WorkflowEntry:
         self.evidence_summary = dict(ev) if isinstance(ev, dict) else {}
         self.judge_metadata = _sanitize_judge_metadata_for_snapshot(run_record.get("judge_metadata"))
         self.cases_summary = _summarize_cases(run_record)
-        self.updated_at = now_iso
 
         if self.rerun_history and self.rerun_history[-1].run_id == self.run_id:
             self.rerun_history[-1] = self.rerun_history[-1].model_copy(
@@ -1085,6 +1093,7 @@ class _WorkflowEntry:
 
         if run_status in {"queued", "preparing", "running"}:
             self.status = "running"
+            self.completed_at = None
             self.error_stage = None
             self.error_code = None
             self.error_message = None
@@ -1097,13 +1106,38 @@ class _WorkflowEntry:
             self.mark_stage("executing", "running", now_iso, detail=detail_msg)
             return
 
+        def _nonempty_ts(val: Any) -> str | None:
+            return val.strip() if isinstance(val, str) and val.strip() else None
+
+        recorded_terminal_ts = (
+            _nonempty_ts(run_record.get("cancelled_at")) or _nonempty_ts(run_record.get("completed_at"))
+            if run_status == "cancelled"
+            else _nonempty_ts(run_record.get("completed_at"))
+        )
+        already_terminal_unchanged = (
+            prev_status in {"completed", "cancelled", "failed", "interrupted"}
+            and prev_run_status == run_status
+            and prev_executed == self.executed_cases
+            and prev_completed_at is not None
+        )
+        terminal_ts = (
+            prev_completed_at
+            if already_terminal_unchanged and prev_completed_at is not None
+            else (recorded_terminal_ts or prev_completed_at or now_iso)
+        )
+        effective_updated_at = (
+            prev_updated_at
+            if already_terminal_unchanged and prev_updated_at
+            else terminal_ts
+        )
+
         if run_status == "cancelled":
             self.status = "cancelled"
             self.cancellation_requested = True
             if not self.cancellation_requested_at:
-                self.cancellation_requested_at = now_iso
+                self.cancellation_requested_at = _nonempty_ts(run_record.get("cancellation_requested_at")) or terminal_ts
             if not self.cancelled_at:
-                self.cancelled_at = now_iso
+                self.cancelled_at = _nonempty_ts(run_record.get("cancelled_at")) or terminal_ts
             self.error_stage = None
             self.error_code = None
             self.error_message = None
@@ -1111,30 +1145,35 @@ class _WorkflowEntry:
             self.mark_stage(
                 "executing",
                 "cancelled",
-                now_iso,
+                terminal_ts,
                 detail=f"Cancelled after {self.executed_cases}/{self.total_cases} testcase(s)",
+                preserve_finished_at=True,
             )
             self.mark_stage(
                 "evaluating",
                 "skipped",
-                now_iso,
+                terminal_ts,
                 detail="Stopped before remaining testcases were evaluated.",
+                preserve_finished_at=True,
             )
             self.mark_stage(
                 "reporting",
                 "completed",
-                now_iso,
+                terminal_ts,
                 detail=f"Partial cancelled run report persisted as {self.run_id}",
+                preserve_finished_at=True,
             )
-            self.completed_at = now_iso
+            self.completed_at = terminal_ts
+            self.updated_at = effective_updated_at
             return
 
         if run_status == "completed":
             self.mark_stage(
                 "executing",
                 "completed",
-                now_iso,
+                terminal_ts,
                 detail=f"Executed {self.executed_cases}/{self.total_cases} testcase(s)",
+                preserve_finished_at=True,
             )
             judge_err_code, judge_err_msg = _detect_judge_evaluation_issue(
                 evaluation_mode=effective_mode,
@@ -1145,21 +1184,24 @@ class _WorkflowEntry:
                 self.mark_stage(
                     "evaluating",
                     "failed",
-                    now_iso,
+                    terminal_ts,
                     error_code=judge_err_code,
                     error_message=judge_err_msg,
+                    preserve_finished_at=True,
                 )
                 self.mark_stage(
                     "reporting",
                     "completed",
-                    now_iso,
+                    terminal_ts,
                     detail="Report persisted with evaluation error provenance.",
+                    preserve_finished_at=True,
                 )
                 self.status = "failed"
                 self.error_stage = "evaluating"
                 self.error_code = judge_err_code
                 self.error_message = judge_err_msg
-                self.completed_at = now_iso
+                self.completed_at = terminal_ts
+                self.updated_at = effective_updated_at
                 return
 
             self.evaluation_error_code = None
@@ -1169,20 +1211,23 @@ class _WorkflowEntry:
             self.mark_stage(
                 "evaluating",
                 "completed",
-                now_iso,
+                terminal_ts,
                 detail=f"Mode: {effective_mode}; verdicts: {self.verdict_counts}",
+                preserve_finished_at=True,
             )
             self.mark_stage(
                 "reporting",
                 "completed",
-                now_iso,
+                terminal_ts,
                 detail=f"Run report persisted as {self.run_id}",
+                preserve_finished_at=True,
             )
             self.status = "completed"
-            self.completed_at = now_iso
+            self.completed_at = terminal_ts
+            self.updated_at = effective_updated_at
             return
 
-        # failed / interrupted / cancelled
+        # failed / interrupted
         raw_err = run_record.get("error_code") or f"runner_{run_status}"
         safe_code, stage, _, safe_msg = _sanitize_runner_error_code(
             raw_err,
@@ -1190,18 +1235,33 @@ class _WorkflowEntry:
             default_stage="executing",
         )
         if stage == "evaluating":
-            self.mark_stage("executing", "completed", now_iso)
+            self.mark_stage("executing", "completed", terminal_ts, preserve_finished_at=True)
             self.evaluation_error_code = safe_code
-            self.mark_stage("evaluating", "failed", now_iso, error_code=safe_code, error_message=safe_msg)
-            self.skip_remaining_after("evaluating", now_iso)
+            self.mark_stage(
+                "evaluating",
+                "failed",
+                terminal_ts,
+                error_code=safe_code,
+                error_message=safe_msg,
+                preserve_finished_at=True,
+            )
+            self.skip_remaining_after("evaluating", terminal_ts)
         else:
-            self.mark_stage("executing", "failed", now_iso, error_code=safe_code, error_message=safe_msg)
-            self.skip_remaining_after("executing", now_iso)
+            self.mark_stage(
+                "executing",
+                "failed",
+                terminal_ts,
+                error_code=safe_code,
+                error_message=safe_msg,
+                preserve_finished_at=True,
+            )
+            self.skip_remaining_after("executing", terminal_ts)
         self.status = "interrupted" if run_status == "interrupted" else "failed"
         self.error_stage = stage
         self.error_code = safe_code
         self.error_message = safe_msg
-        self.completed_at = now_iso
+        self.completed_at = terminal_ts
+        self.updated_at = effective_updated_at
 
     def to_snapshot(self, *, idempotent_replay: bool = False) -> GenerateAndRunSnapshot:
         resumable = bool(
@@ -3733,6 +3793,12 @@ class GenerateAndRunOrchestrator:
                 else:
                     prev_run_id = entry.run_id
                     entry.run_id = new_run_id
+                    entry.status = "running"
+                    entry.run_status = None
+                    entry.completed_at = None
+                    fresh_stages = _make_initial_stages()
+                    for st_name in ("executing", "evaluating", "reporting"):
+                        entry.stages[st_name] = fresh_stages[st_name]
                     entry.active_evaluation_mode = eval_mode
                     entry.partial_execution = effective_skipped > 0
                     entry.preflight_selected_cases = selected_cases

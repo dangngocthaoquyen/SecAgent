@@ -9,6 +9,7 @@ async function mockScan(page:Page){
   await page.route('**/api/**',async route=>{
     const path=new URL(route.request().url()).pathname;
     if(path==='/api/testing/health')return route.fulfill({json:{...workflowHealth,operator_mode:'local_single_user',pi_judge_ready:false,judge_setup_reason:'credential_missing'}});
+    if(path==='/api/testing/provider-credentials')return route.fulfill({json:{workflow_schema_version:'1.0.0',credential:{credential_available:false,generation:null,updated_at:null}}});
     if(path==='/api/testing/targets')return route.fulfill({json:{workflow_schema_version:'1.0.0',targets:[presentationTarget],protocols:[]}});
     if(path==='/api/testing/datasets')return route.fulfill({json:{workflow_schema_version:'1.0.0',datasets:[readingDataset]}});
     if(path===`/api/testing/datasets/${readingDataset.dataset_id}`)return route.fulfill({json:{workflow_schema_version:'1.0.0',dataset:readingDataset}});

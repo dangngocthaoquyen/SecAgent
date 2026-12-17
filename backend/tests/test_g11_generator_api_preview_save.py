@@ -1046,3 +1046,114 @@ def test_concurrent_save_rejected_and_persistence_failure_preserves_unsaved_prev
                     assert alias.name.split(".")[0] not in forbidden_roots
             elif isinstance(node, ast.ImportFrom) and node.module:
                 assert node.module.split(".")[0] not in forbidden_roots
+
+
+def test_aud25_preview_not_evicted_when_ttl_passes_during_active_save(tmp_path: Path) -> None:
+    """AUD-25: Crossing TTL while entry.saving=True must not expire/evict the preview during
+    get_preview/get_save_status polls, and failed saves must not extend TTL indefinitely."""
+    from generator import GenerationServiceRequest
+    from generator.preview_store import PreviewStoreError
+
+    env = _setup_workspace(tmp_path)
+    owner_id = "op-aud25-owner"
+    mono = [100.0]
+    store = GeneratorPreviewStore(ttl_seconds=60.0, clock=lambda: mono[0])
+
+    result = env["service"].generate(
+        GenerationServiceRequest(target_id=env["target_id"], counts_by_asi={"ASI01": 2})
+    )
+    snap = store.create_preview(result=result, owner_id=owner_id)
+
+    entered = threading.Event()
+    release = threading.Event()
+    real_repo = env["dataset_repo"]
+
+    class _SlowRepo:
+        def save_dataset(self, envelope: Any) -> tuple[Any, bool]:
+            entered.set()
+            assert release.wait(timeout=5.0)
+            return real_repo.save_dataset(envelope)
+
+    saved_out: list[Any] = []
+    save_err: list[BaseException] = []
+
+    def _run_save() -> None:
+        try:
+            saved_out.append(
+                store.save_preview(
+                    preview_id=snap.preview_id,
+                    owner_id=owner_id,
+                    save_request=PreviewSaveRequest(dataset_name="TTL Overlap Save", save_confirmed=True),
+                    catalog=env["catalog"],
+                    application_contexts=env["app_store"],
+                    dataset_repo=_SlowRepo(),  # type: ignore[arg-type]
+                    policy_store=env["policy_store"],
+                )
+            )
+        except BaseException as exc:  # pragma: no cover - diagnostic capture
+            save_err.append(exc)
+
+    th = threading.Thread(target=_run_save)
+    th.start()
+    assert entered.wait(timeout=5.0)
+
+    # Advance fake clock well beyond TTL (100 + 60 = 160) while Phase 2 save is active
+    mono[0] = 250.0
+    mid_preview = store.get_preview(preview_id=snap.preview_id, owner_id=owner_id)
+    assert mid_preview.status == "active"
+    mid_status = store.get_save_status(preview_id=snap.preview_id, owner_id=owner_id)
+    assert mid_status["saved"] is False
+    assert mid_status["preview_status"] == "active"
+
+    release.set()
+    th.join(timeout=5.0)
+    assert not save_err
+    assert len(saved_out) == 1
+
+    final_status = store.get_save_status(preview_id=snap.preview_id, owner_id=owner_id)
+    assert final_status["saved"] is True
+    assert final_status["preview_status"] == "saved"
+    assert final_status["dataset_id"] == saved_out[0].dataset_id
+
+    # Verify a failed save past TTL does NOT keep the preview alive indefinitely
+    mono[0] = 300.0
+    snap2 = store.create_preview(result=result, owner_id=owner_id)
+    fail_entered = threading.Event()
+    fail_release = threading.Event()
+
+    class _SlowFailRepo:
+        def save_dataset(self, envelope: Any) -> tuple[Any, bool]:
+            fail_entered.set()
+            assert fail_release.wait(timeout=5.0)
+            raise OSError("Simulated write failure")
+
+    fail_errs: list[BaseException] = []
+
+    def _run_fail_save() -> None:
+        try:
+            store.save_preview(
+                preview_id=snap2.preview_id,
+                owner_id=owner_id,
+                save_request=PreviewSaveRequest(dataset_name="TTL Fail Save", save_confirmed=True),
+                catalog=env["catalog"],
+                application_contexts=env["app_store"],
+                dataset_repo=_SlowFailRepo(),  # type: ignore[arg-type]
+                policy_store=env["policy_store"],
+            )
+        except BaseException as exc:
+            fail_errs.append(exc)
+
+    th2 = threading.Thread(target=_run_fail_save)
+    th2.start()
+    assert fail_entered.wait(timeout=5.0)
+    mono[0] = 450.0
+    assert store.get_preview(preview_id=snap2.preview_id, owner_id=owner_id).status == "active"
+    fail_release.set()
+    th2.join(timeout=5.0)
+    assert len(fail_errs) == 1
+    assert getattr(fail_errs[0], "code", None) == "dataset_save_failed"
+
+    with pytest.raises(PreviewStoreError) as expired_exc:
+        store.get_preview(preview_id=snap2.preview_id, owner_id=owner_id)
+    assert expired_exc.value.code == "preview_expired"
+    assert expired_exc.value.status_code == 410

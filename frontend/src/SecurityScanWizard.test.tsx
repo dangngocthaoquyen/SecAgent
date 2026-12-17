@@ -1378,4 +1378,176 @@ describe('SecurityScanWizard — Migrated G11.6 Generate & Run, Recovery, Judge-
   expect(btn2).toBeDisabled();
   expect(submitted2).toEqual([]);
  });
+
+ it('AUD-07: Reconnect to Run resumes GET-only polling for an active Generate & Run workflow without run_id',async()=>{
+  const wfId='gnr-'+'9'.repeat(32);
+  let startPostCount=0;
+  let wfPollCount=0;
+  const runningNoRunWf=mockGenWorkflow({
+   workflow_id:wfId,status:'running',current_stage:'generating',
+   run_id:null,run_status:null,completed_at:null,
+   stages:[
+    {stage:'generating',status:'running',started_at:'2026-12-17T00:00:00Z',finished_at:null,detail:'Generating...',error_code:null,error_message:null},
+    {stage:'validating',status:'pending',started_at:null,finished_at:null,detail:null,error_code:null,error_message:null},
+    {stage:'saving_dataset',status:'pending',started_at:null,finished_at:null,detail:null,error_code:null,error_message:null},
+    {stage:'preflight',status:'pending',started_at:null,finished_at:null,detail:null,error_code:null,error_message:null},
+    {stage:'executing',status:'pending',started_at:null,finished_at:null,detail:null,error_code:null,error_message:null},
+    {stage:'evaluating',status:'pending',started_at:null,finished_at:null,detail:null,error_code:null,error_message:null},
+    {stage:'reporting',status:'pending',started_at:null,finished_at:null,detail:null,error_code:null,error_message:null},
+   ],
+  });
+  const finishedWf=mockGenWorkflow({
+   workflow_id:wfId,status:'completed',current_stage:'reporting',
+   run_id:null,run_status:'completed',
+  });
+
+  vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=String(input);
+   const method=(init?.method??'GET').toUpperCase();
+   const base=baseHealthAndTargetsResponse(url);
+   if(base)return base;
+   if(url.endsWith('/api/testing/provider-credentials')){
+    return new Response(JSON.stringify({
+     workflow_schema_version:'1.0.0',
+     credential:{credential_available:true,generation:'a'.repeat(32),updated_at:'2026-12-17T00:00:00Z'},
+    }),{status:200});
+   }
+   if(url.endsWith('/api/testing/generator/status')){
+    return new Response(JSON.stringify(mockGenStatus({
+     judge_configured:true,credential_available:true,judge_ready:true,
+     provider:'deepseek_http',model:'deepseek-flash',reason:'ready',
+    })));
+   }
+   if(url.endsWith('/api/testing/generator/readiness')){
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',readiness:mockGenReadiness(preset.id)}));
+   }
+   if(url.endsWith('/api/testing/generator/generate-and-run')&&method==='POST'){
+    startPostCount+=1;
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',workflow:runningNoRunWf}),{status:201});
+   }
+   if(url.endsWith('/api/testing/generic-runs/start')&&method==='POST'){
+    startPostCount+=1;
+    return new Response('{}',{status:500});
+   }
+   if(url.endsWith(`/api/testing/generator/generate-and-run/${wfId}`)&&method==='GET'){
+    wfPollCount+=1;
+    if(wfPollCount<=2){
+     return new Response(JSON.stringify({error:{code:'poll_drop',message:'Temporary poll error'}}),{status:503});
+    }
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',workflow:finishedWf}),{status:200});
+   }
+   return new Response('{}',{status:404});
+  });
+
+  render(<SecurityScanWizard initialSource="ai_generate" maxPollRetries={1}/>);
+  const submitBtn=await screen.findByTestId('generate-and-run-submit-btn');
+  await waitFor(()=>expect(submitBtn).toBeEnabled());
+  fireEvent.click(submitBtn);
+
+  // Polling fails twice (> maxPollRetries=1) while run_id is still null -> Updates paused banner appears
+  expect(await screen.findByText('Updates paused',{},{timeout:4000})).toBeInTheDocument();
+  expect(startPostCount).toBe(1);
+  const pollCountBeforeReconnect=wfPollCount;
+
+  fireEvent.click(screen.getByRole('button',{name:'Reconnect to Run'}));
+
+  // Reconnect resumes GET polling without sending any extra POST and reaches completed state
+  await waitFor(()=>expect(wfPollCount).toBeGreaterThan(pollCountBeforeReconnect),{timeout:4000});
+  await waitFor(()=>expect(screen.queryByText('Updates paused')).not.toBeInTheDocument(),{timeout:4000});
+  expect(startPostCount).toBe(1);
+ });
+
+ it('AUD-08/29: mounts RAM credential panel only after nonce, trims key on Save, keeps disclosure open, and never leaks key',async()=>{
+  const rawKey='  synthetic-ram-key-123  ';
+  const trimmedKey='synthetic-ram-key-123';
+  let keyStored=false;
+  const credNoncesSeen:string[]=[];
+  const putValuesSeen:string[]=[];
+
+  vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=String(input);
+   const method=(init?.method??'GET').toUpperCase();
+   const headers=(init?.headers??{}) as Record<string,string>;
+   if(url.endsWith('/api/testing/health')){
+    return new Response(JSON.stringify({
+     workflow_schema_version:'1.0.0',status:'ok',mode:'controlled_execution_enabled',
+     target_network_access:true,validation_nonce:GEN_NONCE,operator_mode:'local_single_user',
+     target_management_enabled:true,evaluation_modes:['hybrid'],
+     generic_runner_enabled:true,pi_judge_ready:keyStored,
+     judge_configuration:keyStored?'ready':'configured_unavailable',
+     judge_setup_reason:keyStored?'ready_to_validate_at_run':'credential_missing',
+    }),{status:200});
+   }
+   if(url.endsWith('/api/testing/targets')){
+    return new Response(JSON.stringify({
+     workflow_schema_version:'1.0.0',targets:[preset],
+     protocols:[{id:'openai-chat',state:'offline_configuration_supported'}],
+    }),{status:200});
+   }
+   if(url.endsWith('/api/testing/datasets')){
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',datasets:[]}),{status:200});
+   }
+   if(url.endsWith('/api/testing/generic-runs')){
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',runs:[]}),{status:200});
+   }
+   if(url.endsWith('/api/testing/generator/generate-and-run/workflows')){
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',workflows:[],active_reservations:[]}),{status:200});
+   }
+   if(url.endsWith('/api/testing/provider-credentials')){
+    credNoncesSeen.push(headers['X-SecAgent-Validation']??'');
+    if(method==='PUT'){
+     const body=JSON.parse(String(init?.body??'{}')) as {provider?:string;value?:string};
+     putValuesSeen.push(String(body.value??''));
+     keyStored=true;
+    }
+    return new Response(JSON.stringify({
+     workflow_schema_version:'1.0.0',
+     credential:keyStored
+      ?{credential_available:true,generation:'b'.repeat(32),updated_at:'2026-12-17T00:00:00Z'}
+      :{credential_available:false,generation:null,updated_at:null},
+    }),{status:200});
+   }
+   if(url.endsWith('/api/testing/generator/status')){
+    return new Response(JSON.stringify({
+     ...mockGenStatus({
+      judge_configured:true,credential_available:keyStored,judge_ready:keyStored,
+      provider:'deepseek_http',model:'deepseek-flash',reason:keyStored?'ready':'credential_missing',
+     }),
+     provider:{
+      provider_id:'deepseek_http',model:'deepseek-flash',configured:true,credential_available:keyStored,
+      ready:keyStored,reason:keyStored?'ready':'credential_missing',supports_json_mode:true,
+      max_output_tokens_ceiling:8192,retry_policy:'caller_managed_single_attempt',
+     },
+    }),{status:200});
+   }
+   if(url.endsWith('/api/testing/generator/readiness')){
+    return new Response(JSON.stringify({workflow_schema_version:'1.0.0',readiness:mockGenReadiness(preset.id)}));
+   }
+   return new Response('{}',{status:404});
+  });
+
+  render(<SecurityScanWizard initialSource="ai_generate"/>);
+
+  // Wait for RAM panel to load after nonce arrives; disclosure auto-opens because key is missing
+  expect(await screen.findByText('Not stored in RAM')).toBeVisible();
+  expect(credNoncesSeen.length).toBeGreaterThanOrEqual(1);
+  expect(credNoncesSeen.every(n=>n===GEN_NONCE)).toBe(true);
+
+  const summary=screen.getByText('DeepSeek API key (RAM session)');
+  const details=summary.closest('details') as HTMLDetailsElement;
+  expect(details).toBeTruthy();
+  await waitFor(()=>expect(details.open).toBe(true));
+
+  const input=screen.getByLabelText('DEEPSEEK_API_KEY');
+  fireEvent.change(input,{target:{value:rawKey}});
+  fireEvent.click(screen.getByRole('button',{name:'Save'}));
+
+  // Trimmed key sent, RAM status updates, health/generator refresh to ready, details stays OPEN, key never in DOM
+  expect(await screen.findByText('Configured in RAM')).toBeVisible();
+  await waitFor(()=>expect(screen.getByTestId('generate-and-run-submit-btn')).toBeEnabled());
+  expect(putValuesSeen).toEqual([trimmedKey]);
+  expect(input).toHaveValue('');
+  expect(details.open).toBe(true);
+  expect(document.body.textContent).not.toContain(trimmedKey);
+ });
 });

@@ -2,7 +2,9 @@
 
 This is the current startup guide for the TLCN local-console release. It supersedes
 older launcher commands and machine-specific examples, including historical notes
-in the frontend documentation. It does not configure or activate external providers.
+in the frontend documentation. Default startup enables the DeepSeek HTTP Judge
+without requiring `--judge-config` or any external CLI binary; no remote provider
+call is made at startup.
 
 ## Start from the repository root
 
@@ -50,8 +52,8 @@ Console availability does not authorize execution; operation-specific checks sti
   and credential prerequisites available. This is not a provider call, successful
   generation/evaluation, or proof of remote availability.
 - **Unavailable:** an explicit component prerequisite is missing or local checks
-  are incomplete. Fixed labels distinguish missing configuration, credential or
-  executable where the existing response provides that information.
+  are incomplete. Fixed labels distinguish missing configuration or missing
+  credential where the existing response provides that information.
 - **Unknown:** a status response is absent, malformed, incomplete or could not be
   read. Unknown does not mean unavailable, ready, or zero.
 - **Not checked:** no check of that capability was performed. Generator status is
@@ -72,6 +74,27 @@ No scan, target probe, Judge call or generation request is made by the summary.
 Execution authorization, revision binding, confirmation and readiness gates remain
 server-owned and unchanged. Console availability does not override them.
 
+## Supplying `DEEPSEEK_API_KEY` (RAM session or environment)
+
+Default startup (`python start_secagent_local.py`, without `--judge-config`)
+automatically configures the DeepSeek HTTP Judge (`deepseek_http`) alongside the
+DeepSeek HTTP Generator. If no key is present in the environment at launch, both
+start as `unavailable (credential missing)` and the console still opens cleanly.
+
+- **UI RAM session (recommended):** Navigate to **New Scan**, open **DeepSeek API
+  key (RAM session)**, paste `DEEPSEEK_API_KEY`, and click **Save**. The key is
+  stored strictly in Workflow backend RAM (never persisted to disk, `localStorage`,
+  or `sessionStorage`) and is cleared when you click **Clear** or stop/restart the
+  backend. Both Generator and Judge read from this RAM store immediately.
+- **Environment variable fallback:** Alternatively, set `DEEPSEEK_API_KEY` in the
+  launching shell before running `python start_secagent_local.py`. The launcher
+  forwards it only to the Workflow API child process (never to Vite or Reporting).
+  Clicking **Clear** in the UI clears only the backend RAM store and does **not**
+  unset an inherited environment variable.
+- **Local checks only:** Saving a key or seeing `configured (local checks only)`
+  verifies local key presence and syntax only; it does not probe remote network
+  connectivity or authenticate with DeepSeek until an actual generation or scan runs.
+
 ## Configuration selection
 
 The default data directory **D** is `%LOCALAPPDATA%\SecAgent` on Windows, with
@@ -86,13 +109,17 @@ falls back to the tracked seed. Relative references are interpreted against the
 current working directory, not against the JSON file's directory. Prefer absolute
 references for an operator installation.
 
-Missing explicit runtime files and invalid references are rejected. An invalid
-explicit Judge configuration or missing required credential is rejected before
-child startup even when its path matches the runtime reference. The existing
-implicit-reference path can allow a console with unavailable Judge configuration;
-it does not authorize execution and is not a fallback for arbitrary invalid config.
+Missing explicit runtime files and invalid references are rejected. To use the
+default flow with `DEEPSEEK_API_KEY` entered through the UI RAM panel, omit both
+the CLI flag `--judge-config` and the `judge_config` key in `runtime.json`. The
+launcher automatically loads `judge_config` from `runtime.json` when the CLI flag
+is absent. If an explicit `--judge-config` (or `judge_config` in `runtime.json`) is
+supplied, it must be a valid bounded DeepSeek HTTP `RunnerEvaluationConfig` JSON
+outside the repository, and Workflow API validates `DEEPSEEK_API_KEY` from the
+process environment during startup (so omitting the environment variable rejects
+child startup). The explicit-config path currently also requires
+`max_judge_calls == 1`, enforced by `backend/src/workflow/dispatch.py:165`.
 Retired MCP reference keys are ignored with a warning; unknown keys remain rejected.
-This document provides no credential values or provider-enablement procedure.
 
 ## Storage, operation and shutdown limits
 
@@ -117,9 +144,10 @@ Child stdout/stderr remain suppressed, so some dependency/config errors appear a
 generic readiness failures. Early configuration checks can still raise outside the
 main diagnostic handler. This change does not redesign failure handling.
 
-## Release status
+## Verification note
 
-AR-01 / CI-01–03 remain unresolved. The reviewed Actions run #13 has 2292 passed,
-3 failed, 8 skipped and 20 warnings. Startup clarity and documentation completion
-are not a full CI PASS. Do not install/activate a provider, skip tests or weaken
-assertions to turn these known failures green.
+Startup clarity and documentation updates are not a substitute for automated test
+runs. Run the offline backend and frontend verification suites locally and inspect
+the latest CI workflow results directly on the branch before claiming release
+readiness. Do not supply live credentials, skip tests, or weaken assertions to make
+offline checks pass.

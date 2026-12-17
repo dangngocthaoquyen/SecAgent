@@ -115,6 +115,9 @@ export default function SecurityScanWizard({
  );
  const [nonce,setNonce]=useState('');
  const [credEpoch,setCredEpoch]=useState(0);
+ const [healthLoaded,setHealthLoaded]=useState(false);
+ const [credPanelOpen,setCredPanelOpen]=useState(false);
+ const credPanelTouchedRef=useRef(false);
  const [secret,setSecret]=useState(()=>getEphemeralOperatorSecret());
  const [unlocked,setUnlocked]=useState(()=>Boolean(getEphemeralOperatorSecret()));
  const [localSingleUser,setLocalSingleUser]=useState(true);
@@ -370,6 +373,7 @@ export default function SecurityScanWizard({
     // Only apply default evaluation engine if operator has not already selected a restored/explicit preference.
     const judgeReady=h.piJudgeReady===true&&h.judgeSetupReason!=='credential_missing';
     setPiJudgeReady(judgeReady);
+    setHealthLoaded(true);
     // Judge-centric Evaluation: always keep useJudge=true (retired standalone rule_only).
     setUseJudge(true);
     setTargets(t.targets);
@@ -378,6 +382,11 @@ export default function SecurityScanWizard({
    .catch(e=>{if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:'Failed to load targets.');});
   return ()=>ctrl.abort();
  },[credEpoch]);
+
+ useEffect(()=>{
+  if(!healthLoaded||credPanelTouchedRef.current)return;
+  setCredPanelOpen(!piJudgeReady||genProviderStatus?.ready===false);
+ },[healthLoaded,piJudgeReady,genProviderStatus?.ready]);
 
  const rerunBusyRef=useRef(false);
  const resumeStartingRef=useRef(false);
@@ -861,7 +870,7 @@ export default function SecurityScanWizard({
  }
 
  function reconnectToRun(){
-  if(!activeRunId)return;
+  if(!activeRunId&&!activeWorkflowId)return;
   pollFailureCount.current=0;
   setPollStopped(false);
   setPollConnectionLost(false);
@@ -1635,10 +1644,30 @@ export default function SecurityScanWizard({
       )}
      </div>
 
-     <details className="scan-setup-details" open={!piJudgeReady || genProviderStatus?.ready === false} style={{marginBottom:'0.85rem'}}>
+     <details
+      className="scan-setup-details"
+      open={credPanelOpen}
+      onToggle={e=>{
+       const next=e.currentTarget.open;
+       if(next!==credPanelOpen){
+        credPanelTouchedRef.current=true;
+        setCredPanelOpen(next);
+       }
+      }}
+      style={{marginBottom:'0.85rem'}}
+     >
       <summary>DeepSeek API key (RAM session)</summary>
       <div style={{marginTop:'0.65rem'}}>
-       <ProviderCredentialPanel nonce={nonce} operatorSecret={secret} onStatusChange={() => setCredEpoch(n => n + 1)}/>
+       {nonce&&(
+        <ProviderCredentialPanel
+         nonce={nonce}
+         operatorSecret={secret}
+         onStatusChange={()=>{
+          credPanelTouchedRef.current=true;
+          setCredEpoch(n=>n+1);
+         }}
+        />
+       )}
       </div>
      </details>
 

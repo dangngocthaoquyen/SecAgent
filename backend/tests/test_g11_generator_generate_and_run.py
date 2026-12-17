@@ -1995,3 +1995,91 @@ def test_g11_6_issue_b_evicted_submission_never_reexecutes_and_concurrent_duplic
     assert len(wf_ids) == 1
     assert provider.call_count == 4  # Only +1 for sub4 (not +2!)
     assert len(target_calls) == 4
+
+
+def test_aud02_terminal_workflow_timestamps_preserved_across_gets_and_reset_on_rerun(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+    from generator.orchestrator import (
+        GenerateAndRunOrchestrator,
+        GenerateAndRunRequest,
+        GenerateAndRunRerunRequest,
+    )
+    from generator.service import GeneratorService
+
+    _patch_offline_http_target(monkeypatch)
+    provider = _CountingMockProvider(
+        fixtures={"ASI01": MockFixtureResponse(raw_text=_output_json("ASI01", [_candidate("Timestamp probe.")]))}
+    )
+    env = _setup_environment(tmp_path, provider=provider)
+
+    t0 = datetime(2026, 12, 17, 10, 0, 0, tzinfo=timezone.utc)
+    clock_now = [t0]
+    service = GeneratorService(
+        provider=provider,
+        catalog=env["catalog"],
+        application_contexts=env["app_contexts"],
+        policy_store=env["policy_store"],
+    )
+    orch = GenerateAndRunOrchestrator(
+        generator_service=service,
+        dataset_repo=env["dataset_repo"],
+        catalog=env["catalog"],
+        application_contexts=env["app_contexts"],
+        generic_run_service=env["runner"],
+        policy_store=env["policy_store"],
+        workflows_root=tmp_path / "gnr-workflows",
+        wall_clock=lambda: clock_now[0],
+    )
+
+    owner_id = "op-aud02-owner"
+    snap0 = orch.start_workflow(
+        req=GenerateAndRunRequest(
+            target_id=env["target_id"],
+            counts_by_asi={"ASI01": 1},
+            evaluation_mode="hybrid",
+            authorization_confirmed=True,
+            submission_id="a" * 32,
+        ),
+        owner_id=owner_id,
+    )
+    assert snap0.status == "completed"
+    assert snap0.completed_at is not None
+    orig_completed_at = snap0.completed_at
+    orig_updated_at = snap0.updated_at
+    orig_stage_finished = {s.stage: s.finished_at for s in snap0.stages}
+
+    # GET #1 at T0 + 5 min -> terminal timestamps must NOT drift
+    clock_now[0] = t0 + timedelta(minutes=5)
+    snap1 = orch.get_workflow(workflow_id=snap0.workflow_id, owner_id=owner_id)
+    assert snap1.completed_at == orig_completed_at
+    assert snap1.updated_at == orig_updated_at
+    assert {s.stage: s.finished_at for s in snap1.stages} == orig_stage_finished
+
+    # GET #2 at T0 + 15 min -> terminal timestamps still identical
+    clock_now[0] = t0 + timedelta(minutes=15)
+    snap2 = orch.get_workflow(workflow_id=snap0.workflow_id, owner_id=owner_id)
+    assert snap2.completed_at == orig_completed_at
+    assert snap2.updated_at == orig_updated_at
+    assert {s.stage: s.finished_at for s in snap2.stages} == orig_stage_finished
+
+    # Rerun at T0 + 20 min with a NEW run_id -> resets & records new terminal timestamps, then stays stable
+    clock_now[0] = t0 + timedelta(minutes=20)
+    rerun_res = orch.rerun_workflow(
+        workflow_id=snap0.workflow_id,
+        owner_id=owner_id,
+        rerun_req=GenerateAndRunRerunRequest(authorization_confirmed=True),
+    )
+    assert rerun_res["new_run_id"] != snap0.run_id
+    rerun_wf = rerun_res["workflow"]
+    rerun_completed_at = rerun_wf["completed_at"]
+    rerun_updated_at = rerun_wf["updated_at"]
+    rerun_stage_finished = {s["stage"]: s["finished_at"] for s in rerun_wf["stages"]}
+    assert rerun_completed_at is not None
+
+    clock_now[0] = t0 + timedelta(minutes=30)
+    snap_after = orch.get_workflow(workflow_id=snap0.workflow_id, owner_id=owner_id)
+    assert snap_after.completed_at == rerun_completed_at
+    assert snap_after.updated_at == rerun_updated_at
+    assert {s.stage: s.finished_at for s in snap_after.stages} == rerun_stage_finished

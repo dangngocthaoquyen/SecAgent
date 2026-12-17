@@ -30,6 +30,8 @@ async function mockWorkspace(page: Page, contextHandler?: (route: Route) => Prom
     if (path === '/api/reports/executions') return route.fulfill({json: reports});
     if (path === '/api/testing/health') return route.fulfill({json: {...workflowHealth,
       target_management_enabled: true, operator_mode: 'local_single_user', evidence_sources_enabled: true}});
+    if (path === '/api/testing/provider-credentials') return route.fulfill({json: {workflow_schema_version: '1.0.0',
+      credential: {credential_available: false, generation: null, updated_at: null}}});
     if (path === '/api/testing/targets') return route.fulfill({json: {workflow_schema_version: '1.0.0', targets, protocols: []}});
     if (path === '/api/testing/target-drafts/validate') {
       const draft = route.request().postDataJSON();

@@ -914,9 +914,12 @@ class GeneratorService:
         if (
             reviewed_policy_summary is not None
             and self._policy_store is not None
-            and hasattr(self._policy_store, "get_policy")
+            and hasattr(self._policy_store, "get")
         ):
-            policy_rec = self._policy_store.get_policy(reviewed_policy_summary.policy_id)
+            try:
+                policy_rec = self._policy_store.get(reviewed_policy_summary.policy_id)
+            except (FileNotFoundError, ValueError):
+                policy_rec = None
             if policy_rec is not None and getattr(policy_rec, "draft", None) is not None:
                 reviewed_policy_rules = getattr(policy_rec.draft, "evaluation_rules", None)
                 reviewed_policy_extra_rules = getattr(policy_rec.draft, "extra_rules", None)

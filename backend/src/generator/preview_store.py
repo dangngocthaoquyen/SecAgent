@@ -479,6 +479,8 @@ class _PreviewEntry:
     def status_at(self, now_mono: float) -> PreviewStatus:
         if self.save_record is not None:
             return "saved"
+        if self.saving:
+            return "active"
         if now_mono >= self.expires_mono:
             return "expired"
         return "active"

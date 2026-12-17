@@ -37,9 +37,11 @@ export default function ProviderCredentialPanel({operatorSecret, nonce, onStatus
     setBusy(true);
     setError('');
     try {
+      const trimmed = value.trim();
+      if (!clear && !trimmed) return;
       const status = clear
         ? await testingApi.clearProviderCredential(operatorSecret, nonce, signal)
-        : await testingApi.setProviderCredential(value, operatorSecret, nonce, signal);
+        : await testingApi.setProviderCredential(trimmed, operatorSecret, nonce, signal);
       if (!signal.aborted) {setValue(''); setMetadata(status); onStatusChange?.();}
     } catch {
       if (!signal.aborted) {
@@ -54,9 +56,9 @@ export default function ProviderCredentialPanel({operatorSecret, nonce, onStatus
 
   return <section aria-label="Provider credential" aria-busy={busy}>
     <h2>DeepSeek API key</h2>
-    <p>Stored in backend RAM until cleared or the backend restarts.</p>
+    <p>Stored in backend RAM until cleared or the backend restarts. A server environment key may still be active if configured.</p>
     <span role="status" className="badge">{metadata
-      ? metadata.credential_available ? 'Configured in RAM' : 'Missing'
+      ? metadata.credential_available ? 'Configured in RAM' : 'Not stored in RAM'
       : busy ? 'Checking status…' : 'Status unavailable'}</span>
     <div>
       <label htmlFor={inputId}>DEEPSEEK_API_KEY</label>
