@@ -42,7 +42,7 @@ class StatusResponse(io.BytesIO):
     (b'[]', 200, None),
     (b'not-json SYNTHETIC_PRIVATE_VALUE', 200, None),
     (b'\xff', 200, None),
-    (b' ' * 65537, 200, None),
+    pytest.param(b' ' * 65537, 200, None, id="oversized-status-body"),
     (b'{"error":"SYNTHETIC_PRIVATE_VALUE"}', 403, None),
     (b'{}', 302, None),
 ])

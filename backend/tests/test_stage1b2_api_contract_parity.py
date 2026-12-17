@@ -60,6 +60,7 @@ EXPECTED_URL_MAP = (
     ("/api/testing/managed-targets/session-credentials/clear", ("OPTIONS", "POST"), "managed_clear_session_credential"),
     ("/api/testing/managed-targets/update", ("OPTIONS", "POST"), "managed_update"),
     ("/api/testing/managed-targets/validate", ("OPTIONS", "POST"), "managed_validate"),
+    ("/api/testing/provider-credentials", ("DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"), "provider_credential_status"),
     ("/api/testing/response-policies/<policy_id>/review", ("OPTIONS", "POST"), "generic_policy_review"),
     ("/api/testing/response-policies/drafts", ("OPTIONS", "POST"), "generic_policy_draft"),
     ("/api/testing/response-policies/target/<target_id>", ("GET", "HEAD", "OPTIONS"), "generic_policy_list"),
@@ -92,8 +93,8 @@ def test_url_map_and_endpoints_match_frozen_contract(tmp_path):
         if rule.endpoint != "static"
     ))
     assert actual == EXPECTED_URL_MAP
-    assert len(actual) == 53
-    assert len({ep for _, _, ep in actual}) == 52
+    assert len(actual) == 54
+    assert len({ep for _, _, ep in actual}) == 53
 
 
 def test_security_boundary_hooks_and_error_shapes_preserved(tmp_path):

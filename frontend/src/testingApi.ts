@@ -474,7 +474,43 @@ export function consumeScanHandoff():ScanHandoffSelection|null{
  }catch{}
  return mem;
 }
+export type ProviderCredentialMetadata = {
+ credential_available: boolean;
+ generation: string|null;
+ updated_at: string|null;
+};
+
+async function providerCredentialRequest(
+ method:'GET'|'PUT'|'DELETE', secret:string, nonce:string, value?:string, signal?:AbortSignal,
+):Promise<ProviderCredentialMetadata>{
+ const {signal:combinedSignal,cleanup}=_combineSignal(10000,signal);
+ try {
+  const response=await fetch('/api/testing/provider-credentials',{
+   method,credentials:'omit',cache:'no-store',signal:combinedSignal,
+   headers:{...(secret?{'X-SecAgent-Operator':secret}:{}),...(nonce?{'X-SecAgent-Validation':nonce}:{}),
+    ...(method==='GET'?{}:{'Content-Type':'application/json'})},
+   body:method==='GET'?undefined:JSON.stringify({provider:'deepseek',...(method==='PUT'?{value}:{})}),
+  });
+  if(!response.ok)throw Error('request');
+  const metadata=obj(envelope(await response.json()).credential);
+  if(Object.keys(metadata).sort().join(',')!=='credential_available,generation,updated_at'
+   ||typeof metadata.credential_available!=='boolean'
+   ||(metadata.credential_available
+    ?typeof metadata.generation!=='string'||!/^[a-f0-9]{32}$/.test(metadata.generation)
+      ||typeof metadata.updated_at!=='string'||!Number.isFinite(Date.parse(metadata.updated_at))
+    :metadata.generation!==null||metadata.updated_at!==null))throw Error('contract');
+  return {credential_available:metadata.credential_available,generation:metadata.generation as string|null,
+   updated_at:metadata.updated_at as string|null};
+ } catch {
+  // Neither server error bodies nor transport exceptions are safe to display.
+  throw Error('Provider credential request failed. Check operator access and try again.');
+ } finally {cleanup();}
+}
+
 export const testingApi={
+ getProviderCredentialStatus:(secret:string,nonce:string,signal?:AbortSignal)=>providerCredentialRequest('GET',secret,nonce,undefined,signal),
+ setProviderCredential:(value:string,secret:string,nonce:string,signal?:AbortSignal)=>providerCredentialRequest('PUT',secret,nonce,value,signal),
+ clearProviderCredential:(secret:string,nonce:string,signal?:AbortSignal)=>providerCredentialRequest('DELETE',secret,nonce,undefined,signal),
  getApplicationContext:(targetId:string,secret:string,nonce:string,signal?:AbortSignal)=>adminRequest(`application-contexts/target/${encodeURIComponent(targetId)}`,v=>{const o=envelope(v);if(!['current','stale'].includes(String(o.binding_status)))throw Error('contract');const row=o.context===null?null:obj(o.context);if(row&&(row.provenance!=='operator_declared'||row.schema_version!=='1.0.0'||typeof row.revision_sha256!=='string'||!(/^[a-f0-9]{64}$/.test(row.revision_sha256))||obj(row.draft).target_id!==targetId))throw Error('contract');const parsed={context:row as ApplicationContextRecord|null,binding_status:o.binding_status as 'current'|'stale'};if(!signal?.aborted)recordTargetBindingRevision(targetId,{applicationContextRevision:parsed.context?.revision_sha256??null});return parsed;},secret,nonce,undefined,10000,undefined,undefined,signal),
  saveApplicationContext:(draft:ApplicationContextDraft,expectedRevision:string|null,secret:string,nonce:string,signal?:AbortSignal)=>adminRequest('application-contexts/save',v=>{const o=envelope(v),row=obj(o.context);if(row.provenance!=='operator_declared'||row.schema_version!=='1.0.0'||obj(row.draft).target_id!==draft.target_id||obj(row.draft).target_revision!==draft.target_revision||o.binding_status!=='current')throw Error('contract');const saved=row as ApplicationContextRecord;if(!signal?.aborted)recordTargetBindingRevision(draft.target_id,{applicationContextRevision:saved.revision_sha256,bumpEpoch:true});return saved;},secret,nonce,{draft,expected_revision:expectedRevision,safe_description_confirmed:true},10000,undefined,undefined,signal),
  listEvidenceSources:(targetId:string,secret:string,nonce:string)=>adminRequest(`evidence-sources/target/${encodeURIComponent(targetId)}`,v=>{const o=envelope(v);if(!Array.isArray(o.sources)||!Array.isArray(o.allowed_endpoints)||o.action_verification_supported!==false)throw Error('contract');return {sources:o.sources.map(v=>{const source=evidenceSource(v);if(source.target_id!==targetId)throw Error('contract');return source;}),allowed_endpoints:o.allowed_endpoints.map(p=>{const r=obj(p);if(typeof r.url!=='string'||(r.credential_ref!==null&&typeof r.credential_ref!=='string'))throw Error('contract');return {url:r.url,credential_ref:r.credential_ref as string|null};})};},secret,nonce),

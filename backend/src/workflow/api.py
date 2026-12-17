@@ -16,6 +16,7 @@ from werkzeug.exceptions import HTTPException
 
 from workflow.catalog import CatalogError, ROOT, load_catalog, read_json, safe_file
 from workflow.management import ManagedTargetCatalog
+from workflow.provider_credentials import ProviderCredentialStore
 from workflow.application_context import ApplicationContextStore
 from workflow.discovery import DiscoveryEngine
 from targets.adapters.discovery_providers import evidence_discovery_providers
@@ -84,6 +85,7 @@ def create_app(catalog, *, port=8092, admission_policy=None,
         raise ValueError('Target management requires a separate operator secret.')
     app = Flask(__name__, static_folder=None)
     app.config.update(MAX_CONTENT_LENGTH=5 * 1024 * 1024, DEBUG=False, PROPAGATE_EXCEPTIONS=False)
+    provider_credentials = ProviderCredentialStore()
     nonce = secrets.token_urlsafe(32)
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     discovery = (DiscoveryEngine(catalog.data_dir, transport=discovery_transport,
@@ -290,6 +292,10 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             routes[request.path] = "POST"
         if re.fullmatch(r"/api/testing/generic-runs/submission/[a-f0-9]{32}", request.path):
             routes[request.path] = "GET"
+        if request.path == "/api/testing/provider-credentials":
+            if request.method not in {"GET", "PUT", "POST", "DELETE"}:
+                return fail("method_not_allowed", 405)
+            routes[request.path] = request.method
         if request.path not in routes:
             return fail("not_found", 404)
         if request.method != routes[request.path]:
@@ -309,7 +315,7 @@ def create_app(catalog, *, port=8092, admission_policy=None,
         )
         if request.content_length and request.content_length > max_body:
             return fail("payload_too_large", 413)
-        if request.method == "POST":
+        if request.method in {"POST", "PUT", "DELETE"}:
             if origin != "http://" + request.host:
                 return fail("origin_required", 403)
             if request.mimetype != "application/json":
@@ -512,6 +518,26 @@ def create_app(catalog, *, port=8092, admission_policy=None,
         if dispatcher is not None:
             return dispatcher.authorized(supplied)
         return bool(operator_secret and supplied and secrets.compare_digest(supplied, operator_secret))
+
+    @app.route("/api/testing/provider-credentials", methods=["GET", "PUT", "POST", "DELETE"])
+    def provider_credential_status():
+        # Standalone administration only: never shared with runtime consumers.
+        if not operator_authorized():
+            return fail("operator_authentication_required", 403)
+        if request.method == "GET":
+            metadata = provider_credentials.public_metadata("deepseek")
+        else:
+            try:
+                body = read_json(request.get_data())
+                fields = {"provider"} if request.method == "DELETE" else {"provider", "value"}
+                if not isinstance(body, dict) or set(body) != fields or body.get("provider") != "deepseek":
+                    return fail("invalid_provider_credential", 400)
+                metadata = (provider_credentials.clear("deepseek") if request.method == "DELETE"
+                            else provider_credentials.set("deepseek", body["value"]))
+            except (ValueError, TypeError):
+                # Never serialize validation exceptions or the submitted body.
+                return fail("invalid_provider_credential", 400)
+        return jsonify(workflow_schema_version="1.0.0", credential=metadata)
 
     from hashlib import sha256 as _sha256
 

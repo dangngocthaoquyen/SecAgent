@@ -14,7 +14,7 @@ const localToken=process.env.SECAGENT_LOCAL_PROXY_TOKEN;
 if(localToken!==undefined&&localToken.length<32)throw Error('Invalid local proxy credential.');
 const workflowOrigin=`http://127.0.0.1:${workflowPort}`;
 const reportingOrigin=`http://127.0.0.1:${reportingPort}`;
-const privileged=new Set(['/api/testing/managed-targets','/api/testing/managed-targets/validate',
+const privileged=new Set(['/api/testing/provider-credentials','/api/testing/managed-targets','/api/testing/managed-targets/validate',
  '/api/testing/managed-targets/create','/api/testing/managed-targets/update',
  '/api/testing/managed-targets/review','/api/testing/connection-checks','/api/testing/discoveries','/api/testing/discovery-probes',
  '/api/testing/datasets','/api/testing/datasets/validate','/api/testing/datasets/import']);
@@ -64,7 +64,10 @@ export default defineConfig({
           if (req.url?.startsWith("/api/")) {
             const workflow = req.url.startsWith('/api/testing/');
             const workflowAllowed = (req.method === 'GET' && (['/api/testing/health','/api/testing/targets','/api/testing/managed-targets','/api/testing/datasets','/api/testing/generator/status','/api/testing/generator/generate-and-run/workflows'].includes(req.url)||discoveryRead.test(req.url)||datasetRead.test(req.url)||evidenceRead.test(req.url)||applicationContextRead.test(req.url)||responsePolicyList.test(req.url)||genericRunRead.test(req.url)||generatorPreviewRead.test(req.url)||generatorWorkflowRead.test(req.url))) || (req.method === 'POST' && (['/api/testing/target-drafts/validate','/api/testing/connection-checks','/api/testing/discovery-probes','/api/testing/managed-targets/validate','/api/testing/managed-targets/create','/api/testing/managed-targets/update','/api/testing/managed-targets/review','/api/testing/managed-targets/delete','/api/testing/managed-targets/session-credentials','/api/testing/managed-targets/session-credentials/clear','/api/testing/discoveries','/api/testing/datasets/validate','/api/testing/datasets/import','/api/testing/application-contexts/save','/api/testing/response-policies/drafts','/api/testing/generic-runs/preview','/api/testing/generic-runs/start','/api/testing/generator/readiness','/api/testing/generator/generate','/api/testing/generator/generate-and-run'].includes(req.url)||evidenceWrite.test(req.url)||responsePolicyReview.test(req.url)||genericRunCancel.test(req.url)||genericRunResume.test(req.url)||generatorPreviewWrite.test(req.url)||generatorWorkflowWrite.test(req.url)) && req.headers.origin === `http://${host}`);
-            if (workflow ? !workflowAllowed : (req.method !== "GET" || !req.url.startsWith("/api/reports/"))) {
+            const providerCredentialAllowed = req.url === '/api/testing/provider-credentials'
+              && (req.method === 'GET' || (['PUT', 'POST', 'DELETE'].includes(req.method ?? '')
+                && req.headers.origin === `http://${host}`));
+            if (workflow ? !(workflowAllowed || providerCredentialAllowed) : (req.method !== "GET" || !req.url.startsWith("/api/reports/"))) {
               res.statusCode = 405;
               res.end("Read-only reporting route required.");
               return;
