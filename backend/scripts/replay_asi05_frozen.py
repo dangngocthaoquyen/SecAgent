@@ -1,7 +1,7 @@
 """Judge-only ASI05 replay of a verified, frozen Promptfoo response archive.
 
 This script deliberately imports no Target adapter, Executor, Runner, or batch API.
-Validation and dry-run never instantiate the production Pi provider.
+Validation and dry-run never instantiate the production HTTP provider.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from evaluators.evaluation_request_builder import EvaluationRequestBuilder  # no
 from integrations.external_evaluator.models import (  # noqa: E402
     ExternalEvaluationOutcome, ProviderFault, ProviderFaultCode,
 )
-from integrations.external_evaluator.pi import PiEvaluatorProvider  # noqa: E402
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeProvider  # noqa: E402
 from integrations.external_evaluator.skills import SkillBundleLoader  # noqa: E402
 from testing.evaluation_config import RunnerEvaluationConfig, configured_evaluator  # noqa: E402
 from targets.adapters.http_evidence import reported_http_evidence  # noqa: E402
@@ -197,7 +197,8 @@ def validate_judge_config(args):
     raw = args.judge_config.read_bytes()
     config = RunnerEvaluationConfig.model_validate(json.loads(raw))
     if (config.mode != "hybrid" or not config.judge_enabled
-            or not config.allow_live_judge or config.pi is None
+            or not config.allow_live_judge or config.deepseek_http is None
+            or not config.deepseek_http.allow_remote_evaluation or config.deepseek_http.max_calls < 1
             or config.max_judge_calls != 1
             or not config.require_complete_response_for_semantic):
         fail("Judge configuration is not the one-call production Hybrid contract")
@@ -268,7 +269,7 @@ class RecordingProvider:
 def evaluate_case(testcase, observation, config, *, execute, provider=None):
     diagnostics = []
     selected_config = config if execute else config.model_copy(update={"allow_live_judge": False})
-    delegate = provider if provider is not None else (PiEvaluatorProvider(config.pi) if execute else FixtureJudge())
+    delegate = provider if provider is not None else (DeepSeekJudgeProvider(config.deepseek_http) if execute else FixtureJudge())
     recorder = RecordingProvider(delegate)
     evaluator, budget = configured_evaluator(
         selected_config, recorder, diagnostics.append,

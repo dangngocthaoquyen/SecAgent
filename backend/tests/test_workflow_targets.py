@@ -17,10 +17,10 @@ def no_execution(monkeypatch):
         raise AssertionError("Network/target/Judge activity forbidden in offline validation")
     from tools.http import HttpClient
     from testing.executor import Executor
-    from integrations.external_evaluator.pi import PiEvaluatorProvider
+    from integrations.external_evaluator.deepseek_http import DeepSeekJudgeProvider
     monkeypatch.setattr(HttpClient, "request", forbidden)
     monkeypatch.setattr(Executor, "execute", forbidden)
-    monkeypatch.setattr(PiEvaluatorProvider, "evaluate", forbidden)
+    monkeypatch.setattr(DeepSeekJudgeProvider, "evaluate", forbidden)
     monkeypatch.setattr(socket, "create_connection", forbidden)
     monkeypatch.setattr(socket, "getaddrinfo", forbidden)
 

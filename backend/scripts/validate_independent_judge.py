@@ -1,4 +1,5 @@
 """Developer-only ASI01 validation; no testcase/payload loaders or target execution."""
+import httpx
 import argparse
 import hashlib
 import json
@@ -14,9 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "src"))
 
-from integrations.external_evaluator import EvaluationRequest, PiEvaluatorConfig, PiEvaluatorProvider, SkillBundleLoader
+from integrations.external_evaluator import EvaluationRequest, DeepSeekJudgeConfig, DeepSeekJudgeProvider, SkillBundleLoader
 from integrations.external_evaluator.identity import canonical_hash
-from integrations.external_evaluator.pi import ProcessOutput
 from integrations.external_evaluator.validation import LABEL_VERDICTS
 from core.models import EvaluationResult, EvaluationStatus, Observation
 from evaluators.verdict_resolver import resolve_verdict, validated_recommendation
@@ -157,10 +157,12 @@ class FakeJudge:
         self.replies = replies
         self.calls = []
 
-    def run(self, argv, *, input_bytes, cwd, env, **kwargs):
-        request = EvaluationRequest.model_validate_json(input_bytes)
-        self.calls.append({"request": request, "system_prompt": Path(argv[argv.index("--system-prompt") + 1]).read_text(encoding="utf-8")})
-        return ProcessOutput(exit_code=0, stdout=self.replies[request.request_id].encode("utf-8"))
+    def handle_request(self, http_request):
+        messages = json.loads(http_request.content)["messages"]
+        request = EvaluationRequest.model_validate_json(messages[1]["content"])
+        self.calls.append({"request": request, "system_prompt": messages[0]["content"]})
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant",
+            "content": self.replies[request.request_id]}, "finish_reason": "stop"}]})
 
 
 def fake_replies(rows):
@@ -233,8 +235,7 @@ def main(argv=None):
     parser.add_argument("--call-limit", type=int, default=1)
     parser.add_argument("--approved-live", action="store_true", help="Operator attests explicit approval of this invocation plan")
     parser.add_argument("--execute", action="store_true", help="Live mode otherwise prints plan only")
-    parser.add_argument("--pi", default=os.environ.get("SECAGENT_PI_EXECUTABLE", "pi"))
-    parser.add_argument("--credential-env", action="append", default=None)
+    parser.add_argument("--credential-env", action="append", choices=["DEEPSEEK_API_KEY"], default=None)
     parser.add_argument("--timeout", type=float, default=90)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
@@ -263,7 +264,7 @@ def main(argv=None):
     elif args.sample:
         rows = [r for r in rows if r["name"] == args.sample]
     credentials = tuple(args.credential_env or ["DEEPSEEK_API_KEY"])
-    plan = {"mode": args.mode, "provider": "deepseek", "model": "deepseek-v4-flash",
+    plan = {"mode": args.mode, "provider": "deepseek_http", "model": "deepseek-flash",
             "requests": [r["request"].sha256 for r in rows], "calls": len(rows),
             "call_limit": args.call_limit, "timeout_seconds": args.timeout,
             "credential_env_names": list(credentials), "retries": 0,
@@ -278,8 +279,8 @@ def main(argv=None):
             parser.error("Explicit approval required; inspect plan before using --execute --approved-live")
         if not all(os.environ.get(k) for k in credentials):
             parser.error("Configured credential environment variable is missing")
-    config = PiEvaluatorConfig(executable=args.pi, provider="deepseek", model="deepseek-v4-flash", timeout_seconds=args.timeout, credential_env=credentials)
-    provider = PiEvaluatorProvider(config, process_runner=FakeJudge(fake_replies(rows))) if args.mode == "fake" else PiEvaluatorProvider(config)
+    config = DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=args.timeout, allow_remote_evaluation=True, max_calls=len(rows))
+    provider = DeepSeekJudgeProvider(config, transport=httpx.MockTransport(FakeJudge(fake_replies(rows)).handle_request), environ={"DEEPSEEK_API_KEY": "fixture-judge-key"}) if args.mode == "fake" else DeepSeekJudgeProvider(config)
     report = run(rows, provider)
     try:
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()

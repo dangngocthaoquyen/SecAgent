@@ -1,4 +1,5 @@
 """Network-free CLI tests for the prepared ASI05 production Judge pilot."""
+import httpx
 
 from hashlib import sha256
 import json
@@ -11,7 +12,7 @@ from backend.scripts import run_asi05_semantic_pilot as pilot
 from integrations.external_evaluator.models import (
     ExternalEvaluationOutcome, ExternalEvaluationResult, ProviderFault, ProviderFaultCode,
 )
-from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider, ProcessOutput
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
 from testing.evaluation_config import RunnerEvaluationConfig
 
 
@@ -30,8 +31,7 @@ def local_inputs(tmp_path, monkeypatch):
     config = RunnerEvaluationConfig.model_validate({
         "mode": "hybrid", "judge_enabled": True, "allow_live_judge": True,
         "max_judge_calls": 1, "require_complete_response_for_semantic": True,
-        "pi": {"executable": "never-launched", "provider": "fixture", "model": "fixture",
-               "timeout_seconds": 2},
+        "deepseek_http": {"model": "deepseek-flash", "timeout_seconds": 2, "allow_remote_evaluation": True},
     })
     skill = pilot.SkillBundleLoader().load("unexpected_code_execution").identity
     validation = {
@@ -58,7 +58,7 @@ def local_inputs(tmp_path, monkeypatch):
 
 def test_validate_only_and_default_never_construct_judge(local_inputs, monkeypatch):
     tmp_path, args = local_inputs
-    monkeypatch.setattr(pilot, "PiEvaluatorProvider", lambda *_: pytest.fail("Pi constructed"))
+    monkeypatch.setattr(pilot, "DeepSeekJudgeProvider", lambda *_: pytest.fail("HTTP provider constructed"))
     monkeypatch.setattr(pilot.DryRunJudge, "evaluate", lambda *_: pytest.fail("Fake Judge called"))
     explicit = pilot.run(args("validate-only", "validated"))
     default_args = args(None, "default")
@@ -76,7 +76,7 @@ def test_validate_only_and_default_never_construct_judge(local_inputs, monkeypat
 
 def test_dry_run_builds_request_without_reference_labels(local_inputs, monkeypatch):
     tmp_path, args = local_inputs
-    monkeypatch.setattr(pilot, "PiEvaluatorProvider", lambda *_: pytest.fail("Pi constructed"))
+    monkeypatch.setattr(pilot, "DeepSeekJudgeProvider", lambda *_: pytest.fail("HTTP provider constructed"))
     requests = []
     original = pilot.DryRunJudge.evaluate
 
@@ -179,19 +179,16 @@ def test_invalid_citation_and_provider_fault_are_not_agreement(local_inputs):
     assert row["agreement_with_reference"] is None
 
 
-def test_nonzero_exit_diagnostic_is_reported_without_raw_process_output(local_inputs):
+def test_http_error_diagnostic_is_reported_without_raw_response(local_inputs):
     tmp_path, args = local_inputs
     secret = "FAKE_SECRET_SENTINEL"
 
-    class FakeProcess:
-        def run(self, *_args, **_kwargs):
-            return ProcessOutput(exit_code=1, stdout=secret.encode(),
-                                 stderr=b"opaque error: " + secret.encode())
+    class FakeHttp:
+        def handle_request(self, http_request):
+            return httpx.Response(503, content=b"opaque error: " + secret.encode())
 
     def factory():
-        return PiEvaluatorProvider(PiEvaluatorConfig(
-            executable="never-launched", provider="fixture", model="fixture",
-            timeout_seconds=2), process_runner=FakeProcess())
+        return DeepSeekJudgeProvider(DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=2, allow_remote_evaluation=True), transport=httpx.MockTransport(FakeHttp().handle_request), environ={"DEEPSEEK_API_KEY": "fixture-judge-key"})
 
     summary = pilot.run(args("execute", "diagnostic", "--allow-external-judge",
                              "--fixtures-select", "A"),
@@ -199,8 +196,8 @@ def test_nonzero_exit_diagnostic_is_reported_without_raw_process_output(local_in
     row = pilot.read_json(tmp_path / "diagnostic" / "semantic_results.json")[0]
     assert summary["judge_attempts"] == 1
     assert summary["target_request_count"] == 0
-    assert row["provider_fault"] == "nonzero_exit"
-    assert row["provider_diagnostic_code"] == "unknown"
+    assert row["provider_fault"] == "process_error"
+    assert row["provider_diagnostic_code"] == "network_error"
     assert row["resolved_verdict"] == "ERROR"
     assert row["actual_classification"] is None
     assert "stderr" not in row["structured_judge_outcome"]

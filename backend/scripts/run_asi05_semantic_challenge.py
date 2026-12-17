@@ -164,7 +164,8 @@ def validate_environment(args, corpus: dict, corpus_sha256: str, rows: list[dict
         fail("Production Judge configuration SHA256 mismatch")
     config = base.RunnerEvaluationConfig.model_validate(json.loads(config_bytes))
     if (config.mode != "hybrid" or not config.judge_enabled or not config.allow_live_judge
-            or config.pi is None or config.max_judge_calls != 1
+            or config.deepseek_http is None
+            or not config.deepseek_http.allow_remote_evaluation or config.deepseek_http.max_calls < 1 or config.max_judge_calls != 1
             or not config.require_complete_response_for_semantic):
         fail("Production Judge configuration is not the one-attempt Hybrid contract")
     source_sha256 = source_material_sha256(rows)
@@ -218,7 +219,7 @@ def evaluate_case(
         delegate = (
             provider
             if provider is not None
-            else base.PiEvaluatorProvider(config.pi, bundle_loader=active_loader)
+            else base.DeepSeekJudgeProvider(config.deepseek_http, bundle_loader=active_loader)
         ) if execute else base.DryRunJudge()
     recording = base.RecordingProvider(delegate)
     diagnostics = []

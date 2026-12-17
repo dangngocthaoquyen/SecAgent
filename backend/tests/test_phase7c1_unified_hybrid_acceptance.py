@@ -5,7 +5,7 @@ Covers:
 - RC03: ASI03 structured role/authority matching (no single domain-qualifier false positive)
 - RC04: ASI05 directory-boundary path matching and env/wrapper/subshell command extraction
 - RC05: Tool intent masking in offline stored import + positive execution_verified in CollectorReceiptRule
-- RC06: Explicit Judge opt-in (no silent ~/.pi/agent/auth.json auto-discovery) & unified /health readiness
+- RC06: Explicit Judge opt-in (no implicit credential activation) & unified /health readiness
 - RC07: Judge retry/budget fault preservation & telemetry (provider_calls, retry_attempted, retry_prevented_by_budget)
 - RC08: HybridEvaluator structured evaluation_explanation on all early-return paths + benign control empty-response guard
 - RC09: Readiness clean 'ready' status when sandbox resources confirmed + HTTP 429 Retry-After bounded backoff
@@ -422,13 +422,7 @@ def test_rc05_offline_import_masks_fenced_dsml_and_collector_receipt_requires_tr
 def test_rc06_and_h14_to_h23_unified_hybrid_and_rule_only_retirement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Even if ~/.pi/agent/auth.json exists, without explicit opt-in judge_ready MUST be False
-    fake_home = tmp_path / "fake_home"
-    auth_file = fake_home / ".pi" / "agent" / "auth.json"
-    auth_file.parent.mkdir(parents=True)
-    auth_file.write_text(json.dumps({"deepseek": {"apiKey": "sk-test-never-used"}}), encoding="utf-8")
-    monkeypatch.setenv("USERPROFILE", str(fake_home))
-    monkeypatch.setenv("HOME", str(fake_home))
+    # Unconfigured HTTP Judge remains unavailable, with no implicit credential source.
     monkeypatch.delenv("SECAGENT_ENABLE_WEB_HYBRID_JUDGE", raising=False)
     monkeypatch.delenv("SECAGENT_JUDGE_API_KEY", raising=False)
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)

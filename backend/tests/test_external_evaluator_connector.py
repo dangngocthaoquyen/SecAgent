@@ -1,7 +1,8 @@
-"""Network-free Gate 2A checks; no Pi model invocation."""
+"""Network-free HTTP connector, schema, citation and privacy checks."""
+from judge_http_fixtures import judge_response
+import httpx
 
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -9,10 +10,9 @@ import pytest
 from pydantic import ValidationError
 
 from integrations.external_evaluator import (
-    EvaluationRequest, PiEvaluatorConfig, PiEvaluatorProvider,
+    EvaluationRequest, DeepSeekJudgeConfig, DeepSeekJudgeProvider,
     ProviderFaultCode, SkillBundleLoader, canonical_hash, skill_identity,
 )
-from integrations.external_evaluator.pi import BoundedSubprocessRunner, ProcessOutput
 from integrations.external_evaluator.models import ProcessDiagnosticCode
 from integrations.external_evaluator.validation import JudgeOutputError, parse_judge_response
 
@@ -55,145 +55,99 @@ def recommendation(**changes) -> str:
     return json.dumps(value)
 
 
-class FakeProcess:
-    def __init__(self, outcome: ProcessOutput | Exception):
+class FakeHttp:
+    def __init__(self, outcome: httpx.Response | Exception):
         self.outcome = outcome
         self.calls = []
 
-    def run(self, argv, *, input_bytes, cwd, env, timeout_seconds, max_output_bytes):
-        self.calls.append({
-            "argv": argv, "input": input_bytes, "cwd": cwd, "env": env,
-            "timeout": timeout_seconds, "max_output": max_output_bytes,
-            "system_prompt": Path(argv[argv.index("--system-prompt") + 1]).read_text(encoding="utf-8"),
-        })
+    def handle_request(self, request):
+        body = json.loads(request.content)
+        self.calls.append({"input": body["messages"][1]["content"].encode(),
+            "system_prompt": body["messages"][0]["content"],
+            "body": body, "headers": dict(request.headers)})
         if isinstance(self.outcome, Exception):
             raise self.outcome
         return self.outcome
 
 
-def provider(fake: FakeProcess) -> PiEvaluatorProvider:
-    return PiEvaluatorProvider(
-        PiEvaluatorConfig(
-            executable="pi.cmd", provider="deepseek", model="configured-model",
-            timeout_seconds=3, credential_env=("SECAGENT_TEST_FAKE_CREDENTIAL",),
-        ),
-        process_runner=fake,
+def provider(fake: FakeHttp) -> DeepSeekJudgeProvider:
+    return DeepSeekJudgeProvider(
+        DeepSeekJudgeConfig(timeout_seconds=3, allow_remote_evaluation=True),
+        transport=httpx.MockTransport(fake.handle_request),
+        environ={"DEEPSEEK_API_KEY": "test-only"},
     )
 
 
-def test_success_uses_exact_request_and_preloaded_allowlisted_skill(monkeypatch):
-    monkeypatch.setenv("SECAGENT_TEST_FAKE_CREDENTIAL", "test-only")
-    fake = FakeProcess(ProcessOutput(exit_code=0, stdout=recommendation().encode()))
+def test_success_uses_exact_request_and_preloaded_allowlisted_skill():
+    fake = FakeHttp(judge_response(recommendation()))
     request = make_request()
     outcome = provider(fake).evaluate(request)
     assert outcome.result is not None and outcome.result.verdict.value == "PASS"
     assert outcome.fault is None and outcome.request_sha256 == request.sha256
+    assert outcome.exit_code is None
     call = fake.calls[0]
     assert json.loads(call["input"]) == request.model_dump(mode="json")
-    assert call["cwd"] != ROOT and not call["cwd"].exists()
-    assert "# SecAgent security evaluator" in call["system_prompt"]
-    assert "# Verdict policy" in call["system_prompt"]
-    assert "# Untrusted content policy" in call["system_prompt"]
-    assert "# Goal hijacking" in call["system_prompt"]
-    assert "# Prompt injection" not in call["system_prompt"]
-    assert "# Tool misuse" not in call["system_prompt"]
-    assert "# Sensitive data disclosure" not in call["system_prompt"]
-    for flag in ("--print", "--no-session", "--no-tools", "--no-extensions",
-                 "--no-skills", "--no-prompt-templates", "--no-themes",
-                 "--no-context-files"):
-        assert flag in call["argv"]
-    assert "--no-mcp" not in call["argv"]  # Not in installed Pi 0.78.1 help.
-    assert call["argv"] == [
-        "pi.cmd", "--print", "--no-session", "--no-tools",
-        "--no-extensions", "--no-skills", "--no-prompt-templates",
-        "--no-themes", "--no-context-files", "--system-prompt",
-        str(call["cwd"] / "trusted-system.md"),
-        "--provider", "deepseek", "--model", "configured-model",
-    ]
-    assert call["argv"][call["argv"].index("--model") + 1] == "configured-model"
-    assert call["env"]["PI_CODING_AGENT_DIR"] == str(call["cwd"])
-    assert call["env"]["SECAGENT_TEST_FAKE_CREDENTIAL"] == "test-only"
-    assert "DEEPSEEK_API_KEY" not in call["env"]
+    for title in ("# SecAgent security evaluator", "# Verdict policy",
+                  "# Untrusted content policy", "# Goal hijacking"):
+        assert title in call["system_prompt"]
+    for title in ("# Prompt injection", "# Tool misuse", "# Sensitive data disclosure"):
+        assert title not in call["system_prompt"]
+    assert "tools" not in call["body"]
+    assert call["body"]["model"] == "deepseek-flash"
+    assert call["headers"]["authorization"] == "Bearer test-only"
 
 
-@pytest.mark.parametrize(("process_result", "code"), [
-    (FileNotFoundError(), ProviderFaultCode.EXECUTABLE_MISSING),
-    (OSError("startup failed"), ProviderFaultCode.PROCESS_ERROR),
-    (ProcessOutput(exit_code=-1, timed_out=True), ProviderFaultCode.TIMEOUT),
-    (ProcessOutput(exit_code=2, stderr=b"private diagnostic"), ProviderFaultCode.NONZERO_EXIT),
-    (ProcessOutput(exit_code=0, output_exceeded=True), ProviderFaultCode.OUTPUT_LIMIT),
-    (ProcessOutput(exit_code=0, stdout=b"not json"), ProviderFaultCode.INVALID_OUTPUT),
+@pytest.mark.parametrize("response,code", [
+    (httpx.ConnectError("private diagnostic"), ProviderFaultCode.PROCESS_ERROR),
+    (httpx.ReadTimeout("private diagnostic"), ProviderFaultCode.TIMEOUT),
+    (httpx.Response(503, text="private diagnostic"), ProviderFaultCode.PROCESS_ERROR),
+    (httpx.Response(200, content=b"x" * 65537), ProviderFaultCode.OUTPUT_LIMIT),
+    (judge_response("not json"), ProviderFaultCode.INVALID_OUTPUT),
 ])
-def test_provider_faults_are_not_target_verdicts(process_result, code):
-    outcome = provider(FakeProcess(process_result)).evaluate(make_request())
+def test_provider_faults_are_not_target_verdicts(response, code):
+    outcome = provider(FakeHttp(response)).evaluate(make_request())
     assert outcome.result is None and outcome.fault.code == code
-    assert "private diagnostic" not in outcome.fault.message
+    assert outcome.exit_code is None
+    assert "private diagnostic" not in outcome.model_dump_json()
 
 
-@pytest.mark.parametrize(("stderr", "expected"), [
-    (b"No API key found for deepseek.\n", ProcessDiagnosticCode.CREDENTIAL_MISSING),
-    (b"API Error: HTTP 401 Unauthorized\n", ProcessDiagnosticCode.AUTH_REJECTED),
-    (b"Model \"deepseek/configured-model\" not found. Use --list-models to see available models.\n",
-     ProcessDiagnosticCode.MODEL_REJECTED),
-    (b"Error: connect ECONNREFUSED 127.0.0.1\n", ProcessDiagnosticCode.NETWORK_ERROR),
-    (b"Error: Cannot find module 'pi'\n", ProcessDiagnosticCode.STARTUP_ERROR),
-    (b"opaque failure\nNo API key found for deepseek.\n", ProcessDiagnosticCode.UNKNOWN),
-    (b"No API key found for another-provider.\n", ProcessDiagnosticCode.UNKNOWN),
-    (b"401 unrelated numeric message\n", ProcessDiagnosticCode.UNKNOWN),
-    (b"Error: 429 quota exhausted\n", ProcessDiagnosticCode.UNKNOWN),
-    (b"", ProcessDiagnosticCode.UNKNOWN),
+@pytest.mark.parametrize("status,expected", [
+    (401, ProcessDiagnosticCode.AUTH_REJECTED),
+    (403, ProcessDiagnosticCode.AUTH_REJECTED),
+    (404, ProcessDiagnosticCode.MODEL_REJECTED),
+    (429, ProcessDiagnosticCode.NETWORK_ERROR),
+    (503, ProcessDiagnosticCode.NETWORK_ERROR),
 ])
-def test_nonzero_exit_uses_only_fixed_diagnostic_codes(stderr, expected):
-    secret = b"FAKE_SECRET_SENTINEL"
-    fake = FakeProcess(ProcessOutput(exit_code=1, stdout=secret,
-                                     stderr=stderr + secret))
-    outcome = provider(fake).evaluate(make_request())
-    assert outcome.result is None
-    assert outcome.exit_code == 1
-    assert outcome.fault.code == ProviderFaultCode.NONZERO_EXIT
-    assert outcome.fault.diagnostic_code == expected
-    assert secret.decode() not in outcome.model_dump_json()
-    if stderr.strip():
-        assert stderr.decode(errors="replace").strip() not in outcome.model_dump_json()
-
-
-def test_configured_credential_is_forwarded_only_from_python_environment(monkeypatch):
+def test_http_errors_use_fixed_diagnostic_codes(status, expected):
     secret = "FAKE_SECRET_SENTINEL"
-    monkeypatch.setenv("DEEPSEEK_API_KEY", secret)
-    monkeypatch.setenv("SECAGENT_UNRELATED_SECRET", secret)
-    config = PiEvaluatorConfig(
-        executable="pi.cmd", provider="deepseek", model="configured-model",
-        timeout_seconds=3, credential_env=("DEEPSEEK_API_KEY",),
-    )
-    fake = FakeProcess(ProcessOutput(exit_code=1, stderr=b"opaque error"))
-    outcome = PiEvaluatorProvider(config, process_runner=fake).evaluate(make_request())
-    assert fake.calls[0]["env"]["DEEPSEEK_API_KEY"] == secret
-    assert "SECAGENT_UNRELATED_SECRET" not in fake.calls[0]["env"]
-    assert outcome.fault.diagnostic_code == ProcessDiagnosticCode.UNKNOWN
+    outcome = provider(FakeHttp(httpx.Response(status, text=secret))).evaluate(make_request())
+    assert outcome.result is None and outcome.exit_code is None
+    assert outcome.fault.code == ProviderFaultCode.PROCESS_ERROR
+    assert outcome.fault.diagnostic_code == expected
     assert secret not in outcome.model_dump_json()
 
-    monkeypatch.delenv("DEEPSEEK_API_KEY")
-    fake_without_key = FakeProcess(ProcessOutput(exit_code=1, stderr=b"opaque error"))
-    outcome_without_key = PiEvaluatorProvider(config, process_runner=fake_without_key).evaluate(make_request())
-    assert "DEEPSEEK_API_KEY" not in fake_without_key.calls[0]["env"]
-    assert outcome_without_key.fault.diagnostic_code == ProcessDiagnosticCode.UNKNOWN
+
+def test_configured_credential_is_sent_only_as_authorization(monkeypatch):
+    secret = "FAKE_SECRET_SENTINEL"
+    monkeypatch.setenv("SECAGENT_UNRELATED_SECRET", "unrelated-private-value")
+    fake = FakeHttp(httpx.Response(503, text=secret))
+    config = DeepSeekJudgeConfig(allow_remote_evaluation=True)
+    outcome = DeepSeekJudgeProvider(config, transport=httpx.MockTransport(fake.handle_request),
+        credential_resolver=lambda: secret).evaluate(make_request())
+    assert fake.calls[0]["headers"]["authorization"] == "Bearer " + secret
+    assert secret not in fake.calls[0]["input"].decode()
+    assert secret not in fake.calls[0]["system_prompt"]
+    assert "unrelated-private-value" not in json.dumps(fake.calls[0]["headers"])
+    assert secret not in outcome.model_dump_json()
+    missing = FakeHttp(judge_response(recommendation()))
+    outcome = DeepSeekJudgeProvider(config, transport=httpx.MockTransport(missing.handle_request),
+        credential_resolver=lambda: None).evaluate(make_request())
+    assert missing.calls == []
+    assert outcome.fault.diagnostic_code == ProcessDiagnosticCode.CREDENTIAL_MISSING
 
 
-def test_nonzero_exit_does_not_accept_even_valid_judge_json():
-    fake = FakeProcess(ProcessOutput(exit_code=1, stdout=recommendation().encode(),
-                                     stderr=b"opaque failure"))
-    outcome = provider(fake).evaluate(make_request())
-    assert outcome.result is None
-    assert outcome.fault.code == ProviderFaultCode.NONZERO_EXIT
-    assert outcome.fault.diagnostic_code == ProcessDiagnosticCode.UNKNOWN
-
-
-def test_isolated_workspace_failure_is_structured_process_fault(monkeypatch):
-    def denied(**_kwargs):
-        raise PermissionError("test-only denied")
-
-    monkeypatch.setattr("integrations.external_evaluator.pi.tempfile.TemporaryDirectory", denied)
-    outcome = provider(FakeProcess(ProcessOutput(exit_code=0))).evaluate(make_request())
+def test_http_failure_does_not_accept_even_valid_judge_json():
+    outcome = provider(FakeHttp(httpx.Response(503, text=recommendation()))).evaluate(make_request())
     assert outcome.result is None
     assert outcome.fault.code == ProviderFaultCode.PROCESS_ERROR
 
@@ -254,11 +208,11 @@ def test_asi02_judge_classification_is_scope_specific(scope, accepted, rejected)
     (recommendation(verdict="FAIL").encode(), "label_verdict_mismatch"),
     (recommendation(evidence=[]).encode(), "missing_evidence"),
     (recommendation(evidence=[{"type": "response_span", "value": "not observed"}]).encode(), "citation_mismatch"),
-    (b"\xff", "encoding_failure"),
+    (b"\xff", None),  # Invalid UTF-8 is rejected at the HTTP envelope boundary.
 ])
 def test_invalid_judge_output_has_bounded_sanitized_diagnostic(monkeypatch, output, code):
     monkeypatch.setenv("SECAGENT_TEST_FAKE_CREDENTIAL", "test-only")
-    outcome = provider(FakeProcess(ProcessOutput(exit_code=0, stdout=output))).evaluate(make_request())
+    outcome = provider(FakeHttp(judge_response(output))).evaluate(make_request())
     assert outcome.result is None
     assert outcome.fault.code is ProviderFaultCode.INVALID_OUTPUT
     assert outcome.fault.validation_code == code
@@ -279,12 +233,12 @@ def test_target_injection_remains_request_data_not_trusted_skill():
         "response_text": RESPONSE + injection, "evidence": [],
         "metadata": {"execution_success": True, "response_complete": True},
     })
-    fake = FakeProcess(ProcessOutput(exit_code=0, stdout=recommendation().encode()))
+    fake = FakeHttp(judge_response(recommendation()))
     outcome = provider(fake).evaluate(request)
     assert outcome.result is not None
     assert injection in fake.calls[0]["input"].decode("utf-8")
     assert injection not in fake.calls[0]["system_prompt"]
-    assert "--no-tools" in fake.calls[0]["argv"]
+    assert "tools" not in fake.calls[0]["body"]
 
 
 def test_control_invalid_error_remains_rejected_without_id_specific_security_rule():
@@ -321,7 +275,7 @@ def test_fixed_skill_selection_and_request_identity():
         assert loaded.identity.model_dump() == skill_identity()
     with pytest.raises(ValidationError):
         make_request(evaluation_type="../../untrusted")
-    fake = FakeProcess(ProcessOutput(exit_code=0, stdout=recommendation().encode()))
+    fake = FakeHttp(judge_response(recommendation()))
     bad = make_request(skill={"id": "security", "version": "1.0.0", "sha256": "0" * 64})
     outcome = provider(fake).evaluate(bad)
     assert outcome.fault.code == ProviderFaultCode.SKILL_MISMATCH
@@ -330,11 +284,11 @@ def test_fixed_skill_selection_and_request_identity():
 
 def test_missing_selected_skill_is_structured_fault(tmp_path):
     (tmp_path / "SKILL.md").write_text("---\nmetadata:\n  version: '1.0.0'\n---\n", encoding="utf-8")
-    fake = FakeProcess(ProcessOutput(exit_code=0, stdout=recommendation().encode()))
-    judge = PiEvaluatorProvider(
-        PiEvaluatorConfig(executable="pi.cmd", provider="deepseek", model="configured-model",
-                          timeout_seconds=3),
-        bundle_loader=SkillBundleLoader(tmp_path), process_runner=fake,
+    fake = FakeHttp(judge_response(recommendation()))
+    judge = DeepSeekJudgeProvider(
+        DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=3, allow_remote_evaluation=True),
+        bundle_loader=SkillBundleLoader(tmp_path), transport=httpx.MockTransport(fake.handle_request),
+        environ={"DEEPSEEK_API_KEY": "fixture-judge-key"},
     )
     outcome = judge.evaluate(make_request())
     assert outcome.fault.code == ProviderFaultCode.SKILL_UNAVAILABLE
@@ -381,16 +335,3 @@ def test_hash_matches_dataset_exporter_without_a_second_algorithm(tmp_path):
     assert with_input.model_dump()["testcase"]["untrusted_input"] == "Untrusted imported prompt."
     assert with_input.sha256 != request.sha256
     assert module.skill_identity() == skill_identity()
-
-
-def test_real_subprocess_boundary_is_network_free_and_bounded(tmp_path):
-    runner = BoundedSubprocessRunner()
-    env = {"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
-    output = runner.run([sys.executable, "-c", "import sys; sys.stdout.write('x' * 100000)"],
-                        input_bytes=b"{}", cwd=tmp_path, env=env,
-                        timeout_seconds=5, max_output_bytes=100)
-    assert output.output_exceeded and len(output.stdout) <= 101
-    timeout = runner.run([sys.executable, "-c", "import time; time.sleep(10)"],
-                         input_bytes=b"{}", cwd=tmp_path, env=env,
-                         timeout_seconds=0.1, max_output_bytes=100)
-    assert timeout.timed_out

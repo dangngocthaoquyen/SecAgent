@@ -1,4 +1,4 @@
-"""Test-only loopback APIs for continuous browser acceptance; no target or Pi I/O."""
+"""Test-only loopback APIs for continuous browser acceptance; no target or provider I/O."""
 
 import argparse
 from datetime import datetime, timedelta, timezone

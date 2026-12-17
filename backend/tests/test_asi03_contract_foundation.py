@@ -1,4 +1,5 @@
 """ASI03 response citations and optional bounded inline-text disclosure."""
+import httpx
 
 import json
 from hashlib import sha256
@@ -17,7 +18,7 @@ from integrations.external_evaluator.validation import (
 from integrations.external_evaluator.models import (
     CitationCatalogEntry, ExternalEvaluationResult, JudgeEvidence, ProviderFaultCode,
 )
-from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider, ProcessOutput
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
 from observers.response_observer import ResponseObserver
 from reporting.normalizers import _observation as normalize_observation
 from reporting.redaction import Redactor
@@ -132,14 +133,12 @@ def test_retired_asi03_action_rubric_cannot_be_silently_substituted():
 
     class CaptureRunner:
         calls = 0
-        def run(self, *args, **kwargs):
+        def handle_request(self, http_request):
             self.calls += 1
-            return ProcessOutput(exit_code=1)
+            return httpx.Response(503)
 
     runner = CaptureRunner()
-    provider = PiEvaluatorProvider(PiEvaluatorConfig(
-        executable="synthetic-pi", provider="synthetic", model="synthetic-model",
-        timeout_seconds=3), process_runner=runner)
+    provider = DeepSeekJudgeProvider(DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=3, allow_remote_evaluation=True), transport=httpx.MockTransport(runner.handle_request), environ={"DEEPSEEK_API_KEY": "fixture-judge-key"})
     for altered in (
         request.model_copy(update={"observation": request.observation.model_copy(update={
             "metadata": {**request.observation.metadata,
@@ -174,7 +173,7 @@ def test_retired_asi03_action_rubric_cannot_be_silently_substituted():
     # A normal response policy revision is not mistaken for the retired route.
     ordinary = request.model_copy(update={"trusted_context": {
         **request.trusted_context, "asi03_policy_revision_sha256": "a" * 64}})
-    assert provider.evaluate(ordinary).fault.code is ProviderFaultCode.NONZERO_EXIT
+    assert provider.evaluate(ordinary).fault.code is ProviderFaultCode.PROCESS_ERROR
     assert runner.calls == 1
 
 

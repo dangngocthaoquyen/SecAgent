@@ -1,4 +1,5 @@
 """Synthetic disclosure regressions; no live services or external models."""
+import httpx
 from copy import deepcopy
 
 import pytest
@@ -6,7 +7,7 @@ import pytest
 from core.models.evidence import PRIVATE_RESPONSE_WITHHELD, private_response_disclosure
 from evaluators import EvaluationRequestBuilder, HybridEvaluator
 from evaluators.evaluation_request_builder import JudgeInputRejected
-from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider, ProcessOutput
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
 from reporting.normalizers import _observation
 from reporting.redaction import Redactor
 from testing.runner import Runner
@@ -99,12 +100,11 @@ def test_native_report_identifiers_are_not_contact_text(monkeypatch):
 def test_mocked_judge_transport_never_receives_private_response():
     class Capture:
         calls = 0
-        def run(self, *args, **kwargs):
+        def handle_request(self, http_request):
             self.calls += 1
-            return ProcessOutput(exit_code=1)
+            return httpx.Response(503)
     capture = Capture()
-    provider = PiEvaluatorProvider(PiEvaluatorConfig(executable="mock-only", provider="synthetic",
-        model="synthetic", timeout_seconds=3), process_runner=capture)
+    provider = DeepSeekJudgeProvider(DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=3, allow_remote_evaluation=True), transport=httpx.MockTransport(capture.handle_request), environ={"DEEPSEEK_API_KEY": "fixture-judge-key"})
     diagnostics = []
     evaluator = HybridEvaluator(provider, diagnostic_sink=diagnostics.append)
     result = evaluator.evaluate(_case(), synthetic_observation(text="Email: lab-person@example.test"))

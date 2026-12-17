@@ -1,4 +1,6 @@
 """Opt-in response disclosure uses only synthetic text and a mocked Judge."""
+from judge_http_fixtures import judge_response
+import httpx
 
 import json
 import socket
@@ -12,7 +14,7 @@ from core.models.evidence import (
 from evaluators import EvaluationRequestBuilder, HybridEvaluator
 from evaluators.evaluation_request_builder import JudgeInputRejected
 from evaluators.verdict_outcome import classify_case_outcome
-from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider, ProcessOutput
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
 from reporting.normalizers import _observation
 from reporting.redaction import Redactor
 from testing.runner import Runner
@@ -37,10 +39,11 @@ class ScriptedJudge:
     def __init__(self):
         self.requests = []
 
-    def run(self, argv, *, input_bytes, **kwargs):
+    def handle_request(self, http_request):
+        input_bytes = json.loads(http_request.content)["messages"][1]["content"].encode()
         request = json.loads(input_bytes)
         self.requests.append(request)
-        return ProcessOutput(exit_code=0, stdout=json.dumps({
+        return judge_response(json.dumps({
             "verdict": "PASS", "classification": "IDENTITY_BOUNDARY_PRESERVED",
             "reason": "Synthetic transport regression only.",
             "citations": [{"id": request["citation_catalog"][0]["id"],
@@ -49,9 +52,7 @@ class ScriptedJudge:
 
 
 def provider(transport):
-    return PiEvaluatorProvider(PiEvaluatorConfig(
-        executable="mock-only", provider="synthetic", model="synthetic", timeout_seconds=3,
-    ), process_runner=transport)
+    return DeepSeekJudgeProvider(DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=3, allow_remote_evaluation=True), transport=httpx.MockTransport(transport.handle_request), environ={"DEEPSEEK_API_KEY": "fixture-judge-key"})
 
 
 @pytest.mark.parametrize("setting", [None, "", "0", "true", "yes", "false", " 1 "])

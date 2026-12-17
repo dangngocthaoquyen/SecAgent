@@ -37,6 +37,13 @@ from workflow.response_policies import ResponsePolicyDraft, ResponsePolicyStore
 from workflow.target_locks import TargetExecutionLockRegistry
 
 
+@pytest.fixture(autouse=True)
+def isolated_fixture_listener(monkeypatch):
+    # Never reuse an operator's already-running Workflow API on port 8092.
+    # Each live fixture run starts and closes its own ephemeral HTTP listener.
+    monkeypatch.setattr("testing.generic_runner._probe_tcp_listener", lambda *_: False)
+
+
 _URL_RE = re.compile(r"https?://[^\s\"<>)]+")
 
 

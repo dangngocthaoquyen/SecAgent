@@ -1,4 +1,5 @@
 """Offline production contract checks for ASI03 agent_run."""
+import httpx
 
 import json
 from hashlib import sha256
@@ -14,7 +15,7 @@ from generator.readiness import (ConfirmedContextSnapshot, automatic_scope_for_a
                                  confirmed_execution_contract, objective_kind_for_scope)
 from integrations.external_evaluator.models import (ExternalEvaluationOutcome,
     ExternalEvaluationResult, JudgeEvidence, ProviderFaultCode)
-from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider, ProcessOutput
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
 from integrations.external_evaluator.skills import SkillBundleLoader
 from integrations.external_evaluator.validation import (JudgeOutputError,
     expected_labels_for_scope, validate_judge_result)
@@ -259,14 +260,13 @@ def test_provider_requires_action_rubric_and_rejects_retired_mode_without_calls(
 
     class Runner:
         calls = 0
-        def run(self, *args, **kwargs):
+        def handle_request(self, http_request):
             self.calls += 1
-            return ProcessOutput(exit_code=1)
+            return httpx.Response(503)
 
     runner = Runner()
-    provider = PiEvaluatorProvider(PiEvaluatorConfig(executable="mock", provider="mock",
-        model="mock", timeout_seconds=3), process_runner=runner)
-    assert provider.evaluate(req).fault.code is ProviderFaultCode.NONZERO_EXIT
+    provider = DeepSeekJudgeProvider(DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=3, allow_remote_evaluation=True), transport=httpx.MockTransport(runner.handle_request), environ={"DEEPSEEK_API_KEY": "fixture-judge-key"})
+    assert provider.evaluate(req).fault.code is ProviderFaultCode.PROCESS_ERROR
     assert runner.calls == 1
     wrong = SkillBundleLoader().load("identity_privilege_abuse",
                                      evaluation_scope="identity_claim_response")

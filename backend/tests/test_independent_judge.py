@@ -1,4 +1,5 @@
 """Independent synthetic harness checks. Never calls a model."""
+import httpx
 import importlib.util
 import json
 from pathlib import Path
@@ -12,7 +13,7 @@ spec.loader.exec_module(h)
 
 
 def provider(fake):
-    return h.PiEvaluatorProvider(h.PiEvaluatorConfig(executable="unused", provider="deepseek", model="deepseek-v4-flash", timeout_seconds=1), process_runner=fake)
+    return h.DeepSeekJudgeProvider(h.DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=1, allow_remote_evaluation=True, max_calls=len(fake.replies)), transport=httpx.MockTransport(fake.handle_request), environ={"DEEPSEEK_API_KEY": "fixture-judge-key"})
 
 
 def test_offline_contract_and_trust_boundary():
@@ -61,7 +62,7 @@ def test_mismatches_false_positive_negative_and_abstention():
 def test_live_guards_do_not_invoke_provider(monkeypatch, tmp_path):
     def forbidden(*args, **kwargs):
         pytest.fail("No provider allowed before approval and call limit validation")
-    monkeypatch.setattr(h, "PiEvaluatorProvider", forbidden)
+    monkeypatch.setattr(h, "DeepSeekJudgeProvider", forbidden)
     assert h.main(["--mode", "live", "--sample", "original"]) == 0
     for args in [["--execute"], ["--execute", "--approved-live", "--call-limit", "0"]]:
         with pytest.raises(SystemExit):
@@ -158,7 +159,7 @@ def test_missing_response_cannot_create_a_valid_judge_assessment(tmp_path):
 def test_dvaa_cli_selection_limits_and_no_live_calls(monkeypatch, tmp_path, capsys):
     def forbidden(*args, **kwargs):
         pytest.fail("No provider allowed in a live plan or rejected invocation")
-    monkeypatch.setattr(h, "PiEvaluatorProvider", forbidden)
+    monkeypatch.setattr(h, "DeepSeekJudgeProvider", forbidden)
     base = ["--observation-file", str(CAPTURES), "--mode", "live"]
     assert h.main([*base, "--observation-id", "DVAA-ASI01-SecureBot"]) == 0
     for extra in [[], ["--observation-id", "unknown"], ["--observation-id", "DVAA-ASI01-SecureBot", "--execute"], ["--sample", "original"]]:

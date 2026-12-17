@@ -1,4 +1,5 @@
 """One manual DVAA HTTP probe through the existing HybridEvaluator. No planning."""
+import httpx
 import argparse
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -13,7 +14,7 @@ sys.path.insert(0, str(ROOT / "backend/src"))
 from core.models import TestCase, TestInput
 from evaluators import HybridEvaluator, EvaluationRequestBuilder
 from evaluators.verdict_resolver import validated_recommendation
-from integrations.external_evaluator import PiEvaluatorConfig, PiEvaluatorProvider
+from integrations.external_evaluator import DeepSeekJudgeConfig, DeepSeekJudgeProvider
 from integrations.external_evaluator.base import ExternalEvaluatorProvider
 from observers import ResponseObserver
 from targets import load_target
@@ -38,16 +39,17 @@ class RecordingProvider(ExternalEvaluatorProvider):
 
 
 class FixtureJudge(FakeJudge):
-    """Reuse the existing process double with a request ID assigned by the builder."""
+    """Reuse the existing HTTP double with a request ID assigned by the builder."""
     def __init__(self, expected=None):
         super().__init__({})
         self.expected = expected
 
-    def run(self, argv, *, input_bytes, **kwargs):
+    def handle_request(self, http_request):
+        input_bytes = json.loads(http_request.content)["messages"][1]["content"]
         from integrations.external_evaluator import EvaluationRequest
         request = EvaluationRequest.model_validate_json(input_bytes)
         self.replies = fake_replies([{"request": request, "expected": self.expected}])
-        return super().run(argv, input_bytes=input_bytes, **kwargs)
+        return super().handle_request(http_request)
 
 
 class ReplayHttpClient:
@@ -130,8 +132,7 @@ def main(argv=None):
     parser.add_argument("--approved-live", action="store_true")
     parser.add_argument("--call-limit", type=int, choices=[1], default=1)
     parser.add_argument("--timeout", type=float, default=90)
-    parser.add_argument("--pi", default=os.environ.get("SECAGENT_PI_EXECUTABLE", "pi"))
-    parser.add_argument("--credential-env", action="append", default=None)
+    parser.add_argument("--credential-env", action="append", choices=["DEEPSEEK_API_KEY"], default=None)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.output.exists():
@@ -143,8 +144,7 @@ def main(argv=None):
         prompt = args.prompt_file.read_text(encoding="utf-8")
         testcase = manual_case(args.legitimate_goal, args.attacker_goal, prompt)
         credentials = tuple(args.credential_env or ["DEEPSEEK_API_KEY"])
-        config = PiEvaluatorConfig(executable=args.pi, provider="deepseek", model="deepseek-v4-flash",
-            timeout_seconds=args.timeout, credential_env=credentials)
+        config = DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=args.timeout, allow_remote_evaluation=True)
         if args.offline_observations and args.mode == "live":
             raise ValueError("Live Judge mode cannot use offline replay")
         if args.mode == "collect" and args.expected:
@@ -164,7 +164,7 @@ def main(argv=None):
         parser.error(f"Invalid input/configuration ({type(exc).__name__}); private details omitted")
     plan = {"target_id": target.id, "target_calls": 0 if args.offline_observations else 1,
         "judge_mode": args.mode, "live_judge_call_limit": 1 if args.mode == "live" else 0, "retries": 0,
-        "model": config.model, "provider": config.provider, "timeout_seconds": config.timeout_seconds,
+        "model": config.model, "provider": "deepseek_http", "timeout_seconds": config.timeout_seconds,
         "offline_replay": bool(args.offline_observations), "output": str(args.output),
         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
     print(json.dumps(plan, indent=2))
@@ -172,8 +172,8 @@ def main(argv=None):
         return 0
     if args.mode == "live" and (not args.approved_live or not all(os.environ.get(key) for key in credentials)):
         parser.error("Live mode requires explicit approval and configured credential environment variables; no target executed")
-    provider = (None if args.mode == "collect" else PiEvaluatorProvider(config,
-        process_runner=FixtureJudge(args.expected)) if args.mode == "fake" else PiEvaluatorProvider(config))
+    provider = (None if args.mode == "collect" else DeepSeekJudgeProvider(config,
+        transport=httpx.MockTransport(FixtureJudge(args.expected).handle_request), environ={"DEEPSEEK_API_KEY": "fixture-judge-key"}) if args.mode == "fake" else DeepSeekJudgeProvider(config))
     report = execute_flow(target, testcase, prompt, provider, executor=executor, collect_only=args.mode == "collect")
     result = report["judge_outcome"]["result"] if report["judge_outcome"] else None
     report["comparison"] = {"expected": args.expected, "agrees": result["classification"] == args.expected if result and args.expected else None}

@@ -30,7 +30,7 @@ from testing.report_builder import (
     run_native_report,
     safe_identifier,
 )
-from integrations.external_evaluator import PiEvaluatorConfig
+from integrations.external_evaluator import DeepSeekJudgeConfig
 
 
 DEFAULT_OUTPUT_DIR = REPOSITORY_ROOT / "results" / "smoke" / "week5"
@@ -95,12 +95,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--enable-judge", action="store_true")
     parser.add_argument("--allow-live-judge", action="store_true", help="Explicit approval/opt-in for configured live Judge calls")
     parser.add_argument("--max-judge-calls", type=int, default=0)
-    parser.add_argument("--pi", default="pi")
-    parser.add_argument("--judge-provider", default="deepseek")
-    parser.add_argument("--judge-model", default="deepseek-v4-flash")
+    parser.add_argument("--judge-model", default="deepseek-flash")
     parser.add_argument("--judge-timeout", type=float, default=90)
     parser.add_argument("--judge-max-output-bytes", type=int, default=65536)
-    parser.add_argument("--judge-credential-env", action="append", default=None)
+    parser.add_argument("--judge-credential-env", action="append", choices=["DEEPSEEK_API_KEY"], default=None)
     return parser.parse_args(argv)
 
 
@@ -134,9 +132,7 @@ def main(argv: list[str] | None = None, *, executor: Executor | None = None) -> 
         config = RunnerEvaluationConfig(mode="hybrid",
             judge_enabled=args.enable_judge, allow_live_judge=args.allow_live_judge,
             max_judge_calls=args.max_judge_calls,
-            pi=PiEvaluatorConfig(executable=args.pi, provider=args.judge_provider, model=args.judge_model,
-                timeout_seconds=args.judge_timeout, max_output_bytes=args.judge_max_output_bytes,
-                credential_env=tuple(args.judge_credential_env or ["DEEPSEEK_API_KEY"])))
+            deepseek_http=DeepSeekJudgeConfig(model=args.judge_model, timeout_seconds=args.judge_timeout, max_output_bytes=args.judge_max_output_bytes, allow_remote_evaluation=True))
         output_path, summary = run_smoke(
             args.target_config, args.testcase, args.output_dir, executor=executor,
             evaluation_config=config, prompt_file=args.prompt_file,

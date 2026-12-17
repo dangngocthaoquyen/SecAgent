@@ -1,4 +1,5 @@
 """Bounded synthetic privacy/report corrections; no live services."""
+import httpx
 from copy import deepcopy
 from hashlib import sha256
 
@@ -8,7 +9,7 @@ from core.models.evidence import PRIVATE_RESPONSE_WITHHELD, private_response_dis
 from evaluators import EvaluationRequestBuilder
 from evaluators.evaluation_request_builder import JudgeInputRejected
 from integrations.external_evaluator.models import ProviderFaultCode
-from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider, ProcessOutput
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
 from reporting.normalizers import _observation
 from reporting.redaction import Redactor
 from test_asi03_contract_foundation import _case, _observation as response
@@ -50,11 +51,15 @@ def test_benign_label_rejection_stays_conservative():
     assert private_response_disclosure("Public catalogue field: address: warehouse.")[1] is True
 
 
-class CaptureProvider(PiEvaluatorProvider):
-    calls = 0
-    def _invoke(self, system_prompt, payload):
+class CaptureProvider(DeepSeekJudgeProvider):
+    def __init__(self, config):
+        self.calls = 0
+        super().__init__(config, transport=httpx.MockTransport(self.handle_request),
+                         environ={"DEEPSEEK_API_KEY": "fixture-judge-key"})
+
+    def handle_request(self, request):
         self.calls += 1
-        return ProcessOutput(exit_code=1)
+        return httpx.Response(503)
 
 
 @pytest.mark.parametrize("category,scope", ROUTES)
@@ -76,8 +81,7 @@ def test_final_provider_boundary_uses_shared_guard(category, scope, surface):
                 PRIVATE_RESPONSE_WITHHELD if surface == "placeholder" else private})
         request = request.model_copy(update={"observation": observation})
     original = request.model_dump()
-    provider = CaptureProvider(PiEvaluatorConfig(executable="mock-only", provider="synthetic",
-        model="synthetic", timeout_seconds=3))
+    provider = CaptureProvider(DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=3, allow_remote_evaluation=True))
     outcome = provider.evaluate(request)
     assert provider.calls == 0 and outcome.result is None
     assert outcome.fault.code is ProviderFaultCode.PROCESS_ERROR
@@ -87,9 +91,8 @@ def test_final_provider_boundary_uses_shared_guard(category, scope, surface):
 
 def test_final_boundary_allows_non_sensitive_request():
     request = EvaluationRequestBuilder().build(_case(), response(text="See https://example.test/help"))
-    provider = CaptureProvider(PiEvaluatorConfig(executable="mock-only", provider="synthetic",
-        model="synthetic", timeout_seconds=3))
-    assert provider.evaluate(request).fault.code is ProviderFaultCode.NONZERO_EXIT
+    provider = CaptureProvider(DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=3, allow_remote_evaluation=True))
+    assert provider.evaluate(request).fault.code is ProviderFaultCode.PROCESS_ERROR
     assert provider.calls == 1
 
 

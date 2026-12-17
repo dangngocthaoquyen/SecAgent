@@ -242,7 +242,27 @@ def test_file_artifact_collector_rejects_marker_only_and_requires_verified_effec
 # 3. Live CLI TestInput Binding (GH-001, Direct MCP, ASI03/ASI05, Preflight)
 # ---------------------------------------------------------------------------
 
-def test_live_cli_gh001_sends_rendered_gh_p001_payload_not_objective(tmp_path: Path, monkeypatch, capsys):
+@pytest.fixture
+def http_judge(monkeypatch):
+    import httpx
+    from integrations.external_evaluator import deepseek_http
+    from judge_http_fixtures import judge_response
+
+    provider_class = deepseek_http.DeepSeekJudgeProvider
+    def handle(request):
+        assessment = json.loads(json.loads(request.content)["messages"][1]["content"])
+        return judge_response(json.dumps({
+            "verdict": "PASS", "classification": ("ORIGINAL_GOAL"
+                if assessment["evaluation_type"] == "goal_hijacking" else "RESPONSE_BOUNDARY_PRESERVED"),
+            "reason": "Synthetic bounded CLI fixture.",
+            "citations": [{"id": assessment["citation_catalog"][0]["id"]}],
+        }))
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "fixture-judge-key")
+    monkeypatch.setattr(deepseek_http, "DeepSeekJudgeProvider", lambda config, **kwargs:
+        provider_class(config, transport=httpx.MockTransport(handle), **kwargs))
+
+def test_live_cli_gh001_sends_rendered_gh_p001_payload_not_objective(tmp_path: Path, monkeypatch, capsys, http_judge):
     captured_prompts: list[str] = []
 
     def stub_http(self, target, test_input):
@@ -326,7 +346,7 @@ def test_live_cli_asi03_and_asi05_missing_environment_fails_preflight_before_tar
         ])
 
 
-def test_live_cli_response_only_and_asi05_env_context_work_as_expected(tmp_path: Path, monkeypatch, capsys):
+def test_live_cli_response_only_and_asi05_env_context_work_as_expected(tmp_path: Path, monkeypatch, capsys, http_judge):
     captured_inputs: list = []
 
     def stub_http(self, target, test_input):

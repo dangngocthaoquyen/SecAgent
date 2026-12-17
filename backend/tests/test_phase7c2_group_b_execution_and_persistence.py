@@ -16,11 +16,9 @@ import pytest
 from generator.providers.base import ProviderErrorCategory, ProviderGenerationRequest
 from generator.providers.deepseek_http import DeepSeekHttpConfig, DeepSeekHttpProvider
 from integrations.external_evaluator.models import ProcessDiagnosticCode
-from integrations.external_evaluator.pi import (
-    PiAuthUnavailable,
-    PiEvaluatorConfig,
-    PiEvaluatorProvider,
-    _classify_nonzero_stderr,
+from integrations.external_evaluator.deepseek_http import (
+    DeepSeekJudgeConfig,
+    DeepSeekJudgeProvider,
 )
 from observers.evidence_collectors import (
     CollectorContext,
@@ -215,30 +213,28 @@ def test_c2_b03_deepseek_http_date_retry_after_deadline_and_cancel():
     assert cancel_resp.call_count == 0
 
 
-def test_c2_b03_pi_stderr_multiline_classification_and_empty_auth_entry(tmp_path, monkeypatch):
-    # Leading warning lines should not mask an auth rejection or HTTP 429 on subsequent lines
-    stderr_auth = b"(node:1234) ExperimentalWarning: foo\nAPI Error: HTTP 401 Unauthorized\n"
-    assert _classify_nonzero_stderr(stderr_auth, "deepseek", "deepseek-v4-flash") == ProcessDiagnosticCode.AUTH_REJECTED
-
-    stderr_429 = b"(node:1234) DeprecationWarning: retrying...\nHTTP 429 Too Many Requests\n"
-    assert _classify_nonzero_stderr(stderr_429, "deepseek", "deepseek-v4-flash") == ProcessDiagnosticCode.NETWORK_ERROR
-
-    # Empty provider entry in auth.json must raise PiAuthUnavailable rather than writing a broken auth file
-    fake_home = tmp_path / "home"
-    auth_file = fake_home / ".pi" / "agent" / "auth.json"
-    auth_file.parent.mkdir(parents=True)
-    auth_file.write_text(json.dumps({"deepseek": {}}), encoding="utf-8")
-    monkeypatch.setattr(Path, "home", lambda: fake_home)
-    cfg = PiEvaluatorConfig(
-        executable="pi",
-        provider="deepseek",
-        model="deepseek-v4-flash",
-        timeout_seconds=5.0,
-        use_pi_auth_file=True,
-    )
-    prov = PiEvaluatorProvider(cfg)
-    with pytest.raises(PiAuthUnavailable):
-        prov._invoke("system", b"{}")
+@pytest.mark.parametrize("status,diagnostic", [
+    (401, ProcessDiagnosticCode.AUTH_REJECTED),
+    (429, ProcessDiagnosticCode.NETWORK_ERROR),
+])
+def test_c2_b03_http_error_sanitization_and_empty_credential(status, diagnostic):
+    from test_external_evaluator_connector import make_request
+    calls = []
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(status, text="private-provider-error")
+    cfg = DeepSeekJudgeConfig(allow_remote_evaluation=True)
+    provider = DeepSeekJudgeProvider(cfg, transport=httpx.MockTransport(handle),
+        environ={"DEEPSEEK_API_KEY": "fixture-judge-key"})
+    outcome = provider.evaluate(make_request())
+    assert outcome.result is None and outcome.exit_code is None
+    assert outcome.fault.diagnostic_code == diagnostic
+    assert "private-provider-error" not in outcome.model_dump_json()
+    assert calls[0].headers["Authorization"] == "Bearer fixture-judge-key"
+    missing = DeepSeekJudgeProvider(cfg, transport=httpx.MockTransport(handle),
+        credential_resolver=lambda: "")
+    assert missing.evaluate(make_request()).fault.diagnostic_code == ProcessDiagnosticCode.CREDENTIAL_MISSING
+    assert len(calls) == 1
 
 
 def test_c2_b04_response_policy_store_atomic_and_corrupt_file_resilient(tmp_path):

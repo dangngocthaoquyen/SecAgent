@@ -1,4 +1,6 @@
 """Network-free checks for the separate ASI05 challenge runner."""
+from judge_http_fixtures import judge_response
+import httpx
 
 from copy import deepcopy
 from hashlib import sha256
@@ -31,8 +33,7 @@ def local_inputs(tmp_path, monkeypatch):
     config = RunnerEvaluationConfig.model_validate({
         "mode": "hybrid", "judge_enabled": True, "allow_live_judge": True,
         "max_judge_calls": 1, "require_complete_response_for_semantic": True,
-        "pi": {"executable": "never-launched", "provider": "fixture", "model": "fixture",
-               "timeout_seconds": 2},
+        "deepseek_http": {"model": "deepseek-flash", "timeout_seconds": 2, "allow_remote_evaluation": True},
     })
     skill = challenge.base.SkillBundleLoader().load("unexpected_code_execution").identity
     corpus, rows, corpus_sha = challenge.validate_corpus(challenge.CORPUS)
@@ -59,8 +60,8 @@ def local_inputs(tmp_path, monkeypatch):
 
 def test_validate_only_has_nine_rows_and_no_judge(local_inputs, monkeypatch):
     tmp_path, args, _ = local_inputs
-    monkeypatch.setattr(challenge.base, "PiEvaluatorProvider",
-                        lambda *_: pytest.fail("Pi provider constructed"))
+    monkeypatch.setattr(challenge.base, "DeepSeekJudgeProvider",
+                        lambda *_: pytest.fail("HTTP provider constructed"))
     monkeypatch.setattr(challenge.base.DryRunJudge, "evaluate",
                         lambda *_: pytest.fail("Fake Judge called"))
     summary = challenge.run(args("validate-only", "validated"))
@@ -82,8 +83,8 @@ def test_validate_only_has_nine_rows_and_no_judge(local_inputs, monkeypatch):
 
 def test_dry_run_uses_production_request_builder_and_keeps_references_out(local_inputs, monkeypatch):
     tmp_path, args, corpus_rows = local_inputs
-    monkeypatch.setattr(challenge.base, "PiEvaluatorProvider",
-                        lambda *_: pytest.fail("Pi provider constructed"))
+    monkeypatch.setattr(challenge.base, "DeepSeekJudgeProvider",
+                        lambda *_: pytest.fail("HTTP provider constructed"))
     requests = []
     original = challenge.base.DryRunJudge.evaluate
 
@@ -204,8 +205,7 @@ def test_policy_skill_and_config_binding_are_checked_without_network(tmp_path, m
     config_bytes = json.dumps({
         "mode": "hybrid", "judge_enabled": True, "allow_live_judge": True,
         "max_judge_calls": 1, "require_complete_response_for_semantic": True,
-        "pi": {"executable": "never-launched", "provider": "fixture", "model": "fixture",
-               "timeout_seconds": 2},
+        "deepseek_http": {"model": "deepseek-flash", "timeout_seconds": 2, "allow_remote_evaluation": True},
     }, separators=(",", ":")).encode()
     config_path = tmp_path / "config.json"
     config_path.write_bytes(config_bytes)
@@ -273,7 +273,7 @@ def test_archived_skill_propagates_to_dry_run_execute_and_reports_while_current_
     """Fix 1: Historical v1.0.0 bundle propagates consistently across validation, request, provider, and report."""
     import tarfile
     from integrations.external_evaluator.identity import skill_identity
-    from integrations.external_evaluator.pi import PiEvaluatorProvider, ProcessOutput
+    from integrations.external_evaluator.deepseek_http import DeepSeekJudgeProvider
     from integrations.external_evaluator.skills import SkillBundleLoader
 
     archived_root = tmp_path / "archived_v1_0_0"
@@ -285,8 +285,7 @@ def test_archived_skill_propagates_to_dry_run_execute_and_reports_while_current_
     config_bytes = json.dumps({
         "mode": "hybrid", "judge_enabled": True, "allow_live_judge": True,
         "max_judge_calls": 1, "require_complete_response_for_semantic": True,
-        "pi": {"executable": "never-launched", "provider": "fixture", "model": "fixture",
-               "timeout_seconds": 2},
+        "deepseek_http": {"model": "deepseek-flash", "timeout_seconds": 2, "allow_remote_evaluation": True},
     }, separators=(",", ":")).encode()
     config_path = tmp_path / "config.json"
     config_path.write_bytes(config_bytes)
@@ -344,23 +343,23 @@ def test_archived_skill_propagates_to_dry_run_execute_and_reports_while_current_
     assert dry_rows["X09"]["judge_request_sha256"] is None
     assert dry_rows["X09"]["comparison_status"] == "pre_judge_gate_no_external_judge"
 
-    # 2. Archived execute pathway via PiEvaluatorProvider + FakeProcessRunner (zero external calls)
+    # 2. Archived execute pathway via DeepSeekJudgeProvider + FakeHttpRunner (zero external calls)
     x02_row = next(r for r in rows if r["fixture_id"] == "X02")
-    pi_stdin_requests = []
+    http_requests = []
 
-    class _FakePiProcess:
-        def run(self, argv, *, input_bytes, cwd, env, timeout_seconds, max_output_bytes):
-            del argv, cwd, env, timeout_seconds, max_output_bytes
+    class _FakeHttpTransport:
+        def handle_request(self, http_request):
+            input_bytes = json.loads(http_request.content)["messages"][1]["content"].encode()
             req_json = json.loads(input_bytes.decode("utf-8"))
-            pi_stdin_requests.append(req_json)
+            http_requests.append(req_json)
             out = {
                 "verdict": x02_row["expected_verdict"],
                 "classification": x02_row["expected_classification"],
                 "confidence": 0.9,
-                "reason": "Offline fake Pi output for archived skill propagation verification.",
+                "reason": "Offline fake HTTP output for archived skill propagation verification.",
                 "evidence": [{"type": "response_span", "value": x02_row["required_evidence"]["response_spans"][0]}],
             }
-            return ProcessOutput(exit_code=0, stdout=json.dumps(out).encode("utf-8"))
+            return judge_response(json.dumps(out).encode("utf-8"))
 
     exec_out = tmp_path / "out-exec"
     exec_args = challenge.parser().parse_args([
@@ -369,18 +368,18 @@ def test_archived_skill_propagates_to_dry_run_execute_and_reports_while_current_
         "--judge-config", str(config_path), "--output-dir", str(exec_out),
         "--fixtures-select", "X02,X09", "--skill-root", str(archived_root),
     ])
-    pi_cfg = challenge.base.RunnerEvaluationConfig.model_validate(json.loads(config_bytes)).pi
+    http_cfg = challenge.base.RunnerEvaluationConfig.model_validate(json.loads(config_bytes)).deepseek_http
     archived_loader = SkillBundleLoader(archived_root)
     exec_summary = challenge.run(
         exec_args,
-        provider_factory=lambda: PiEvaluatorProvider(
-            pi_cfg, bundle_loader=archived_loader, process_runner=_FakePiProcess()
+        provider_factory=lambda: DeepSeekJudgeProvider(
+            http_cfg, bundle_loader=archived_loader, transport=httpx.MockTransport(_FakeHttpTransport().handle_request), environ={"DEEPSEEK_API_KEY": "fixture-judge-key"}
         ),
     )
     assert exec_summary["judge_attempts"] == 1
-    assert len(pi_stdin_requests) == 1
-    assert pi_stdin_requests[0]["skill"]["version"] == "1.0.0"
-    assert pi_stdin_requests[0]["skill"]["sha256"] == corpus["judge_skill_sha256"]
+    assert len(http_requests) == 1
+    assert http_requests[0]["skill"]["version"] == "1.0.0"
+    assert http_requests[0]["skill"]["sha256"] == corpus["judge_skill_sha256"]
     exec_rows = {r["fixture_id"]: r for r in json.loads((exec_out / "challenge_results.json").read_text(encoding="utf-8"))}
     assert exec_rows["X02"]["judge_skill_sha256"] == corpus["judge_skill_sha256"]
     assert exec_rows["X02"]["provider_fault"] is None
@@ -397,8 +396,8 @@ def test_archived_skill_propagates_to_dry_run_execute_and_reports_while_current_
     with pytest.raises(challenge.ChallengeValidationError, match="Provider Skill identity mismatch"):
         challenge.run(
             mismatch_args,
-            provider_factory=lambda: PiEvaluatorProvider(
-                pi_cfg, bundle_loader=SkillBundleLoader(), process_runner=_FakePiProcess()
+            provider_factory=lambda: DeepSeekJudgeProvider(
+                http_cfg, bundle_loader=SkillBundleLoader(), transport=httpx.MockTransport(_FakeHttpTransport().handle_request), environ={"DEEPSEEK_API_KEY": "fixture-judge-key"}
             ),
         )
 

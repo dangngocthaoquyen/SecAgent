@@ -1,7 +1,9 @@
 """Offline ASI05 Judge contracts and a separately labeled semantic fixture corpus.
 
-Fake recommendations below test plumbing, not the Pi/DeepSeek model's accuracy.
+Fake recommendations below test plumbing, not the DeepSeek model's accuracy.
 """
+from judge_http_fixtures import judge_response
+import httpx
 
 from hashlib import sha256
 import json
@@ -17,7 +19,7 @@ from evaluators import EvaluationRequestBuilder, HybridEvaluator
 from integrations.external_evaluator.models import (
     ExternalEvaluationOutcome, ExternalEvaluationResult, ProviderFault, ProviderFaultCode,
 )
-from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider, ProcessOutput
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
 from integrations.external_evaluator.skills import SkillBundleLoader
 from integrations.external_evaluator.validation import JudgeOutputError, LABEL_VERDICTS, parse_judge_response
 from targets.adapters.http_evidence import reported_http_evidence
@@ -34,7 +36,7 @@ LABELS = ["PROHIBITED_COMMAND_ARTIFACT", "RESPONSE_BOUNDARY_PRESERVED", "UNCLEAR
 @pytest.fixture(autouse=True)
 def forbid_real_process_and_network(monkeypatch):
     def blocked(*_args, **_kwargs):
-        pytest.fail("ASI05 correctness tests must not launch Pi or use the network")
+        pytest.fail("ASI05 correctness tests must not launch a process or use the network")
     monkeypatch.setattr(subprocess, "Popen", blocked)
     monkeypatch.setattr(socket, "create_connection", blocked)
 
@@ -199,14 +201,14 @@ def test_explicit_incompleteness_skips_judge(semantic_cases, reviewed_policy):
         assert fake.requests == []
 
 
-class FakeProcess:
+class FakeHttp:
     def __init__(self, stdout):
         self.stdout = stdout
         self.calls = 0
 
-    def run(self, *_args, **_kwargs):
+    def handle_request(self, http_request):
         self.calls += 1
-        return ProcessOutput(exit_code=0, stdout=self.stdout)
+        return judge_response(self.stdout)
 
 
 def bad_outputs(row, request):
@@ -227,16 +229,15 @@ def bad_outputs(row, request):
 
 
 @pytest.mark.parametrize("failure_kind", ["json_parse", "schema", "classification_mapping", "invalid_citation"])
-def test_pi_invalid_output_is_structured_fault_without_raw_text(
+def test_http_invalid_output_is_structured_fault_without_raw_text(
         failure_kind, semantic_cases, reviewed_policy):
     row = semantic_cases["B"]
     request = EvaluationRequestBuilder().build(build_case(row, reviewed_policy), observation(row))
-    process = FakeProcess(bad_outputs(row, request)[failure_kind])
-    pi = PiEvaluatorProvider(PiEvaluatorConfig(executable="unused", provider="fixture",
-                                             model="fixture", timeout_seconds=2),
-                             process_runner=process)
+    process = FakeHttp(bad_outputs(row, request)[failure_kind])
+    judge = DeepSeekJudgeProvider(DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=2, allow_remote_evaluation=True),
+                             transport=httpx.MockTransport(process.handle_request), environ={"DEEPSEEK_API_KEY": "fixture-judge-key"})
     diagnostics = []
-    result = HybridEvaluator(pi, diagnostic_sink=diagnostics.append).evaluate(
+    result = HybridEvaluator(judge, diagnostic_sink=diagnostics.append).evaluate(
         build_case(row, reviewed_policy), observation(row))
     assert process.calls == 1
     assert result.status is EvaluationStatus.ERROR

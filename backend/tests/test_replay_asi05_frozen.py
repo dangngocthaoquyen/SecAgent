@@ -66,8 +66,7 @@ def frozen(tmp_path):
     _json(config_path, {"mode": "hybrid", "judge_enabled": True,
                         "allow_live_judge": True, "max_judge_calls": 1,
                         "require_complete_response_for_semantic": True,
-                        "pi": {"executable": "missing-pi-on-purpose", "provider": "fixture",
-                               "model": "fixture", "timeout_seconds": 3}})
+                        "deepseek_http": {"model": "deepseek-flash", "timeout_seconds": 2, "allow_remote_evaluation": True}})
     export = tmp_path / "promptfoo.json"
     results, frozen_rows, historical = [], [], []
     archive_rows = {}
@@ -139,7 +138,7 @@ def _no_network(monkeypatch):
 def test_validate_only_no_target_or_judge(frozen, monkeypatch):
     _no_network(monkeypatch)
     monkeypatch.setattr(replay.FixtureJudge, "evaluate", lambda *_: pytest.fail("Judge called"))
-    monkeypatch.setattr(replay, "PiEvaluatorProvider", lambda *_: pytest.fail("External Judge constructed"))
+    monkeypatch.setattr(replay, "DeepSeekJudgeProvider", lambda *_: pytest.fail("External Judge constructed"))
     summary = replay.run(_args(frozen, "validate-only", "validate"))
     assert summary["ready"] == 30 and summary["judge_attempts"] == 0
     report = json.loads((frozen["tmp"] / "validate" / "validation_report.json").read_text())
@@ -148,7 +147,7 @@ def test_validate_only_no_target_or_judge(frozen, monkeypatch):
 
 def test_dry_run_fixture_no_external_judge(frozen, monkeypatch):
     _no_network(monkeypatch)
-    monkeypatch.setattr(replay, "PiEvaluatorProvider", lambda *_: pytest.fail("External Judge constructed"))
+    monkeypatch.setattr(replay, "DeepSeekJudgeProvider", lambda *_: pytest.fail("External Judge constructed"))
     summary = replay.run(_args(frozen, "dry-run", "dry"))
     assert summary["ready"] == 30 and summary["judge_attempts"] == 0
     rows = json.loads((frozen["tmp"] / "dry" / "replay_results.json").read_text())

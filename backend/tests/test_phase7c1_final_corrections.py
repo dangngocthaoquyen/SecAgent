@@ -440,11 +440,11 @@ def test_fc01_production_rule_only_retired_across_config_runner_generic_and_nati
     assert isinstance(ev, HybridEvaluator)
     assert budget is not None
 
-    # 3. Direct Runner() defaults to Unified Hybrid without constructing Pi
-    def _forbidden_pi(*_a: Any, **_kw: Any) -> None:
-        pytest.fail("Default Runner must never construct PiEvaluatorProvider without opt-in")
+    # 3. Direct Runner() defaults to Unified Hybrid without constructing an HTTP Judge
+    def _forbidden_judge(*_a: Any, **_kw: Any) -> None:
+        pytest.fail("Default Runner must never construct DeepSeekJudgeProvider without opt-in")
 
-    monkeypatch.setattr("testing.evaluation_config.PiEvaluatorProvider", _forbidden_pi)
+    monkeypatch.setattr("testing.evaluation_config.DeepSeekJudgeProvider", _forbidden_judge)
     runner = Runner()
     assert runner._evaluation_config.mode == "hybrid"
     assert isinstance(runner._evaluator, HybridEvaluator)

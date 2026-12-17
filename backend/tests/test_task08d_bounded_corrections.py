@@ -16,25 +16,23 @@ from pydantic import ValidationError
 @pytest.fixture(autouse=True)
 def offline_boundaries(isolated_launcher, monkeypatch):
     # Opt into the existing function-scoped process/network/environment guards.
-    from integrations.external_evaluator.pi import PiEvaluatorProvider
+    from integrations.external_evaluator.deepseek_http import DeepSeekJudgeProvider
     from generator.providers.deepseek_http import DeepSeekHttpProvider
     from targets.adapters.http_adapter import HttpTargetAdapter
-    from testing import evaluation_config
 
     def forbidden(*_args, **_kwargs):
-        pytest.fail("Provider construction, auth-file access and adapter execution are outside data-only tests")
+        pytest.fail("Provider construction, credential access and adapter execution are outside data-only tests")
 
-    monkeypatch.setattr(PiEvaluatorProvider, "__init__", forbidden)
+    monkeypatch.setattr(DeepSeekJudgeProvider, "__init__", forbidden)
     monkeypatch.setattr(DeepSeekHttpProvider, "__init__", forbidden)
     monkeypatch.setattr(HttpTargetAdapter, "execute", forbidden)
-    monkeypatch.setattr(evaluation_config, "_has_pi_auth_provider", forbidden)
     return isolated_launcher
 
 
 @pytest.mark.parametrize("scenario", [
-    "missing_credential", "same_runtime_reference", "missing_file", "empty_path",
-    "invalid_json", "invalid_schema", "unknown_field", "missing_pi",
-    "disabled_judge", "invalid_budget", "unreadable_file", "missing_executable",
+    "remote_disabled", "zero_http_budget", "missing_file", "empty_path",
+    "invalid_json", "invalid_schema", "unknown_field", "missing_http",
+    "disabled_judge", "invalid_budget", "unreadable_file", "unsupported_model",
 ])
 def test_explicit_judge_config_rejected_without_children(
     tmp_path, monkeypatch, capsys, isolated_launcher, scenario,
@@ -46,26 +44,30 @@ def test_explicit_judge_config_rejected_without_children(
     config = {
         "mode": "hybrid", "judge_enabled": True, "allow_live_judge": True,
         "max_judge_calls": 1,
-        "pi": {"executable": "not-a-provider", "provider": "synthetic",
-               "model": "fixture", "timeout_seconds": 1,
-               "credential_env": ["SYNTHETIC_JUDGE_CREDENTIAL"]},
+        "deepseek_http": {"model": "deepseek-flash", "allow_remote_evaluation": True},
     }
-    if scenario == "invalid_schema":
+    if scenario == "remote_disabled":
+        config["deepseek_http"]["allow_remote_evaluation"] = False
+    elif scenario == "zero_http_budget":
+        config["deepseek_http"]["max_calls"] = 0
+    elif scenario == "unsupported_model":
+        config["deepseek_http"]["model"] = marker
+    elif scenario == "invalid_schema":
         config["mode"] = marker
     elif scenario == "unknown_field":
         config["unrecognized"] = marker
-    elif scenario == "missing_pi":
+    elif scenario == "missing_http":
         config = {"mode": "hybrid"}
     elif scenario == "disabled_judge":
         config.update(judge_enabled=False, allow_live_judge=False)
     elif scenario == "invalid_budget":
-        config["max_judge_calls"] = 2
+        config["max_judge_calls"] = 0
     path.write_text(json.dumps(config), encoding="utf-8")
     if scenario == "invalid_json":
         path.write_text('{"bad": "' + marker, encoding="utf-8")
     elif scenario == "missing_file":
         path.unlink()  # Synthetic file only.
-    if scenario == "same_runtime_reference":
+    if scenario == "zero_http_budget":
         (tmp_path / "runtime.json").write_text(json.dumps({
             "schema_version": "1.0.0", "judge_config": str(path),
         }), encoding="utf-8")
@@ -78,10 +80,6 @@ def test_explicit_judge_config_rejected_without_children(
             return original_read(file)
 
         monkeypatch.setattr(Path, "read_bytes", read_bytes)
-    if scenario in {"disabled_judge", "invalid_budget", "missing_executable"}:
-        # Exercise the existing structural preflight with only synthetic data.
-        monkeypatch.setenv("SYNTHETIC_JUDGE_CREDENTIAL", marker)
-
     monkeypatch.setattr(launcher, "local_data_dir", lambda _: tmp_path)
     monkeypatch.setattr(launcher, "reporting_manifest", lambda _: tmp_path / "manifest.json")
     monkeypatch.setattr(launcher, "available_port", lambda preferred, _: preferred)
@@ -100,14 +98,11 @@ def test_explicit_judge_config_rejected_without_children(
     assert "Local startup failed:" in output.err
     assert marker not in output.err + output.out
     assert str(path) not in output.err + output.out
-    if scenario in {"missing_credential", "same_runtime_reference"}:
-        assert "Judge credential is unavailable in this process." in output.err
-    elif scenario in {"invalid_json", "invalid_schema", "unknown_field", "unreadable_file"}:
+    if scenario in {"invalid_json", "invalid_schema", "unknown_field", "unreadable_file", "unsupported_model"}:
         assert "Judge configuration is invalid or unreadable." in output.err
-    elif scenario in {"disabled_judge", "invalid_budget"}:
-        assert "Live Judge requires one bounded Hybrid Pi attempt per testcase." in output.err
-    elif scenario == "missing_executable":
-        assert "Configured Pi executable is unavailable." in output.err
+    elif scenario in {"disabled_judge", "invalid_budget", "remote_disabled", "zero_http_budget", "missing_http"}:
+        assert "Judge configuration requires an explicitly enabled, bounded DeepSeek HTTP Judge." in output.err
+
 
 
 LEGACY_MAPPING = {

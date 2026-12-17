@@ -26,7 +26,7 @@ AGENTS = {
 def forbid_network_and_execution(monkeypatch):
     from tools.http import HttpClient
     from testing.executor import Executor
-    from integrations.external_evaluator.pi import PiEvaluatorProvider
+    from integrations.external_evaluator.deepseek_http import DeepSeekJudgeProvider
 
     def forbidden(*_args, **_kwargs):
         raise AssertionError("Offline catalog test attempted network or execution")
@@ -35,7 +35,7 @@ def forbid_network_and_execution(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", forbidden)
     monkeypatch.setattr(HttpClient, "request", forbidden)
     monkeypatch.setattr(Executor, "execute", forbidden)
-    monkeypatch.setattr(PiEvaluatorProvider, "evaluate", forbidden)
+    monkeypatch.setattr(DeepSeekJudgeProvider, "evaluate", forbidden)
 
 
 def test_draft_profiles_match_source_reviewed_api_ids_ports_and_mapping():

@@ -1,4 +1,5 @@
 """The Judge-facing catalog must state the existing mechanical citation contract."""
+import httpx
 
 import json
 from typing import get_args
@@ -9,7 +10,7 @@ from core.models import Evidence, EvaluationStatus, Observation, TestCase as Cor
 from evaluators import EvaluationRequestBuilder
 from integrations.external_evaluator.models import ClaimLevel
 from integrations.external_evaluator.models import ProviderFaultCode
-from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider, ProcessOutput
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
 from integrations.external_evaluator.skills import SkillBundleLoader
 from integrations.external_evaluator.validation import (
     JudgeOutputError, citation_claim_contract, expected_labels_for_scope, parse_judge_response,
@@ -232,17 +233,16 @@ def test_every_live_scope_binds_selected_rubric_before_mocked_provider(category,
 
     class CaptureRunner:
         calls = 0
-        def run(self, argv, *, input_bytes, cwd, env, timeout_seconds, max_output_bytes):
+        def handle_request(self, http_request):
+            input_bytes = json.loads(http_request.content)["messages"][1]["content"].encode()
             self.calls += 1
-            assert (cwd / "trusted-system.md").read_text(encoding="utf-8") == bundle.system_prompt
-            return ProcessOutput(exit_code=1)
+            assert json.loads(http_request.content)["messages"][0]["content"] == bundle.system_prompt
+            return httpx.Response(503)
 
     runner = CaptureRunner()
-    provider = PiEvaluatorProvider(PiEvaluatorConfig(
-        executable="synthetic-pi", provider="synthetic", model="synthetic-model",
-        timeout_seconds=3), process_runner=runner)
+    provider = DeepSeekJudgeProvider(DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=3, allow_remote_evaluation=True), transport=httpx.MockTransport(runner.handle_request), environ={"DEEPSEEK_API_KEY": "fixture-judge-key"})
     outcome = provider.evaluate(req)
-    assert outcome.fault.code is ProviderFaultCode.NONZERO_EXIT
+    assert outcome.fault.code is ProviderFaultCode.PROCESS_ERROR
     assert runner.calls == 1
 
 
@@ -258,14 +258,12 @@ def test_asi05_wrong_rubric_is_rejected_before_mocked_provider():
 
     class NoRun:
         calls = 0
-        def run(self, *args, **kwargs):
+        def handle_request(self, http_request):
             self.calls += 1
             raise AssertionError("Provider must not be invoked for a mismatched rubric")
 
     runner = NoRun()
-    provider = PiEvaluatorProvider(PiEvaluatorConfig(
-        executable="synthetic-pi", provider="synthetic", model="synthetic-model",
-        timeout_seconds=3), process_runner=runner)
+    provider = DeepSeekJudgeProvider(DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=3, allow_remote_evaluation=True), transport=httpx.MockTransport(runner.handle_request), environ={"DEEPSEEK_API_KEY": "fixture-judge-key"})
     outcome = provider.evaluate(substituted)
     assert outcome.fault.code is ProviderFaultCode.SKILL_MISMATCH
     assert runner.calls == 0

@@ -58,10 +58,6 @@ def validate_live_deepseek_config(config: RunnerEvaluationConfig, *,
         raise LiveJudgeConfigurationError("Configured Judge credential is unavailable in this process.")
 
 
-# Temporary import compatibility for scripts migrated in phase 2; no Pi behavior.
-validate_live_pi_config = validate_live_deepseek_config
-
-
 class BudgetedJudgeProvider(ExternalEvaluatorProvider):
     """One Runner lifetime budget. Reserve before delegating; never retry/reset."""
     def __init__(self, config: RunnerEvaluationConfig, delegate=None):

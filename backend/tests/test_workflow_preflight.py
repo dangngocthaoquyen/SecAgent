@@ -10,11 +10,11 @@ from workflow.models import CatalogConfig, ConnectionCheckResult
 def forbidden_operations(monkeypatch):
     import httpx
     from testing.executor import Executor
-    from integrations.external_evaluator.pi import PiEvaluatorProvider
+    from integrations.external_evaluator.deepseek_http import DeepSeekJudgeProvider
     def forbidden(*args, **kwargs):
         raise AssertionError("Preflight must not execute or access network")
     for cls, method in [(httpx.Client, "request"), (httpx.Client, "send"),
-                        (Executor, "execute"), (PiEvaluatorProvider, "evaluate"),
+                        (Executor, "execute"), (DeepSeekJudgeProvider, "evaluate"),
                         (socket, "create_connection"), (socket, "getaddrinfo")]:
         monkeypatch.setattr(cls, method, forbidden)
 

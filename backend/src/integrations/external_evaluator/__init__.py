@@ -6,12 +6,12 @@ from integrations.external_evaluator.models import (
     EvaluationRequest, ExternalEvaluationOutcome, ExternalEvaluationResult,
     ProviderFault, ProviderFaultCode,
 )
-from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
 from integrations.external_evaluator.skills import SkillBundleLoader
 
 __all__ = [
     "EvaluationRequest", "ExternalEvaluationOutcome", "ExternalEvaluationResult",
-    "ExternalEvaluatorProvider", "PiEvaluatorConfig", "PiEvaluatorProvider",
+    "ExternalEvaluatorProvider", "DeepSeekJudgeConfig", "DeepSeekJudgeProvider",
     "ProviderFault", "ProviderFaultCode", "SkillBundleLoader", "canonical_hash",
     "skill_identity",
 ]

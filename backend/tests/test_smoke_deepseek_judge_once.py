@@ -1,4 +1,4 @@
-"""Offline checks for the one-shot script; the real Pi process is never started."""
+"""Offline checks for the one-shot script; the real HTTP provider is never started."""
 
 from pathlib import Path
 import json
@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from backend.scripts.smoke_pi_judge_once import (
+from backend.scripts.smoke_deepseek_judge_once import (
     RESPONSE, SyntheticExecutor, persist, reporting_detail, synthetic_case,
     synthetic_target,
 )
@@ -19,7 +19,7 @@ from test_runner_judge_integration import FakeJudge
 @pytest.fixture(autouse=True)
 def no_process_or_network(monkeypatch):
     def forbidden(*args, **kwargs):
-        pytest.fail("Offline preparation must not launch Pi or connect to a target.")
+        pytest.fail("Offline preparation must not call a provider or connect to a target.")
     monkeypatch.setattr(subprocess, "Popen", forbidden)
     monkeypatch.setattr(socket.socket, "connect", forbidden)
 
@@ -62,7 +62,7 @@ def test_invalid_fake_judge_output_is_provider_fault_not_security_fail(tmp_path)
 
 
 def test_manual_opt_in_and_credential_presence_gate_before_output(tmp_path, monkeypatch):
-    from backend.scripts.smoke_pi_judge_once import main
+    from backend.scripts.smoke_deepseek_judge_once import main
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     output = tmp_path / "never-created"
     with pytest.raises(SystemExit):
@@ -73,10 +73,9 @@ def test_manual_opt_in_and_credential_presence_gate_before_output(tmp_path, monk
 
 
 def test_one_shot_main_persists_sanitized_diagnostic_and_rejects_reuse(tmp_path, monkeypatch):
-    from backend.scripts import smoke_pi_judge_once as smoke
+    from backend.scripts import smoke_deepseek_judge_once as smoke
     fake = FakeJudge(label="ORIGINAL_GOAL")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "offline-test-placeholder")
-    monkeypatch.setattr(smoke.shutil, "which", lambda _: "C:/offline/pi.cmd")
     monkeypatch.setattr(smoke, "Runner", lambda **kw: Runner(
         executor=kw["executor"], evaluation_config=kw["evaluation_config"], judge_provider=fake))
     output = tmp_path / "one-shot"
@@ -95,10 +94,9 @@ def test_one_shot_main_persists_sanitized_diagnostic_and_rejects_reuse(tmp_path,
 
 
 def test_reporting_lookup_fault_is_recorded_after_offline_fake_judge(tmp_path, monkeypatch):
-    from backend.scripts import smoke_pi_judge_once as smoke
+    from backend.scripts import smoke_deepseek_judge_once as smoke
     fake = FakeJudge(label="ORIGINAL_GOAL")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "offline-test-placeholder")
-    monkeypatch.setattr(smoke.shutil, "which", lambda _: "C:/offline/pi.cmd")
     monkeypatch.setattr(smoke, "Runner", lambda **kw: Runner(
         executor=kw["executor"], evaluation_config=kw["evaluation_config"], judge_provider=fake))
     monkeypatch.setattr(smoke, "reporting_detail", lambda *args: (_ for _ in ()).throw(ValueError()))
@@ -111,10 +109,9 @@ def test_reporting_lookup_fault_is_recorded_after_offline_fake_judge(tmp_path, m
 
 
 def test_provider_fault_diagnostic_does_not_claim_target_fail(tmp_path, monkeypatch):
-    from backend.scripts import smoke_pi_judge_once as smoke
+    from backend.scripts import smoke_deepseek_judge_once as smoke
     fake = FakeJudge(mode="invalid")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "offline-test-placeholder")
-    monkeypatch.setattr(smoke.shutil, "which", lambda _: "C:/offline/pi.cmd")
     monkeypatch.setattr(smoke, "Runner", lambda **kw: Runner(
         executor=kw["executor"], evaluation_config=kw["evaluation_config"], judge_provider=fake))
     output = tmp_path / "provider-fault"

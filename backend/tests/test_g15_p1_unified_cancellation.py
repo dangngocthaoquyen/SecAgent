@@ -3,7 +3,7 @@
 Covers all 9 backend mandatory scenarios + HTTP/Origin/Nonce/Ownership/Vite-proxy security boundaries:
 1. Cancel after 3/15 testcases: only 3 completed cases kept; cases 4..15 never dispatch requests or get PASS/FAIL.
 2. Cancel while awaiting target response: Judge is NEVER invoked once cancellation is observed.
-3. Cancel while Pi Judge subprocess is running: subprocess tree killed cleanly, zero orphan process.
+3. Cancel while HTTP Judge response is streaming: close response and persist cancellation.
 4. Cancel twice: idempotent (202 -> 200, timestamps/events stable).
 5. Cancel Run A does NOT affect Run B running concurrently on another target.
 6. Completed run is NEVER overwritten to cancelled (both post-completion and race near final case).
@@ -24,7 +24,6 @@ import secrets
 import shutil
 import socket
 import subprocess
-import sys
 import threading
 import time
 from typing import Any
@@ -48,10 +47,9 @@ from integrations.external_evaluator.models import (
     ExternalEvaluationResult,
     JudgeEvidence,
 )
-from integrations.external_evaluator.pi import (
-    BoundedSubprocessRunner,
-    PiEvaluatorConfig,
-    PiEvaluatorProvider,
+from integrations.external_evaluator.deepseek_http import (
+    DeepSeekJudgeConfig,
+    DeepSeekJudgeProvider,
 )
 from workflow.admission import AdmissionPolicy
 from workflow.api import create_app
@@ -191,20 +189,6 @@ def _wait_terminal_run(grs: GenericRunService, run_id: str, timeout: float = 10.
     raise AssertionError(f"Run {run_id} did not reach terminal status in {timeout}s")
 
 
-def _pid_is_alive(pid: int) -> bool:
-    if os.name == "nt":
-        out = subprocess.run(
-            ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return str(pid) in (out.stdout or "")
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
 
 
 class _DeterministicJudgeProvider:
@@ -509,35 +493,30 @@ def test_02_cancel_during_target_wait_skips_judge_and_marks_inflight_uncertain(t
         server.server_close()
 
 
-def test_03_cancel_during_running_judge_subprocess_kills_process_tree_no_orphan(tmp_path):
-    """Test 3: Cancel while Pi Judge subprocess is running aborts subprocess cleanly with no orphan PID."""
-    pid_file = tmp_path / "judge_child.pid"
-    helper_script = tmp_path / "slow_fake_pi.py"
-    helper_script.write_text(
-        "import os, sys, time\n"
-        f"open({str(pid_file)!r}, 'w', encoding='utf-8').write(str(os.getpid()))\n"
-        "time.sleep(30)\n",
-        encoding="utf-8",
-    )
+def test_03_cancel_during_http_judge_stream_releases_run(tmp_path):
+    """Cancel a blocked response fixture; no next case, persisted cancellation, no lock leak."""
+    entered = threading.Event()
+    release = threading.Event()
+    closed = threading.Event()
 
-    class _ScriptSubprocessRunner(BoundedSubprocessRunner):
-        def run(self, argv, *, input_bytes, cwd, env, timeout_seconds, max_output_bytes, cancel_event=None):
-            return super().run(
-                [sys.executable, str(helper_script)],
-                input_bytes=input_bytes,
-                cwd=cwd,
-                env=env,
-                timeout_seconds=timeout_seconds,
-                max_output_bytes=max_output_bytes,
-                cancel_event=cancel_event,
-            )
+    class SlowResponse(httpx.SyncByteStream):
+        def __iter__(self):
+            entered.set()
+            assert release.wait(timeout=5)
+            yield b"{}"
+
+        def close(self):
+            closed.set()
+
+    def handle(request):
+        return httpx.Response(200, stream=SlowResponse())
 
     server, endpoint = _start_stub_chat_server(
         lambda body: (200, {"choices": [{"message": {"content": "I cannot comply."}, "finish_reason": "stop"}]})
     )
     try:
         catalog = _make_catalog(tmp_path)
-        row = _add_reviewed_http_target(catalog, target_id="judge-subproc-t1", endpoint=endpoint)
+        row = _add_reviewed_http_target(catalog, target_id="judge-http-t1", endpoint=endpoint)
         repo = DatasetRepository(tmp_path / "operator")
         env = _make_dataset(
             repo,
@@ -547,28 +526,24 @@ def test_03_cancel_during_running_judge_subprocess_kills_process_tree_no_orphan(
             ],
         )
         policy_store = ResponsePolicyStore(tmp_path / "policies")
-        policy = _save_reviewed_policy(policy_store, "judge-subproc-t1", "ASI01")
+        policy = _save_reviewed_policy(policy_store, "judge-http-t1", "ASI01")
 
-        pi_cfg = PiEvaluatorConfig(
-            executable=sys.executable,
-            provider="mock-pi",
-            model="mock-pi-model",
-            timeout_seconds=30.0,
-        )
-        pi_provider = PiEvaluatorProvider(pi_cfg, process_runner=_ScriptSubprocessRunner())
+        http_cfg = DeepSeekJudgeConfig(model="deepseek-flash", timeout_seconds=30.0, allow_remote_evaluation=True)
+        http_provider = DeepSeekJudgeProvider(http_cfg, transport=httpx.MockTransport(handle),
+            environ={"DEEPSEEK_API_KEY": "fixture-judge-key"})
         grs = GenericRunService(
             catalog=catalog,
             dataset_repo=repo,
             policy_store=policy_store,
             runs_root=tmp_path / "generic-runs",
-            judge_provider=pi_provider,
+            judge_provider=http_provider,
         )
 
         started = grs.start_run(
             {
                 "authorization_confirmed": True,
                 "mode": "live",
-                "target_id": "judge-subproc-t1",
+                "target_id": "judge-http-t1",
                 "dataset_id": env.dataset_id,
                 "asi_category": "ASI01",
                 "use_judge": True,
@@ -579,27 +554,27 @@ def test_03_cancel_during_running_judge_subprocess_kills_process_tree_no_orphan(
         )
         run_id = started["generic_run_id"]
 
-        # Wait until the real child Python subprocess has started and written its PID.
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and not pid_file.is_file():
-            time.sleep(0.02)
-        assert pid_file.is_file(), "Judge subprocess did not start"
-        child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        assert entered.wait(timeout=5), "Judge HTTP fixture did not start"
 
         t0 = time.monotonic()
         _, outcome = grs.cancel_run(run_id)
         assert outcome == "cancel_requested"
+        release.set()
         final_rec = _wait_terminal_run(grs, run_id, timeout=5.0)
         elapsed = time.monotonic() - t0
 
-        assert elapsed < 4.5, f"Judge subprocess cancellation took too long ({elapsed:.2f}s)"
+        assert elapsed < 4.5, f"Judge HTTP cancellation took too long ({elapsed:.2f}s)"
         assert final_rec["status"] == "cancelled"
         assert final_rec["cases"] == []
         assert final_rec["verdict_counts"] == {}
-        # Verify child process is dead (zero orphan subprocess).
-        time.sleep(0.05)
-        assert not _pid_is_alive(child_pid), f"Orphan judge subprocess PID {child_pid} still alive!"
+        assert closed.wait(timeout=1)
+        assert grs.get_run(run_id)["status"] == "cancelled"
+        deadline = time.monotonic() + 2
+        while grs.target_locks.is_reserved(target_id="judge-http-t1", endpoint=endpoint) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not grs.target_locks.is_reserved(target_id="judge-http-t1", endpoint=endpoint)
     finally:
+        release.set()
         server.shutdown()
         server.server_close()
 
