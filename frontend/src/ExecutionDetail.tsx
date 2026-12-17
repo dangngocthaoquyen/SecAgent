@@ -228,11 +228,11 @@ export default function ExecutionDetail({
       </section>
       <section className="panel">
         <h2>Tool declarations and recorded entries</h2>
-        <div className="detail-limit"><span className="warning-anchor"><span>Reported entries are not execution proof</span><WarningSummary label="Recorded entry limits" warnings={[<>
+        <div className="detail-limit"><span className="warning-anchor"><span>Reported entries are not execution proof</span><InfoHint label="Recorded entry limits">
           A tool declaration is not successful execution. Target-reported action
           metadata remains a claim. A declared http_post must not be read as an
           observed HTTP POST.
-        </>]} /></span></div>
+        </InfoHint></span></div>
         {(
           [
             ["declared_calls", "Declared tool calls"],
@@ -277,11 +277,11 @@ export default function ExecutionDetail({
             ],
           ]}
         />
-        <div className="detail-limit"><span className="warning-anchor"><span>Artifact integrity only</span><WarningSummary label="Artifact verification limits" warnings={[<>
+        <div className="detail-limit"><span className="warning-anchor"><span>Artifact integrity only</span><InfoHint label="Artifact verification limits">
           Local hash checks verify stored artifacts, not remote authenticity.
           Reading a stored receipt does not newly observe the historical
           request.
-        </>]} /></span></div>
+        </InfoHint></span></div>
         {a && Object.keys(a.checks).length > 0 ? (
           <details>
             <summary>Individual stored-record checks</summary>
@@ -295,10 +295,10 @@ export default function ExecutionDetail({
       />
       <section className="panel">
         <h2>Linked archived assessments</h2>
-        <div className="detail-limit"><span className="warning-anchor"><span>Archived interpretation / No new execution</span><WarningSummary label="Archived assessment limits" warnings={[<>
+        <div className="detail-limit"><span className="warning-anchor"><span>Archived interpretation / No new execution</span><InfoHint label="Archived assessment limits">
           Later research assessments of the same evidence, not additional target
           executions. They do not overwrite the historical verdict.
-        </>]} /></span></div>
+        </InfoHint></span></div>
         {!d.linked_archived_assessments.length && (
           <p>No linked archived assessments available.</p>
         )}
@@ -334,7 +334,7 @@ export default function ExecutionDetail({
           </article>
         ))}
         <a className="back-link" href="#comparisons">
-          View all Rule / Pi comparisons →
+          View all Rule / Judge (historical) comparisons →
         </a>
       </section>
       <section className="panel">

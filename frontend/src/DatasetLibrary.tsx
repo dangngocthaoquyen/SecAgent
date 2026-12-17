@@ -1,4 +1,3 @@
-import WarningSummary from "./WarningSummary";
 import {useEffect,useState,useRef,type ChangeEvent} from 'react';
 import {testingApi,saveScanHandoff,type DatasetSummary,type DatasetEnvelope,type ImportedTestcase,type TargetPreset} from './testingApi';
 import InfoHint from './InfoHint';
@@ -27,7 +26,7 @@ function DatasetInformation({dataset}:{dataset:DatasetSummary}){
 
 function DatasetMetadata({dataset}:{dataset:DatasetSummary}){
  return <details className="dataset-metadata"><summary>Metadata & provenance</summary>
-  <div className="hint-row"><span className="warning-anchor"><span className="warning-context-label">Dataset provenance</span><WarningSummary label="Dataset provenance" warnings={[<>Identifiers and hashes refer to the imported dataset. Source labels describe supplied metadata, not independent verification. Dates display in your local timezone; the original timestamp is preserved below.</>]} /></span></div>
+  <div className="hint-row"><span className="warning-anchor"><span className="warning-context-label">Dataset provenance</span><InfoHint label="Dataset provenance">Identifiers and hashes refer to the imported dataset. Source labels describe supplied metadata, not independent verification. Dates display in your local timezone; the original timestamp is preserved below.</InfoHint></span></div>
   <dl className="dataset-information">
    <div><dt>Dataset ID</dt><dd><code>{dataset.dataset_id}</code></dd></div>
    <div><dt>Source identifier</dt><dd><code>{dataset.source_tool||'Not provided'}</code></dd></div>
@@ -190,7 +189,7 @@ export default function DatasetLibrary({nonce:propNonce,secret:propSecret='',tar
    {error&&<div className="notice error" role="alert"><strong>Service unavailable</strong><p>{error}</p></div>}
    <div className="dataset-judge-status" role="status">
     <span>{healthState==='loading'?'Checking Judge status…':healthState==='error'?'Judge status unavailable':hybridAvailable?'Judge configured':'Judge setup required'}</span>
-    {healthState==='ready'&&<InfoHint label="Shared Judge">{hybridAvailable?'Configured; each run still checks policy, credential and budget.':judgeSetupReason==='credential_missing'?'Setup required: Judge credential is absent in this application process.':'Setup required: add one operator-owned Judge configuration to runtime.json.'}</InfoHint>}
+    {healthState==='ready'&&<InfoHint label="Shared Judge">{hybridAvailable?'Configured; each run still checks policy, credential and budget.':judgeSetupReason==='credential_missing'?'Judge credential missing. Enter DEEPSEEK_API_KEY in the DeepSeek API key (RAM session) panel in New Scan, or set it in the backend environment.':'Set up the Judge in New Scan using the DeepSeek API key (RAM session) panel, or set DEEPSEEK_API_KEY in the backend environment.'}</InfoHint>}
    </div>
    {importError&&<div className="notice error" role="alert"><strong>{importError.title}</strong><p>{importError.message}</p></div>}
    {importState!=='idle'&&<p className="dataset-operation" role="status">{importState==='validating'?'Validating dataset…':importState==='importing'?'Importing dataset…':'Dataset imported.'}</p>}

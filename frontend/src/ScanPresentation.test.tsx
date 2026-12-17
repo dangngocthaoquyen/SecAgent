@@ -32,7 +32,7 @@ it('keeps blockers visible and preserves warning groups, messages and affected s
  expect(warnings).toHaveTextContent('response_command_artifact');
  expect(screen.getByText(/Server credential is missing/)).toBeVisible();
  fireEvent.focus(screen.getByRole('button',{name:'About Server credential'}));
- expect(screen.getByRole('tooltip')).toHaveTextContent('raw API keys are never accepted or displayed');
+ expect(screen.getByRole('tooltip')).toHaveTextContent('DeepSeek API key (RAM session) panel in New Scan');
 });
 
 it('preserves form values across Advanced disclosures and keeps privacy warnings accessible',()=>{

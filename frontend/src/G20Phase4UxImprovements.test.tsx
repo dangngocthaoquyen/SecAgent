@@ -259,8 +259,8 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
     expect(screen.getByRole('tab', {name: 'Core application information'})).toHaveAttribute('aria-selected', 'true');
     fireEvent.click(screen.getByRole('tab', {name: 'Authorization and business restrictions'}));
     expect(screen.getByPlaceholderText(/State prohibited outcomes and eligibility rules/i)).toBeVisible();
-    fireEvent.focus(screen.getByRole('button', {name: 'Reported field meanings: 1 warning'}));
-    expect(screen.getByRole('region', {name:'Reported field meanings: 1 warning'})).toHaveTextContent(/success flag alone does not establish authorization/i);
+    fireEvent.focus(screen.getByRole('button', {name: 'About Reported field meanings'}));
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/success flag alone does not establish authorization/i);
     fireEvent.click(screen.getByRole('tab', {name: 'Core application information'}));
 
     // Save from one group without dropping values from other groups.
@@ -1486,7 +1486,7 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
     expect(await screen.findByText(/No Generic Scan Runs found yet/i)).toBeInTheDocument();
     expect(screen.getByText('On demand')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Evaluation Overview' })).toHaveAttribute('href', '#overview');
-    expect(screen.getByRole('link', { name: 'Rule / Pi Comparison' })).toHaveAttribute('href', '#comparisons');
+    expect(screen.getByRole('link', { name: 'Rule / Judge (historical) Comparison' })).toHaveAttribute('href', '#comparisons');
 
     // Clicking Browse Native Reports lazy-loads /api/reports/saved-runs once
     fireEvent.click(screen.getByRole('button', { name: /Browse Native Reports/i }));
@@ -1518,7 +1518,7 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
     expect(genericRunsCalls).toBe(2);
 
     // Advanced Reporting deep-links #comparisons & #overview work cleanly and explain empty manifests
-    fireEvent.click(screen.getByRole('link', { name: 'Rule / Pi Comparison' }));
+    fireEvent.click(screen.getByRole('link', { name: 'Rule / Judge (historical) Comparison' }));
     expect(await screen.findByText(/No manifest-selected Judge comparisons/i)).toBeInTheDocument();
     window.location.hash = '#overview';
     expect(await screen.findByText(/No execution reports selected/i)).toBeInTheDocument();

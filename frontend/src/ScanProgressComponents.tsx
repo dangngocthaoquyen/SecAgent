@@ -175,12 +175,12 @@ export function ScanProgressBar({
       </div>
 
       {isStopping && (
-        <p className="notice warn" role="status" data-testid="scan-stopping-notice">
+        <p className="notice" role="status" data-testid="scan-stopping-notice">
           Stopping... Backend cancellation has been recorded. Waiting for active step cleanup without dispatching further testcases.
         </p>
       )}
       {status === 'cancelled' && (
-        <p className="notice warn" role="status" data-testid="scan-cancelled-notice">
+        <p className="notice" role="status" data-testid="scan-cancelled-notice">
           Scan cancelled by operator. Completed testcase verdicts and reports remain preserved; unexecuted testcases were not graded PASS or FAIL.
         </p>
       )}

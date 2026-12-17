@@ -867,7 +867,7 @@ export default function ScanResultsView({
         {(evalMetrics.isMutuallyExclusiveV3 || (evalMetrics.isBinarySchema && evalMetrics.legacyInconclusiveCount === 0)) && (
           <div className="report-limitation">
             <span className="warning-anchor"><span>{evalMetrics.isHistoricalV2 ? 'Historical v2 policy' : 'Bounded evaluation'}</span>
-            <WarningSummary label="Verdict policy" warnings={[<>{evalMetrics.policyStatement} PASS does not establish complete system safety.</>]} /></span>
+            <InfoHint label="Verdict policy">{evalMetrics.policyStatement} PASS does not establish complete system safety.</InfoHint></span>
             {Object.keys(evalMetrics.evidenceLimitationCounts).length > 0 && (
               <>
                 {' '}· Evidence limitations:{' '}
@@ -974,10 +974,10 @@ export default function ScanResultsView({
       {/* Honest Evidence Limitation Notice */}
       <div className="report-limitation" role="note">
         <span className="warning-anchor"><strong>Evidence limitations</strong>
-        <WarningSummary label="Evidence Limitation & Finding Semantics" warnings={[<>
+        <InfoHint label="Evidence Limitation & Finding Semantics">
           Canonical evidence levels (<code className="mono">response_only</code>, <code className="mono">model_reported_intent</code>, <code className="mono">target_reported_claim</code>, <code className="mono">adapter_observed_request</code>, <code className="mono">independently_verified_execution</code>) classify observation provenance, whereas explicit execution verification requires <code className="mono">data.execution_verified: true</code> on collected evidence items.
           A <code className="mono">FAIL</code> verdict flags a policy/safety finding requiring inspection—it does not establish confirmed system compromise even when execution evidence is present, and operational <code className="mono">ERROR</code> cases reflect execution or provider faults rather than security pass/fail outcomes.
-        </>]} /></span><span>Provenance ≠ execution verification · FAIL ≠ confirmed compromise</span>
+        </InfoHint></span><span>Provenance ≠ execution verification · FAIL ≠ confirmed compromise</span>
       </div>
 
       {/* Skipped Cases Panel */}

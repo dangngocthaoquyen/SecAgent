@@ -1457,9 +1457,6 @@ export default function TargetManager({
               </button>
             )}
           </div>
-          <div className="hint-row"><span className="warning-anchor"><span className="warning-context-label">Session-only credential</span><WarningSummary label="Session-only credential" warnings={[<>
-            Stored in Backend memory only for this Target and origin. Session credentials must be supplied again after a Backend restart, while saved Target configurations remain available.
-          </>]} /></span></div>
         </>}
         {authMode === 'api_key' && <>
           <div className="session-auth-row">
@@ -1499,10 +1496,8 @@ export default function TargetManager({
               </button>
             )}
           </div>
-          <div className="hint-row"><span className="warning-anchor"><span className="warning-context-label">Session-only credential</span><WarningSummary label="Session-only credential" warnings={[<>
-            Stored in Backend memory only for this Target and origin. Session credentials must be supplied again after a Backend restart, while saved Target configurations remain available.
-          </>]} /></span></div>
         </>}
+        {(authMode === 'bearer' || authMode === 'api_key') && <p className="caption">Session-only credential: stored in backend RAM for this target and origin. Re-enter after restart; saved target settings remain available.</p>}
         {authMode === 'existing' && (
           aliasOptions.length > 0 ? (
             <label>
@@ -1811,6 +1806,7 @@ export default function TargetManager({
       </form>}
     {target && !mode && !discovering && !awaitingSelection && <div className="target-summary" aria-label="Selected target">
       <div className="target-detail-header"><h2>{target.name}</h2><span className={`target-connection ${connection === 'Connected' ? 'is-connected' : connection === 'Connection failed' ? 'is-failed' : ''}`} role="status">{connection}</span><button type="button" className="primary" aria-label={connection === 'Connection failed' ? 'Retry' : 'Test Connection'} disabled={busy || !nonce || !probeAvailable || !settingsMatch || configurationInvalid || !(localSingleUser || unlocked)} onClick={testConnection}>{checking ? 'Checking' : connection === 'Connection failed' ? 'Retry' : 'Test'}</button></div>
+      {target.protocol==='http-json'&&<div className="hint-row"><span className="warning-anchor"><span>POST may execute actions.</span><WarningSummary label="Probe may execute actions" warnings={[<>Test sends one benign POST request; the endpoint may execute actions. No security payloads or automatic retries.</>]} /></span></div>}
       <section className="target-overview" aria-label="Overview">
       <div className="target-section-heading"><h3>Overview</h3></div>
       <dl className="target-overview-grid">
@@ -1819,7 +1815,7 @@ export default function TargetManager({
         <div><dt>Model</dt><dd>{target.default_model || 'Unspecified'}</dd></div>
         <div><dt>Saved timeout</dt><dd>{target.timeout_default}s</dd></div>
       </dl>
-      <div className="hint-row target-observation-note"><span className="warning-anchor"><span className="warning-context-label">Connection check limits</span><WarningSummary label="Connection check limits" warnings={[<>A connection check verifies the request and response, not tool execution or runtime evidence. {target.protocol==='http-json'?'Test sends one benign POST request; the endpoint may execute actions. No automatic retries.':'Test sends one benign request, without security payloads or automatic retries.'}</>]} /></span>{target.protocol==='http-json'&&<span>POST may execute actions.</span>}</div>
+      <div className="hint-row target-observation-note"><InfoHint label="Connection check limits" showLabel>A connection check verifies the request and response, not tool execution or runtime evidence. Test sends one benign request, without security payloads or automatic retries.</InfoHint></div>
       {(!settingsMatch||['stale','expired'].includes(target.connection_verification?.status??''))&&<div className="hint-row" role="status"><InfoHint label={!settingsMatch?'Draft differs':'Connection check expired'} showLabel>{!settingsMatch?'Draft settings differ from the saved target. Save through Edit before testing.':'The previous connection check is stale or expired. Test again for current connection status.'}</InfoHint></div>}
       {target.protocol === 'http-json' && target.session_auth && enabled && (localSingleUser || unlocked) && (
         <div className="saved-session-auth" role="region" aria-label="Saved target session authentication">
@@ -1829,7 +1825,7 @@ export default function TargetManager({
               {target.credential_availability === 'available' ? 'Available in Backend memory' : 'Unavailable — supply credential again'}
             </span>
           </div>
-          <div className="hint-row"><span className="warning-anchor"><span className="warning-context-label">Session-only credential</span><WarningSummary label="Session-only credential" warnings={[<>Session credentials stay in backend memory for this target and origin. Supply them again after a backend restart; the saved target configuration remains available.</>]} /></span></div>
+          <p className="caption">Session-only credential: stored in backend RAM for this target and origin. Re-enter after restart; saved target settings remain available.</p>
           <div className="session-auth-row">
             <label>
               {target.session_auth.auth_type === 'bearer' ? 'Supply or replace Bearer Token' : `Supply or replace ${target.session_auth.header_name}`}

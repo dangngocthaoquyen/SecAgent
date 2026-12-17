@@ -132,7 +132,7 @@ export default function GeneratorConfigForm({
         </div>
         {providerStatus && !providerStatus.credential_available && (
           <p role="alert" style={{ color: 'var(--fail)', marginTop: 8, marginBottom: 0 }}>
-            <StatusIcon tone="error"/>Server credential is missing (<code>DEEPSEEK_API_KEY</code>). <InfoHint label="Server credential">Configure the key in the backend server environment; raw API keys are never accepted or displayed in the browser.</InfoHint>
+            <StatusIcon tone="error"/>Server credential is missing (<code>DEEPSEEK_API_KEY</code>). <InfoHint label="Server credential">Enter DEEPSEEK_API_KEY in the DeepSeek API key (RAM session) panel in New Scan, or set it in the backend environment. Session keys stay in backend memory and must be entered again after a restart.</InfoHint>
           </p>
         )}
         {providerStatusError && (

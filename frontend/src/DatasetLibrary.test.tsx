@@ -105,7 +105,7 @@ it('retains visible Judge requirements and exact unsupported-format and size err
  const save=vi.spyOn(testingApi,'importDataset');render(<DatasetLibrary/>);
  expect(await screen.findByText('Judge setup required')).toBeVisible();
  fireEvent.focus(screen.getByRole('button',{name:'About Shared Judge'}));
- expect(screen.getByRole('tooltip')).toHaveTextContent('Judge credential is absent in this application process.');
+ expect(screen.getByRole('tooltip')).toHaveTextContent('Judge credential missing. Enter DEEPSEEK_API_KEY in the DeepSeek API key (RAM session) panel in New Scan, or set it in the backend environment.');
  fireEvent.keyDown(document,{key:'Escape'});
  fireEvent.focus(screen.getByRole('button',{name:'About Import formats'}));
  expect(screen.getByRole('tooltip')).toHaveTextContent('max 5 MB, up to 100 cases');

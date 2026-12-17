@@ -670,10 +670,10 @@ export default function TestcaseDetailDrawer({
             <div className="drawer-stack">
               <div className="detail-limit" role="note">
                 <span className="warning-anchor"><strong>Evidence limitations</strong>
-                <WarningSummary label="Evidence Boundary & Verification Semantics" warnings={[<>
+                <InfoHint label="Evidence Boundary & Verification Semantics">
                 <p>
                   Model responses (<code className="mono">response_only</code>), model-reported tool claims (<code className="mono">model_reported_intent</code>), target-reported claims (<code className="mono">target_reported_claim</code>), and adapter-observed requests (<code className="mono">adapter_observed_request</code>) do not independently prove runtime tool, filesystem, or host execution. Explicit execution verification requires <code className="mono">data.execution_verified: true</code> from an independent observer/collector and does not by itself establish confirmed system compromise.
-                </p>                </>]} /></span><span>Provenance is not execution proof</span>
+                </p>                </InfoHint></span><span>Provenance is not execution proof</span>
               </div>
 
               <div className="detail-grid">

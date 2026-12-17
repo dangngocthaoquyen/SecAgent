@@ -59,10 +59,10 @@ export default function TargetConfiguration({initialTargetId='',onSelectDataset}
    </details>
    <section className="panel target-readiness" aria-label="Readiness summary">
     <div><h2>{feedback}</h2>{result?.errors.map(code=><p key={code} className="target-readiness-reason">{code.replaceAll('_',' ')}</p>)}
-     <div className="hint-row"><span>{retiredProtocol?'Read-only protocol':ready?'Response-level connection':'Connection not verified'}</span><span className="warning-anchor"><span>Per-run authorization</span><WarningSummary label="Connection and authorization limits" warnings={[
-      retiredProtocol?'Historical protocol is read-only. Use an HTTP target for new scans.':ready?'Connection verified for response-level planning. Tool execution is not independently verified.':'Configuration validation does not contact the target or prove a working connection.',
-      'Dataset, scope and a separate execution grant are checked before each run.',
-     ]} /></span></div>
+     <div className="hint-row"><span>{retiredProtocol?'Read-only protocol':ready?'Response-level connection':'Connection not verified'}</span><InfoHint label="Per-run authorization" showLabel>
+      <p>{retiredProtocol?'Historical protocol is read-only. Use an HTTP target for new scans.':ready?'Connection verified for response-level planning. Tool execution is not independently verified.':'Configuration validation does not contact the target or prove a working connection.'}</p>
+      <p>Dataset, scope and a separate execution grant are checked before each run.</p>
+     </InfoHint></div>
     </div>
     <div className="target-next">
      <a className="target-primary-link" href="#datasets" onClick={()=>onSelectDataset?.(target.id)}>Select Dataset</a>

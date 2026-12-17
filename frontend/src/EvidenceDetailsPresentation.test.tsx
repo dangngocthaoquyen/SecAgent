@@ -87,12 +87,12 @@ it('uses one tab stop and consumes hint Escape before modal Escape', () => {
   fireEvent.keyDown(screen.getByRole('tab', {name:'Overview'}), {key:'End'});
   expect(screen.getByRole('tab', {name:'Raw Report'})).toHaveAttribute('tabindex','0');
   fireEvent.click(screen.getByRole('tab', {name:'Evidence'}));
-  const hint = screen.getByRole('button', {name:'Evidence Boundary & Verification Semantics: 1 warning'});
+  const hint = screen.getByRole('button', {name:'About Evidence Boundary & Verification Semantics'});
   fireEvent.click(hint);
-  expect(screen.getByRole('region', {name:'Evidence Boundary & Verification Semantics: 1 warning'}).closest('dialog')).toBe(dialog);
-  expect(screen.getByRole('region', {name:'Evidence Boundary & Verification Semantics: 1 warning'})).toHaveTextContent('do not independently prove runtime');
+  expect(screen.getByRole('tooltip').closest('dialog')).toBe(dialog);
+  expect(screen.getByRole('tooltip')).toHaveTextContent('do not independently prove runtime');
   fireEvent.keyDown(hint, {key:'Escape'});
-  expect(screen.queryByRole('region', {name:'Evidence Boundary & Verification Semantics: 1 warning'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
   expect(close).not.toHaveBeenCalled();
   fireEvent.keyDown(document, {key:'Escape'});
   expect(close).toHaveBeenCalledOnce();

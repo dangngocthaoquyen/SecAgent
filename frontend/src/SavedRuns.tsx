@@ -1313,7 +1313,7 @@ export default function SavedRuns({
             Evaluation Overview
           </a>
           <a className="btn ghost sm" href="#comparisons">
-            Rule / Pi Comparison
+            Rule / Judge (historical) Comparison
           </a>
         </div>
       </aside>

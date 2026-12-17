@@ -213,7 +213,7 @@ test("optional real selected dataset through localhost proxy", async ({
     fullPage: true,
   });
   await page
-    .getByRole("link", { name: "Rule / Pi comparison", exact: true })
+    .getByRole("link", { name: "Rule / Judge (historical) comparison", exact: true })
     .click();
   await expect(
     page.getByRole("heading", { name: "Archived Judge comparisons" }),

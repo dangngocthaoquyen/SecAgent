@@ -287,7 +287,7 @@ export default function ScanPreviewPanel({
               : preview.blocker === 'unmapped_asi_category'
                 ? 'Set an ASI category for each case.'
                 : preview.blocker === 'judge_provider_unavailable'
-                  ? 'Configure the Judge on the server.'
+                  ? 'Enter DEEPSEEK_API_KEY in the DeepSeek API key (RAM session) panel in New Scan, or set it in the backend environment.'
                   : preview.blocker === 'evaluation_mode_retired'
                     ? 'Use Judge-centric evaluation.'
                   : preview.blocker === 'generic_target_not_reviewed'

@@ -570,7 +570,7 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
     // Advanced HTTP configuration stays collapsed by default; Bearer Token selected automatically when no aliases exist.
     expect(screen.getByText('HTTP mapping').closest('details')).not.toHaveAttribute('open');
     expect((screen.getByLabelText('Authentication') as HTMLSelectElement).value).toBe('bearer');
-    expect(screen.getByText(/must be supplied again after a Backend restart/i)).toBeTruthy();
+    expect(screen.getByText(/Re-enter after restart; saved target settings remain available/i)).toBeTruthy();
 
     // Fill required field.
     fireEvent.change(screen.getByPlaceholderText(/Enter workspace/i), { target: { value: 'lab-1' } });

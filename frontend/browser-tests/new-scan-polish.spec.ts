@@ -62,7 +62,7 @@ for(const viewport of [{width:1920,height:1080},{width:1536,height:864},{width:1
       await expect(warningTrigger).toBeFocused();
       const hint=page.getByRole('button',{name:'About Server credential'});
       await hint.focus();
-      await expect(page.getByRole('tooltip')).toContainText('raw API keys are never accepted or displayed');
+      await expect(page.getByRole('tooltip')).toContainText('DeepSeek API key (RAM session) panel in New Scan');
       const popup=await page.getByRole('tooltip').boundingBox();
       expect(popup!.x).toBeGreaterThanOrEqual(0);expect(popup!.x+popup!.width).toBeLessThanOrEqual(viewport.width);
       expect(popup!.y).toBeGreaterThanOrEqual(0);expect(popup!.y+popup!.height).toBeLessThanOrEqual(viewport.height);

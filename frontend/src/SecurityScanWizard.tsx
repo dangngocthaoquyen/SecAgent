@@ -2061,7 +2061,7 @@ export default function SecurityScanWizard({
       })}
      </ol>
      {workflowSnapshot.status==='cancelled'&&(
-      <div className="notice warn" role="status" data-testid="unified-workflow-cancelled-notice" style={{marginTop:'0.65rem'}}>
+      <div className="notice" role="status" data-testid="unified-workflow-cancelled-notice" style={{marginTop:'0.65rem'}}>
        <strong>Workflow Cancelled:</strong> Stopped by operator. Any already-saved dataset and completed testcase reports remain preserved.
       </div>
      )}

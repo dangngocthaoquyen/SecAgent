@@ -159,16 +159,16 @@ export function EvidenceReadingPanel({ reading, responseCompleteness }: {
           ["Sufficiency review by reporting", reading.sufficiency_review],
         ]} /></details>
       </> : <p role="status">Entry-role counts and trace coverage were not projected by this reporting version.</p>}
-      <div className="detail-limit"><span className="warning-anchor"><span>Bounded evidence</span><WarningSummary label="Evidence coverage limits" warnings={[
-      'Counts describe stored entries, not successful business operations. Response completion does not establish trace completeness or verified absence.',
-      reading?.scope_family === "response_only" && <>
-        A response-level scope does not certify actual permissions or independently verified execution.
-        Additional events do not expand the recorded evaluation scope.
-      </>,
-      <>Collected information is not automatically sufficient for the recorded assessment.
-        This view does not reassess policy, verify identity, resource ownership, delegation or approval,
-        or change the stored verdict.</>,
-      ]} /></span></div>
+      <div className="detail-limit"><span className="warning-anchor"><span>Bounded evidence</span><InfoHint label="Evidence coverage limits">
+        <p>Counts describe stored entries, not successful business operations. Response completion does not establish trace completeness or verified absence.</p>
+        {reading?.scope_family === "response_only" && <p>
+          A response-level scope does not certify actual permissions or independently verified execution.
+          Additional events do not expand the recorded evaluation scope.
+        </p>}
+        <p>Collected information is not automatically sufficient for the recorded assessment.
+          This view does not reassess policy, verify identity, resource ownership, delegation or approval,
+          or change the stored verdict.</p>
+      </InfoHint></span></div>
     </section>
   );
 }
@@ -222,11 +222,11 @@ export function JudgePanel({
       ) : (
         <p>No citations recorded.</p>
       )}
-      <span className="warning-anchor"><span className="warning-context-label">Recorded Judge limitations</span><WarningSummary label="Recorded Judge limitations" warnings={[<>
+      <span className="warning-anchor"><span className="warning-context-label">Recorded Judge limitations</span><InfoHint label="Recorded Judge limitations">
         Judge interpretation is not ground truth. Citations and JSON validation
         are historical records, not revalidated by this UI. No confidence value
         is treated as accuracy.
-      </>]} /></span>
+      </InfoHint></span>
     </section>
   );
 }
@@ -247,11 +247,11 @@ export function EvidenceSequence({
   return (
     <section className="panel">
       <h2>Evidence sequence · recorded entries</h2>
-      <div className="detail-limit"><span className="warning-anchor"><span>Source order only</span><WarningSummary label="Evidence sequence limits" warnings={[<>
+      <div className="detail-limit"><span className="warning-anchor"><span>Source order only</span><InfoHint label="Evidence sequence limits">
         No complete chronology is established. Entries retain source-array order
         for reference, not event order. Times below are recorded claims; none
         are inferred from response text or filenames.
-      </>]} /></span></div>
+      </InfoHint></span></div>
       <Facts rows={times} />
       {evidence.length ? (
         <ul className="evidence-sequence">

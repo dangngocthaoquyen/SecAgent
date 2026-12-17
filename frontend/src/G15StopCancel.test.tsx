@@ -256,6 +256,8 @@ describe('G15-P1 Frontend Stop/Cancel and Reload Recovery', () => {
       expect(screen.getByTestId('stop-scan-btn')).toBeDisabled();
       expect(screen.getByTestId('stop-scan-btn')).toHaveTextContent('Stopping...');
       expect(screen.getByTestId('scan-stopping-notice')).toBeInTheDocument();
+      expect(screen.getByTestId('scan-stopping-notice')).toHaveAttribute('role', 'status');
+      expect(screen.getByTestId('scan-stopping-notice')).not.toHaveClass('warn');
     });
 
     // 4. Backend transitions to terminal cancelled -> polling picks it up, shows Cancelled results,
@@ -309,6 +311,8 @@ describe('G15-P1 Frontend Stop/Cancel and Reload Recovery', () => {
     await waitFor(() => {
       expect(screen.getByTestId('unified-workflow-status')).toHaveTextContent('cancelled');
       expect(screen.getByTestId('unified-workflow-cancelled-notice')).toBeInTheDocument();
+      expect(screen.getByTestId('unified-workflow-cancelled-notice')).toHaveAttribute('role', 'status');
+      expect(screen.getByTestId('unified-workflow-cancelled-notice')).not.toHaveClass('warn');
     });
   });
 });

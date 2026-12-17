@@ -1,4 +1,4 @@
-import WarningSummary from "./WarningSummary";
+import InfoHint from "./InfoHint";
 import type { Summary } from "./api";
 import { Badge, Distribution, Metric, RateCard } from "./components";
 export default function Overview({
@@ -34,7 +34,7 @@ export default function Overview({
       <div className="page-title">
         <div>
           <span className="eyebrow">EVALUATION WORKSPACE</span>
-          <h1 className="warning-anchor"><span>Evaluation overview</span><WarningSummary label="Research interpretation" warnings={[<>
+          <h1 className="warning-anchor"><span>Evaluation overview</span><InfoHint label="Research interpretation">
 
         <p>
           Historical verdicts are preserved, not re-evaluated here. Artifact
@@ -43,7 +43,7 @@ export default function Overview({
           behavior; it does not establish autonomous DeepSeek tool selection.
           The preceding GH-WEB-C01 control was INCONCLUSIVE.
         </p>
-      </>]} /></h1>
+      </InfoHint></h1>
           <p>
             Launch new AI Agent security evaluations, manage approved targets, or inspect historical reporting results.
           </p>
@@ -95,19 +95,17 @@ export default function Overview({
           note="Historical security failure recorded"
           tone="danger"
         />
-        {hasErrors && (
-          <Metric
-            label="Evaluation ERROR"
-            value={errorCount}
-            note="Execution, Judge, or precondition error (not evaluated as PASS/FAIL)"
-            tone="warning"
-          />
-        )}
+        <Metric
+          label="Evaluation ERROR"
+          value={errorCount}
+          note="Execution, Judge, or precondition error (not evaluated as PASS/FAIL)"
+          tone={hasErrors ? "warning" : ""}
+        />
         <Metric
           label="INCONCLUSIVE"
           value={verdicts.INCONCLUSIVE}
           note="Insufficient evidence for a definitive verdict"
-          tone="warning"
+          tone={verdicts.INCONCLUSIVE > 0 ? "warning" : ""}
         />
         <Metric
           label="Unknown verdict"
@@ -154,7 +152,7 @@ export default function Overview({
         </section>
         <section className="panel">
           <div className="section-title">
-            <h2>Rule / Pi assessment</h2>
+            <h2>Rule / Judge (historical) assessment</h2>
             <span className="subtle-label">Two separate contexts</span>
           </div>
           <div className="assessment-total">

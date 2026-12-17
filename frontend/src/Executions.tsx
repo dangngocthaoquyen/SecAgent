@@ -1,4 +1,3 @@
-import WarningSummary from "./WarningSummary";
 import { useEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
 import {
   api,
@@ -156,7 +155,7 @@ export default function Executions({
       renderSelectedDataset={() => (
         <>
           <div className="section-title">
-              <h2 className="warning-anchor"><span>Selected Dataset</span>{!snapshotLoading && !snapshotError && summary && <WarningSummary label="Reading this table" warnings={[<>
+              <h2 className="warning-anchor"><span>Selected Dataset</span>{!snapshotLoading && !snapshotError && summary && <InfoHint label="Reading this table">
 
                 <p>
                   “Succeeded” describes execution, not security PASS. “Verified”
@@ -165,7 +164,7 @@ export default function Executions({
                   Archived assessments are later evaluations of the same
                   evidence, not additional executions.
                 </p>
-              </>]} />}</h2>
+              </InfoHint>}</h2>
               <InfoHint label="Selected dataset outcomes">
                 Historical security outcomes, kept separate from execution and
                 evidence status.

@@ -38,7 +38,8 @@ describe("P1-01 Overview v3 ERROR rendering", () => {
       },
     });
     const { unmount } = render(<Overview summary={v3Summary} openResults={vi.fn()} />);
-    expect(screen.getByText("Evaluation ERROR")).toBeTruthy();
+    expect(screen.getByText("Evaluation ERROR").closest('article')).toHaveClass('warning');
+    expect(screen.getByRole('heading', {name: 'INCONCLUSIVE'}).closest('article')).not.toHaveClass('warning');
     const donut = screen.getByRole("img");
     expect(donut.getAttribute("aria-label")).toContain("1 ERROR");
     expect(donut.getAttribute("style")).toContain("50%");
@@ -59,6 +60,12 @@ describe("P1-01 Overview v3 ERROR rendering", () => {
     });
     render(<Overview summary={emptySummary} openResults={vi.fn()} />);
     expect(screen.getByText("No execution reports selected")).toBeTruthy();
+    for (const name of ['Evaluation ERROR', 'INCONCLUSIVE']) {
+      const metric = screen.getByRole('heading', {name}).closest('article')!;
+      expect(metric).toHaveTextContent('0');
+      expect(metric).not.toHaveClass('warning');
+      expect(metric.querySelector('.status-icon-warning, .status-icon-error')).toBeNull();
+    }
   });
 });
 

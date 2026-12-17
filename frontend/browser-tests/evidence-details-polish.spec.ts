@@ -78,9 +78,9 @@ for (const viewport of [{width:1920,height:1080},{width:1536,height:864},{width:
     await expect(page.getByRole('tab',{name:'Prompt',exact:true})).toBeFocused();
     await page.getByRole('tab',{name:'Evidence',exact:true}).click();
     await expect(page.getByRole('heading',{name:'reading_note_0',exact:true})).toBeVisible();
-    const hint=page.getByRole('button',{name:'Evidence Boundary & Verification Semantics: 1 warning'});
-    await hint.hover();await expect(page.getByRole('region', {name:'Evidence Boundary & Verification Semantics: 1 warning'})).toBeVisible();
-    await hint.focus();await page.keyboard.press('Enter');const tooltip=page.getByRole('region', {name:'Evidence Boundary & Verification Semantics: 1 warning'});
+    const hint=page.getByRole('button',{name:'About Evidence Boundary & Verification Semantics'});
+    await hint.hover();await expect(page.getByRole('tooltip')).toBeVisible();
+    await hint.focus();await page.keyboard.press('Enter');const tooltip=page.getByRole('tooltip');
     await expect(tooltip).toBeVisible();
     expect(await tooltip.evaluate(n=>!!n.closest('dialog[open]'))).toBe(true);
     const popup=await tooltip.boundingBox();
@@ -89,8 +89,8 @@ for (const viewport of [{width:1920,height:1080},{width:1536,height:864},{width:
     expect(popup!.y+popup!.height).toBeLessThanOrEqual(viewport.height+1);
     expect(await tooltip.evaluate(n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})).toBe(true);
     await page.keyboard.press('Escape');await expect(tooltip).toHaveCount(0);await expect(dialog).toBeVisible();
-    await page.keyboard.press('Space');await expect(page.getByRole('region', {name:'Evidence Boundary & Verification Semantics: 1 warning'})).toBeVisible();
-    await page.keyboard.press('Escape');await expect(page.getByRole('region', {name:'Evidence Boundary & Verification Semantics: 1 warning'})).toHaveCount(0);await expect(dialog).toBeVisible();
+    await page.keyboard.press('Space');await expect(page.getByRole('tooltip')).toBeVisible();
+    await page.keyboard.press('Escape');await expect(page.getByRole('tooltip')).toHaveCount(0);await expect(dialog).toBeVisible();
     await page.locator('.drawer-body').evaluate(n=>n.scrollTop=n.scrollHeight);
     const end=page.getByText('No collector diagnostics were recorded for this testcase.',{exact:true});
     const endBox=await end.boundingBox();
