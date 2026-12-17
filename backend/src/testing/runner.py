@@ -85,6 +85,7 @@ class Runner:
             raise ValueError("Runner evaluator injection must use the validated Judge-centric evaluator.")
         self._diagnostics = []
         self._evaluation_config = evaluation_config or RunnerEvaluationConfig()
+        self._judge_provider = judge_provider
         self._judge_provider_name: str | None = None
         self._judge_model_name: str | None = None
         if judge_provider is not None:
@@ -97,6 +98,9 @@ class Runner:
         elif self._evaluation_config.pi is not None:
             self._judge_provider_name = self._evaluation_config.pi.provider
             self._judge_model_name = self._evaluation_config.pi.model
+        elif self._evaluation_config.deepseek_http is not None:
+            self._judge_provider_name = "deepseek_http"
+            self._judge_model_name = self._evaluation_config.deepseek_http.model
         self._budget = None
         self._evaluator = evaluator
         if self._evaluator is None:
@@ -459,6 +463,8 @@ class Runner:
         ]
         if self._evaluation_config.pi:
             names.extend(self._evaluation_config.pi.credential_env)
+        if self._evaluation_config.deepseek_http:
+            names.append(self._evaluation_config.deepseek_http.credential_env)
         for spec in getattr(target, "evidence_sources", []) or []:
             if isinstance(spec, dict) and isinstance(spec.get("headers"), dict):
                 for raw_val in spec["headers"].values():
@@ -507,6 +513,16 @@ class Runner:
                     values.add(value)
                     if value.lower().startswith(("bearer ", "basic ")):
                         values.add(value.split(" ", 1)[1])
+        try:
+            sensitive_values = getattr(self._judge_provider, "sensitive_values", None)
+            if callable(sensitive_values):
+                for value in sensitive_values():
+                    if isinstance(value, str) and value:
+                        values.add(value)
+                        if value.strip():
+                            values.add(value.strip())
+        except Exception:
+            pass
         return tuple(values)
 
     def _build_report(self, testcase, target, test_input, result):

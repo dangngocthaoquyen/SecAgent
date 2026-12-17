@@ -1,10 +1,10 @@
 import {useEffect, useId, useRef, useState} from 'react';
 import {testingApi, type ProviderCredentialMetadata} from './testingApi';
 
-type Props = {operatorSecret: string; nonce: string};
+type Props = {operatorSecret: string; nonce: string; onStatusChange?: () => void};
 
-/** Standalone RAM credential administration; no execution consumers. */
-export default function ProviderCredentialPanel({operatorSecret, nonce}: Props) {
+/** RAM credential administration with an optional status refresh callback. */
+export default function ProviderCredentialPanel({operatorSecret, nonce, onStatusChange}: Props) {
   const inputId = useId();
   const [value, setValue] = useState('');
   const [metadata, setMetadata] = useState<ProviderCredentialMetadata|null>(null);
@@ -40,7 +40,7 @@ export default function ProviderCredentialPanel({operatorSecret, nonce}: Props) 
       const status = clear
         ? await testingApi.clearProviderCredential(operatorSecret, nonce, signal)
         : await testingApi.setProviderCredential(value, operatorSecret, nonce, signal);
-      if (!signal.aborted) {setValue(''); setMetadata(status);}
+      if (!signal.aborted) {setValue(''); setMetadata(status); onStatusChange?.();}
     } catch {
       if (!signal.aborted) {
         setMetadata(null);

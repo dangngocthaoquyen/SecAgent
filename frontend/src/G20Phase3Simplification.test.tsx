@@ -168,6 +168,9 @@ function mockWizardBootstrap(targets: TargetPreset[]) {
 describe('G20 Phase 3 — Workflow & Confirmation Simplification UI', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(testingApi, 'getProviderCredentialStatus').mockResolvedValue({
+      credential_available: false, generation: null, updated_at: null,
+    });
     window.location.hash = '';
     sessionStorage.clear();
   });

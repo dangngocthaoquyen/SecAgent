@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from evaluators import EvaluationRequestBuilder, HybridEvaluator
 from integrations.external_evaluator.base import ExternalEvaluatorProvider
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
 from integrations.external_evaluator.models import ExternalEvaluationOutcome, ProviderFault, ProviderFaultCode
 from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider
 
@@ -22,12 +23,15 @@ class RunnerEvaluationConfig(BaseModel):
     allow_live_judge: bool = Field(default=False, strict=True)
     max_judge_calls: int = Field(default=0, ge=0, strict=True)
     pi: PiEvaluatorConfig | None = None
+    deepseek_http: DeepSeekJudgeConfig | None = None
     require_complete_response_for_semantic: bool = Field(default=False, strict=True)
     max_technical_retries: int = Field(default=0, ge=0, le=3, strict=True)
     max_validation_repairs: int = Field(default=0, ge=0, le=1, strict=True)
 
     @model_validator(mode="after")
     def explicit_activation(self):
+        if self.pi is not None and self.deepseek_http is not None:
+            raise ValueError("Configure either Pi or DeepSeek HTTP Judge, not both.")
         if self.mode == "rule_only":
             raise ValueError(
                 "evaluation_mode_retired: Standalone rule_only evaluation mode has been retired. "
@@ -37,8 +41,8 @@ class RunnerEvaluationConfig(BaseModel):
             raise ValueError(
                 f"unsupported_evaluation_mode: Unsupported evaluation mode {self.mode!r}; expected 'hybrid'."
             )
-        if self.allow_live_judge and (not self.judge_enabled or self.pi is None):
-            raise ValueError("Live Judge opt-in requires judge_enabled and Pi configuration.")
+        if self.allow_live_judge and (not self.judge_enabled or (self.pi is None and self.deepseek_http is None)):
+            raise ValueError("Live Judge opt-in requires judge_enabled and Pi or DeepSeek HTTP configuration.")
         return self
 
 
@@ -112,18 +116,22 @@ class BudgetedJudgeProvider(ExternalEvaluatorProvider):
         return self.delegate.evaluate(request)
 
 
-def configured_evaluator(config, provider, diagnostic_sink, *, bundle_loader=None):
+def configured_evaluator(config, provider, diagnostic_sink, *, bundle_loader=None, credential_resolver=None):
     if config.mode != "hybrid":
         raise ValueError(
             "evaluation_mode_retired: Standalone rule_only evaluation mode has been retired; "
             "SecAgent uses the unified 'hybrid' evaluation methodology."
         )
-    if provider is not None and isinstance(PiEvaluatorProvider, type) and isinstance(provider, PiEvaluatorProvider) and not config.allow_live_judge:
-        raise ValueError("Pi requires explicit live Judge opt-in.")
+    if provider is not None and isinstance(provider, (PiEvaluatorProvider, DeepSeekJudgeProvider)) and not config.allow_live_judge:
+        raise ValueError("Pi or DeepSeek HTTP requires explicit live Judge opt-in.")
     if config.judge_enabled and provider is None:
         if not config.allow_live_judge:
-            raise ValueError("Supply a trusted offline provider or explicitly opt into live Pi.")
-        provider = PiEvaluatorProvider(config.pi, bundle_loader=bundle_loader)
+            raise ValueError("Supply a trusted offline provider or explicitly opt into a live Judge.")
+        if config.deepseek_http is not None:
+            provider = DeepSeekJudgeProvider(config.deepseek_http, bundle_loader=bundle_loader,
+                                             credential_resolver=credential_resolver)
+        else:
+            provider = PiEvaluatorProvider(config.pi, bundle_loader=bundle_loader)
     budget = BudgetedJudgeProvider(config, provider)
     request_builder = EvaluationRequestBuilder(bundle_loader=bundle_loader) if bundle_loader is not None else None
     return HybridEvaluator(

@@ -12,7 +12,7 @@ Contract notes (aligned with official DeepSeek Chat Completions API as of 2026-1
   `supports_thinking_control=False`) and fail closed if unsupported features are requested.
 - Endpoint is restricted to an explicit server-owned HTTPS allowlist (never accepts
   arbitrary provider URLs from UI/request).
-- Credentials are read strictly from a server-configured environment variable name
+- Credentials are read from a server-owned resolver or configured environment variable name
   (default: DEEPSEEK_API_KEY); never logs, persists, or returns raw API keys.
 - Single attempt per `generate()` call (`call_count` in {0, 1}); bounded retries are
   owned exclusively by the G11.3B Generator Service to avoid nested retry amplification.
@@ -27,7 +27,7 @@ import os
 import re
 from threading import Event
 import time
-from typing import Any, Literal, Mapping
+from typing import Any, Callable, Literal, Mapping
 from urllib.parse import urlsplit
 
 import httpx
@@ -278,11 +278,13 @@ class DeepSeekHttpProvider:
         *,
         transport: httpx.BaseTransport | None = None,
         environ: Mapping[str, str] | None = None,
+        credential_resolver: Callable[[], str | None] | None = None,
     ) -> None:
         self._config = config or DeepSeekHttpConfig()
         self.model_name = self._config.model
         self._transport = transport
         self._environ = environ
+        self._credential_resolver = credential_resolver
 
     def __repr__(self) -> str:
         return (
@@ -291,8 +293,11 @@ class DeepSeekHttpProvider:
         )
 
     def _read_api_key(self) -> str | None:
-        source = os.environ if self._environ is None else self._environ
-        value = source.get(self._config.credential_env)
+        if self._credential_resolver is not None:
+            value = self._credential_resolver()
+        else:
+            source = os.environ if self._environ is None else self._environ
+            value = source.get(self._config.credential_env)
         if not isinstance(value, str):
             return None
         cleaned = value.strip()

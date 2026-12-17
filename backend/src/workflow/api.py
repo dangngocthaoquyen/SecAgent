@@ -17,6 +17,7 @@ from werkzeug.exceptions import HTTPException
 from workflow.catalog import CatalogError, ROOT, load_catalog, read_json, safe_file
 from workflow.management import ManagedTargetCatalog
 from workflow.provider_credentials import ProviderCredentialStore
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig
 from workflow.application_context import ApplicationContextStore
 from workflow.discovery import DiscoveryEngine
 from targets.adapters.discovery_providers import evidence_discovery_providers
@@ -450,6 +451,7 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             if (dispatcher is not None and getattr(dispatcher, "hybrid_config", None) is not None)
             else None
         )
+        judge_provider = getattr(dispatcher, "judge_provider", None)
         generic_run_service = GenericRunService(
             catalog=catalog,
             dataset_repo=dataset_repo,
@@ -458,6 +460,10 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             runs_root=default_runs_dir,
             controlled_runs_root=controlled_root,
             pi_config=pi_cfg,
+            judge_provider=judge_provider,
+            provider_credentials=provider_credentials,
+            deepseek_judge_config=(DeepSeekJudgeConfig(allow_remote_evaluation=True)
+                                  if pi_cfg is None and judge_provider is None else None),
             application_contexts=application_contexts,
             evidence_source_store=evidence_sources,
             target_lock_registry=shared_target_locks,
@@ -521,7 +527,7 @@ def create_app(catalog, *, port=8092, admission_policy=None,
 
     @app.route("/api/testing/provider-credentials", methods=["GET", "PUT", "POST", "DELETE"])
     def provider_credential_status():
-        # Standalone administration only: never shared with runtime consumers.
+        # Return credential metadata only; never expose the stored key.
         if not operator_authorized():
             return fail("operator_authentication_required", 403)
         if request.method == "GET":
@@ -576,7 +582,9 @@ def create_app(catalog, *, port=8092, admission_policy=None,
         resolved_gen_service = generator_service
     else:
         resolved_provider = (
-            generator_provider if generator_provider is not None else create_server_generator_provider()
+            generator_provider if generator_provider is not None else create_server_generator_provider(
+                credential_resolver=lambda: provider_credentials.resolve("deepseek") or os.environ.get("DEEPSEEK_API_KEY"),
+            )
         )
         resolved_gen_service = GeneratorService(
             provider=resolved_provider,

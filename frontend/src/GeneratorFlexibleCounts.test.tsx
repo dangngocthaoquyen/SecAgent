@@ -182,6 +182,9 @@ function GenerateAndRunHarness() {
 describe('Generator Flexible Per-ASI Counts (Phase 1)', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(testingApi, 'getProviderCredentialStatus').mockResolvedValue({
+      credential_available: false, generation: null, updated_at: null,
+    });
     window.sessionStorage.clear();
   });
 

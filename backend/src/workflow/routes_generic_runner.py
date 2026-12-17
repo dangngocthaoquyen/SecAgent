@@ -46,6 +46,7 @@ from evaluators.verdict_outcome import (
     build_evaluation_summary,
 )
 from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
 from observers.evidence_collectors import (
     CollectedEvidenceOutput,
     CollectorDiagnostic,
@@ -463,6 +464,8 @@ class GenericRunService:
         controlled_runs_root: Path | None = None,
         pi_config: PiEvaluatorConfig | None = None,
         judge_provider: Any = None,
+        deepseek_judge_config: DeepSeekJudgeConfig | None = None,
+        provider_credentials: Any = None,
         allowed_collector_roots: tuple[Path, ...] = (),
         application_contexts: Any = None,
         evidence_source_store: Any = None,
@@ -479,6 +482,8 @@ class GenericRunService:
         self.controlled_runs_root = Path(controlled_runs_root).resolve() if controlled_runs_root else None
         self.pi_config = pi_config
         self.judge_provider = judge_provider
+        self.deepseek_judge_config = deepseek_judge_config
+        self.provider_credentials = provider_credentials
         self.allowed_collector_roots = tuple(
             Path(p).resolve()
             for p in allowed_collector_roots
@@ -839,8 +844,18 @@ class GenericRunService:
             return persisted, "already_cancelled"
         return persisted, "already_terminal"
 
+    def _resolve_deepseek_key(self) -> str | None:
+        if self.provider_credentials is not None:
+            value = self.provider_credentials.resolve("deepseek")
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        value = os.environ.get("DEEPSEEK_API_KEY")
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
     def judge_status(self) -> dict[str, Any]:
         if self.judge_provider is not None:
+            if callable(getattr(self.judge_provider, "status", None)):
+                return self.judge_provider.status()
             return {
                 "judge_configured": True,
                 "credential_available": True,
@@ -880,6 +895,16 @@ class GenericRunService:
                 "provider": self.pi_config.provider,
                 "model": self.pi_config.model,
                 "reason": "ready" if ready else ("credential_missing" if not cred_ok else "executable_missing"),
+            }
+        if self.deepseek_judge_config is not None:
+            cred_ok = self._resolve_deepseek_key() is not None
+            return {
+                "judge_configured": True,
+                "credential_available": cred_ok,
+                "judge_ready": cred_ok,
+                "provider": "deepseek_http",
+                "model": self.deepseek_judge_config.model,
+                "reason": "ready" if cred_ok else "credential_missing",
             }
         if self.judge_provider is None and self.pi_config is None:
             return {
@@ -2778,6 +2803,25 @@ class GenericRunService:
                     pi=pi_cfg,
                     require_complete_response_for_semantic=True,
                 )
+            elif self.deepseek_judge_config is not None and self.judge_status()["judge_ready"]:
+                ds_cfg = self.deepseek_judge_config.model_copy(update={
+                    "allow_remote_evaluation": True,
+                    "max_calls": max(1, len(pairs) * (1 + repair_attempts)),
+                })
+                provider = DeepSeekJudgeProvider(ds_cfg, credential_resolver=self._resolve_deepseek_key,
+                                                cancel_event=cancel_event)
+                eval_cfg = RunnerEvaluationConfig(
+                    mode="hybrid",
+                    judge_enabled=True,
+                    allow_live_judge=True,
+                    max_judge_calls=max(1, len(pairs) * (1 + repair_attempts)),
+                    max_validation_repairs=repair_attempts,
+                    deepseek_http=ds_cfg,
+                    require_complete_response_for_semantic=True,
+                )
+                ds_key = self._resolve_deepseek_key()
+                if ds_key and ds_key not in session_secrets:
+                    session_secrets.append(ds_key)
             else:
                 raise ValueError("judge_provider_unavailable")
 

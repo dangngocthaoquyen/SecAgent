@@ -2,6 +2,7 @@ import {useCallback,useEffect,useMemo,useRef,useState,type ChangeEvent} from 're
 import GenerateAndRunPrepPanel from './GenerateAndRunPrepPanel';
 import ScanPreviewPanel from './ScanPreviewPanel';
 import ScanResumePanel from './ScanResumePanel';
+import ProviderCredentialPanel from './ProviderCredentialPanel';
 import InfoHint from './InfoHint';
 import StatusIcon from './StatusIcon';
 import {
@@ -113,6 +114,7 @@ export default function SecurityScanWizard({
   initialSource??(initialDatasetId?'existing_dataset':(draft?.testSource??'ai_generate')),
  );
  const [nonce,setNonce]=useState('');
+ const [credEpoch,setCredEpoch]=useState(0);
  const [secret,setSecret]=useState(()=>getEphemeralOperatorSecret());
  const [unlocked,setUnlocked]=useState(()=>Boolean(getEphemeralOperatorSecret()));
  const [localSingleUser,setLocalSingleUser]=useState(true);
@@ -375,7 +377,7 @@ export default function SecurityScanWizard({
    })
    .catch(e=>{if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:'Failed to load targets.');});
   return ()=>ctrl.abort();
- },[]);
+ },[credEpoch]);
 
  const rerunBusyRef=useRef(false);
  const resumeStartingRef=useRef(false);
@@ -446,7 +448,7 @@ export default function SecurityScanWizard({
     );
    });
   return ()=>ctrl.abort();
- },[testSource,nonce,secret,localSingleUser,unlocked]);
+ },[testSource,nonce,secret,localSingleUser,unlocked,credEpoch]);
 
  // Poll active Generate & Run workflow (#scan/wf/<workflowId>) and seamlessly bind run_id into shared ScanProgressComponents!
  useEffect(()=>{
@@ -1632,6 +1634,13 @@ export default function SecurityScanWizard({
        </div>
       )}
      </div>
+
+     <details className="scan-setup-details" open={!piJudgeReady || genProviderStatus?.ready === false} style={{marginBottom:'0.85rem'}}>
+      <summary>DeepSeek API key (RAM session)</summary>
+      <div style={{marginTop:'0.65rem'}}>
+       <ProviderCredentialPanel nonce={nonce} operatorSecret={secret} onStatusChange={() => setCredEpoch(n => n + 1)}/>
+      </div>
+     </details>
 
      {/* Unified 3-Source Selector */}
      <div

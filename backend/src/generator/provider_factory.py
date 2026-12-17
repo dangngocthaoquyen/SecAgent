@@ -123,6 +123,7 @@ def create_server_generator_provider(
     transport: httpx.BaseTransport | None = None,
     mock_provider: MockGeneratorProvider | None = None,
     allowed_credential_envs: frozenset[str] = ALLOWED_DEEPSEEK_CREDENTIAL_ENVS,
+    credential_resolver=None,
 ) -> GeneratorLLMProvider:
     """Create a server-controlled GeneratorLLMProvider with zero silent fallback."""
     cfg = config or ServerGeneratorProviderConfig()
@@ -147,7 +148,8 @@ def create_server_generator_provider(
     except ValueError as exc:
         raise ProviderConfigurationError("invalid_provider_configuration", str(exc)) from exc
 
-    return DeepSeekHttpProvider(config=http_cfg, transport=transport, environ=environ)
+    return DeepSeekHttpProvider(config=http_cfg, transport=transport, environ=environ,
+                                credential_resolver=credential_resolver)
 
 
 def detect_client_credential_or_endpoint_injection(payload: Any) -> str | None:
