@@ -238,7 +238,6 @@ def main(argv=None) -> int:
     parser.add_argument("--judge-config", help="Operator-owned non-secret RunnerEvaluationConfig JSON; explicitly enables Hybrid Judge")
     parser.add_argument("--evidence-policy", help="Operator-owned non-secret HTTP evidence endpoint allowlist; collection remains manual")
     args = parser.parse_args(argv)
-    judge_config_explicit = args.judge_config is not None
     data = local_data_dir(args.data_dir)
     _, storage_warning = check_storage_free_space(data)
     if storage_warning:
@@ -311,27 +310,18 @@ def main(argv=None) -> int:
             if not judge_path.is_file() or judge_path.resolve().is_relative_to(ROOT):
                 raise ValueError("Judge configuration must be an operator-owned file outside the repository.")
             sys.path.insert(0, str(BACKEND))
-            from testing.evaluation_config import RunnerEvaluationConfig, validate_live_pi_config
+            from testing.evaluation_config import RunnerEvaluationConfig
             try:
                 judge_settings = RunnerEvaluationConfig.model_validate_json(judge_path.read_bytes())
             except (OSError, ValueError):
                 # Validation errors can include untrusted configuration values.
                 raise ValueError('Judge configuration is invalid or unreadable.') from None
-            if judge_settings.pi is None:
-                raise ValueError('Judge configuration requires Pi configuration.')
-            names = judge_settings.pi.credential_env
-            for name in names:
-                common.pop(name, None)
-                workflow_env.pop(name, None)
-            if all(os.environ.get(name) for name in names):
-                validate_live_pi_config(judge_settings)
-                workflow_env.update({name: os.environ[name] for name in names})
-                workflow_credential_names.update(names)
-            elif not judge_config_explicit and settings.get('judge_config') == args.judge_config:
-                judge_path = None  # Configured reference; credential not present in this process.
-                workflow_env['SECAGENT_JUDGE_SETUP_REASON'] = 'credential_missing'
-            else:
-                raise ValueError('Judge credential is unavailable in this process.')
+            if (judge_settings.deepseek_http is None or not judge_settings.judge_enabled
+                    or not judge_settings.allow_live_judge or judge_settings.max_judge_calls < 1
+                    or not judge_settings.deepseek_http.allow_remote_evaluation
+                    or judge_settings.deepseek_http.max_calls < 1):
+                raise ValueError('Judge configuration requires an explicitly enabled, bounded DeepSeek HTTP Judge.')
+            # Workflow API owns credential preflight; no frozen startup readiness marker.
         frontend_env = common | {
             "SECAGENT_LOCAL_PROXY_TOKEN": token,
             "SECAGENT_FRONTEND_PORT": str(frontend_port),

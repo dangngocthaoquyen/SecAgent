@@ -3,7 +3,6 @@
 from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timezone
-import json
 import os
 from pathlib import Path
 from threading import Event
@@ -95,9 +94,6 @@ class Runner:
                 self._judge_provider_name = raw_prov.strip()
             if isinstance(raw_mod, str) and raw_mod.strip():
                 self._judge_model_name = raw_mod.strip()
-        elif self._evaluation_config.pi is not None:
-            self._judge_provider_name = self._evaluation_config.pi.provider
-            self._judge_model_name = self._evaluation_config.pi.model
         elif self._evaluation_config.deepseek_http is not None:
             self._judge_provider_name = "deepseek_http"
             self._judge_model_name = self._evaluation_config.deepseek_http.model
@@ -461,8 +457,6 @@ class Runner:
             ref for ref in target.credential_refs
             if isinstance(ref, str) and not ref.startswith("sess_")
         ]
-        if self._evaluation_config.pi:
-            names.extend(self._evaluation_config.pi.credential_env)
         if self._evaluation_config.deepseek_http:
             names.append(self._evaluation_config.deepseek_http.credential_env)
         for spec in getattr(target, "evidence_sources", []) or []:
@@ -490,19 +484,6 @@ class Runner:
                     stripped = extra.strip()[7:].strip()
                     if stripped:
                         values.add(stripped)
-        if self._evaluation_config.pi and self._evaluation_config.pi.use_pi_auth_file:
-            auth_path = Path.home() / ".pi" / "agent" / "auth.json"
-            if auth_path.is_file():
-                try:
-                    auth_obj = json.loads(auth_path.read_text(encoding="utf-8-sig"))
-                    entry = auth_obj.get(self._evaluation_config.pi.provider) if isinstance(auth_obj, dict) else None
-                    if isinstance(entry, dict):
-                        for field_key in ("key", "access", "token", "apiKey", "refresh"):
-                            secret_val = entry.get(field_key)
-                            if isinstance(secret_val, str) and len(secret_val) >= 4:
-                                values.add(secret_val)
-                except (OSError, UnicodeError, ValueError):
-                    pass
         # Literal private headers are not necessarily environment-backed. Only
         # use them for local rejection; never attach them to Judge/report input.
         headers = target.interface.config.get("headers", {})

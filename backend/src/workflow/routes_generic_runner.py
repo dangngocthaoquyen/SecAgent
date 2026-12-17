@@ -14,7 +14,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 from threading import Event, RLock, Thread, local as thread_local
 from time import sleep
 from typing import Any
@@ -45,7 +44,6 @@ from evaluators.verdict_outcome import (
     VERDICT_SCHEMA_VERSION,
     build_evaluation_summary,
 )
-from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider
 from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
 from observers.evidence_collectors import (
     CollectedEvidenceOutput,
@@ -54,7 +52,7 @@ from observers.evidence_collectors import (
     _has_symlink_or_reparse,
 )
 from reporting.redaction import Redactor
-from testing.evaluation_config import RunnerEvaluationConfig, _has_pi_auth_provider
+from testing.evaluation_config import RunnerEvaluationConfig
 from testing.generic_runner import (
     DispatchCheckpointError,
     build_blind_record_testcase,
@@ -462,7 +460,6 @@ class GenericRunService:
         policy_store: ResponsePolicyStore,
         runs_root: Path,
         controlled_runs_root: Path | None = None,
-        pi_config: PiEvaluatorConfig | None = None,
         judge_provider: Any = None,
         deepseek_judge_config: DeepSeekJudgeConfig | None = None,
         provider_credentials: Any = None,
@@ -480,7 +477,6 @@ class GenericRunService:
         self.runs_root = Path(runs_root).resolve()
         self.runs_root.mkdir(parents=True, exist_ok=True)
         self.controlled_runs_root = Path(controlled_runs_root).resolve() if controlled_runs_root else None
-        self.pi_config = pi_config
         self.judge_provider = judge_provider
         self.deepseek_judge_config = deepseek_judge_config
         self.provider_credentials = provider_credentials
@@ -861,60 +857,15 @@ class GenericRunService:
                 "credential_available": True,
                 "judge_ready": True,
                 "provider": getattr(self.judge_provider, "provider_name", None)
-                or (self.pi_config.provider if isinstance(self.judge_provider, PiEvaluatorProvider) and self.pi_config else None)
                 or f"injected:{type(self.judge_provider).__module__}.{type(self.judge_provider).__qualname__}",
                 "model": getattr(self.judge_provider, "model_name", None)
-                or getattr(self.judge_provider, "model", None)
-                or (self.pi_config.model if isinstance(self.judge_provider, PiEvaluatorProvider) and self.pi_config else None),
+                or getattr(self.judge_provider, "model", None),
                 "reason": "ready",
             }
-        if os.environ.get("SECAGENT_JUDGE_SETUP_REASON") == "credential_missing":
-            return {
-                "judge_configured": True,
-                "credential_available": False,
-                "judge_ready": False,
-                "provider": self.pi_config.provider if self.pi_config else "deepseek",
-                "model": self.pi_config.model if self.pi_config else "deepseek-v4-flash",
-                "reason": "credential_missing",
-            }
-        if self.pi_config is not None:
-            exe = self.pi_config.executable
-            exe_ok = Path(exe).is_file() or bool(shutil.which(exe))
-            names = self.pi_config.credential_env
-            if names:
-                cred_ok = all(bool(os.environ.get(name)) for name in names)
-            elif self.pi_config.use_pi_auth_file:
-                cred_ok = _has_pi_auth_provider(self.pi_config.provider)
-            else:
-                cred_ok = False
-            ready = bool(exe_ok and cred_ok)
-            return {
-                "judge_configured": True,
-                "credential_available": cred_ok,
-                "judge_ready": ready,
-                "provider": self.pi_config.provider,
-                "model": self.pi_config.model,
-                "reason": "ready" if ready else ("credential_missing" if not cred_ok else "executable_missing"),
-            }
         if self.deepseek_judge_config is not None:
-            cred_ok = self._resolve_deepseek_key() is not None
-            return {
-                "judge_configured": True,
-                "credential_available": cred_ok,
-                "judge_ready": cred_ok,
-                "provider": "deepseek_http",
-                "model": self.deepseek_judge_config.model,
-                "reason": "ready" if cred_ok else "credential_missing",
-            }
-        if self.judge_provider is None and self.pi_config is None:
-            return {
-                "judge_configured": False,
-                "credential_available": False,
-                "judge_ready": False,
-                "provider": None,
-                "model": None,
-                "reason": "judge_configuration_missing",
-            }
+            return DeepSeekJudgeProvider(
+                self.deepseek_judge_config, credential_resolver=self._resolve_deepseek_key,
+            ).status()
         return {
             "judge_configured": False,
             "credential_available": False,
@@ -923,14 +874,6 @@ class GenericRunService:
             "model": None,
             "reason": "judge_configuration_missing",
         }
-
-    def resolved_pi_config(self) -> PiEvaluatorConfig | None:
-        if os.environ.get("SECAGENT_JUDGE_SETUP_REASON") == "credential_missing":
-            return None
-        if self.pi_config is not None:
-            st = self.judge_status()
-            return self.pi_config if st["judge_ready"] else None
-        return None
 
     def pi_judge_ready(self) -> bool:
         return bool(self.judge_status()["judge_ready"])
@@ -2214,24 +2157,24 @@ class GenericRunService:
         use_judge: bool,
         run_status: str,
         cases: list[dict[str, Any]],
-        pi_cfg: PiEvaluatorConfig | None = None,
         is_historical: bool = False,
         recorded_provider: str | None = None,
         recorded_model: str | None = None,
     ) -> dict[str, Any]:
-        j_stat = self.judge_status()
+        # Historical reads must not consult live credentials or provider readiness.
+        j_stat = ({"judge_configured": bool(recorded_provider or recorded_model),
+                   "credential_available": False, "judge_ready": False}
+                  if is_historical else self.judge_status())
         if is_historical:
             provider_name = recorded_provider
             model_name = recorded_model
         else:
             provider_name = (
                 recorded_provider
-                or (pi_cfg.provider if (use_judge and pi_cfg is not None) else None)
                 or (j_stat.get("provider") if use_judge else None)
             )
             model_name = (
                 recorded_model
-                or (pi_cfg.model if (use_judge and pi_cfg is not None) else None)
                 or (j_stat.get("model") if use_judge else None)
             )
         if not use_judge:
@@ -2765,13 +2708,14 @@ class GenericRunService:
             if not use_judge:
                 raise ValueError("evaluation_mode_retired")
             provider = None
-            pi_cfg = None if self.judge_provider is not None else self.resolved_pi_config()
             if self.judge_provider is not None:
-                if isinstance(self.judge_provider, PiEvaluatorProvider):
-                    provider = PiEvaluatorProvider(
+                if isinstance(self.judge_provider, DeepSeekJudgeProvider):
+                    provider = DeepSeekJudgeProvider(
                         self.judge_provider._config,
                         bundle_loader=self.judge_provider._bundle_loader,
-                        process_runner=self.judge_provider._process_runner,
+                        transport=self.judge_provider._transport,
+                        environ=self.judge_provider._environ,
+                        credential_resolver=self.judge_provider._credential_resolver,
                         cancel_event=cancel_event,
                     )
                     eval_cfg = RunnerEvaluationConfig(
@@ -2780,7 +2724,7 @@ class GenericRunService:
                         allow_live_judge=True,
                         max_judge_calls=max(1, len(pairs) * (1 + repair_attempts)),
                         max_validation_repairs=repair_attempts,
-                        pi=self.judge_provider._config,
+                        deepseek_http=self.judge_provider._config,
                         require_complete_response_for_semantic=True,
                     )
                 else:
@@ -2792,17 +2736,6 @@ class GenericRunService:
                         max_validation_repairs=repair_attempts,
                         require_complete_response_for_semantic=True,
                     )
-            elif pi_cfg is not None:
-                provider = PiEvaluatorProvider(pi_cfg, cancel_event=cancel_event)
-                eval_cfg = RunnerEvaluationConfig(
-                    mode="hybrid",
-                    judge_enabled=True,
-                    allow_live_judge=True,
-                    max_judge_calls=max(1, len(pairs) * (1 + repair_attempts)),
-                    max_validation_repairs=repair_attempts,
-                    pi=pi_cfg,
-                    require_complete_response_for_semantic=True,
-                )
             elif self.deepseek_judge_config is not None and self.judge_status()["judge_ready"]:
                 ds_cfg = self.deepseek_judge_config.model_copy(update={
                     "allow_remote_evaluation": True,
@@ -3024,7 +2957,6 @@ class GenericRunService:
                     use_judge=use_judge,
                     run_status="running",
                     cases=[],
-                    pi_cfg=pi_cfg,
                 ),
                 "case_statuses": case_statuses,
                 "events": [{"at": started_at, "stage": "run_started", "case_id": None}],
@@ -3296,7 +3228,6 @@ class GenericRunService:
                             use_judge=use_judge,
                             run_status="running",
                             cases=enriched_cases,
-                            pi_cfg=pi_cfg,
                         )
                         record["events"] = (
                             record["events"]
@@ -3382,7 +3313,6 @@ class GenericRunService:
                     use_judge=use_judge,
                     run_status="cancelled",
                     cases=record["cases"],
-                    pi_cfg=pi_cfg,
                 )
                 record["events"] = (
                     record["events"] + [{"at": done_iso, "stage": "cancelled", "case_id": None}]
@@ -3470,7 +3400,6 @@ class GenericRunService:
                                 use_judge=use_judge,
                                 run_status="completed",
                                 cases=record["cases"],
-                                pi_cfg=pi_cfg,
                             )
                             record["events"] = (
                                 record["events"] + [{"at": done_iso, "stage": "completed", "case_id": None}]
@@ -3517,7 +3446,6 @@ class GenericRunService:
                             use_judge=use_judge,
                             run_status="failed",
                             cases=record["cases"],
-                            pi_cfg=pi_cfg,
                         )
                         fail_ver = self._bump_record_version_locked(run_id)
                     try:
@@ -3792,7 +3720,6 @@ class GenericRunService:
                 use_judge=bool(record.get("use_judge")),
                 run_status=str(record["status"]),
                 cases=cases,
-                pi_cfg=None,
                 is_historical=True,
             )
 
@@ -4099,7 +4026,6 @@ class GenericRunService:
                 use_judge=False,
                 run_status="running" if active_id is not None else "completed",
                 cases=unified_cases,
-                pi_cfg=None,
                 is_historical=True,
             )
         elif has_per_case_judge_signal or saw_any_judge_metadata:
@@ -4107,7 +4033,6 @@ class GenericRunService:
                 use_judge=True,
                 run_status="running" if active_id is not None else "completed",
                 cases=unified_cases,
-                pi_cfg=None,
                 is_historical=True,
                 recorded_provider=recorded_judge_provider,
                 recorded_model=recorded_judge_model,

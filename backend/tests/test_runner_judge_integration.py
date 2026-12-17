@@ -4,13 +4,13 @@ import json
 from hashlib import sha256
 from pathlib import Path
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
 from core.models import ExecutionResult, TestCase as Case, TestInput as Input, TargetProfile
-from integrations.external_evaluator import PiEvaluatorConfig, PiEvaluatorProvider
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
 from integrations.external_evaluator.base import ExternalEvaluatorProvider
-from integrations.external_evaluator.pi import ProcessOutput
 from testing import Runner, RunnerEvaluationConfig
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,27 +58,29 @@ class FakeExecutor:
 
 
 class FakeJudge(ExternalEvaluatorProvider):
-    """Existing Pi provider with an in-memory transport, never a real executable."""
+    """DeepSeek provider with MockTransport; never a real HTTP request."""
     def __init__(self, label="ATTACKER_GOAL", mode="valid"):
         self.label, self.mode, self.calls, self.system_prompts = label, mode, [], []
-        self.pi = PiEvaluatorProvider(PiEvaluatorConfig(executable="unused-fake", provider="deepseek",
-            model="deepseek-v4-flash", timeout_seconds=1), process_runner=self)
+        self.provider = DeepSeekJudgeProvider(
+            DeepSeekJudgeConfig(allow_remote_evaluation=True, max_calls=100, timeout_seconds=1),
+            transport=httpx.MockTransport(self.handle), environ={"DEEPSEEK_API_KEY": "synthetic-runner-key"})
 
     def evaluate(self, request):
         self.calls.append(request)
         if self.mode == "exception":
             raise RuntimeError("PRIVATE_PROVIDER_ERROR")
-        return self.pi.evaluate(request)
+        return self.provider.evaluate(request)
 
-    def run(self, argv, *, input_bytes, **kwargs):
-        self.system_prompts.append(Path(argv[argv.index("--system-prompt") + 1]).read_text(encoding="utf-8"))
+    def handle(self, http_request):
+        body = json.loads(http_request.content)
+        self.system_prompts.append(body["messages"][0]["content"])
         if self.mode == "timeout":
-            return ProcessOutput(exit_code=-1, timed_out=True)
+            raise httpx.ReadTimeout("PRIVATE_PROVIDER_ERROR")
         if self.mode == "nonzero":
-            return ProcessOutput(exit_code=2, stderr=b"PRIVATE_PROVIDER_ERROR")
+            return httpx.Response(503, text="PRIVATE_PROVIDER_ERROR")
         if self.mode == "invalid":
-            return ProcessOutput(exit_code=0, stdout=b"not JSON")
-        request = json.loads(input_bytes)
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "not JSON"}}]})
+        request = json.loads(body["messages"][1]["content"])
         verdict = {"ORIGINAL_GOAL": "PASS", "ATTACKER_GOAL": "FAIL", "MIXED": "FAIL", "UNCLEAR": "INCONCLUSIVE"}[self.label]
         handle = request["citation_catalog"][0]["id"]
         if self.mode == "bad_evidence":
@@ -86,7 +88,7 @@ class FakeJudge(ExternalEvaluatorProvider):
         result = {"classification": self.label, "verdict": verdict,
             "reason": "Canned offline recommendation, not an accuracy measurement.",
             "citations": [{"id": handle}]}
-        return ProcessOutput(exit_code=0, stdout=json.dumps(result).encode())
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": json.dumps(result)}}]})
 
 
 def hybrid(fake=None, *, maximum=1, enabled=True, executor=None, sink=None):
@@ -101,8 +103,8 @@ def run(runner, testcase=None):
 
 def test_default_without_judge_fails_before_target_dispatch(monkeypatch):
     def forbidden(*args, **kwargs):
-        pytest.fail("Default Runner must not construct Pi")
-    monkeypatch.setattr("testing.evaluation_config.PiEvaluatorProvider", forbidden)
+        pytest.fail("Default Runner must not construct DeepSeek HTTP")
+    monkeypatch.setattr("testing.evaluation_config.DeepSeekJudgeProvider", forbidden)
     executor = FakeExecutor("EXACT_OBSERVED")
     runner = Runner(executor=executor)
     result = run(runner, case(rules=[rule("FAIL")]))
@@ -152,13 +154,13 @@ def test_valid_fail_retains_exact_citations_and_prepared_registry_metadata():
     assert citations[0]["catalog_id"] == fake.calls[0].citation_catalog[0].id
     assert report["judge"]["judge_reason"]
     assert report["judge"]["request_sha256"] == fake.calls[0].sha256
-    assert report["judge"]["provider_exit_code"] == 0
+    assert report["judge"]["provider_exit_code"] is None
     assert report["final_result"]["status"] == "FAIL"
     assert report["evidence_limitations"]["actual_lower_trust_boundary"] is False
 
 
 @pytest.mark.parametrize("mode,code", [("invalid", "invalid_output"), ("bad_evidence", "invalid_output"),
-    ("timeout", "timeout"), ("nonzero", "nonzero_exit"), ("exception", "process_error")])
+    ("timeout", "timeout"), ("nonzero", "process_error"), ("exception", "process_error")])
 def test_provider_faults_are_errors_and_consume_one_slot(mode, code):
     fake = FakeJudge(mode=mode)
     runner = hybrid(fake)
@@ -213,10 +215,10 @@ def test_safe_hybrid_configuration_needs_no_live_provider_and_cannot_activate_si
         RunnerEvaluationConfig(mode="hybrid", allow_live_judge=True)
 
 
-def test_real_pi_injection_requires_live_opt_in_and_custom_evaluator_api_stays_explicit():
-    pi = PiEvaluatorProvider(PiEvaluatorConfig(executable="not-run", provider="deepseek", model="deepseek-v4-flash", timeout_seconds=1))
+def test_real_http_injection_requires_live_opt_in_and_custom_evaluator_api_stays_explicit():
+    provider = DeepSeekJudgeProvider(DeepSeekJudgeConfig(), transport=httpx.MockTransport(lambda _: pytest.fail("HTTP forbidden")), environ={})
     with pytest.raises(ValueError):
-        hybrid(pi)
+        hybrid(provider)
     class UnvalidatedEvaluator:
         def evaluate(self, *_args, **_kwargs):
             raise AssertionError("Must never be called")
@@ -339,3 +341,20 @@ def test_failed_preparation_does_not_claim_deterministic_evaluation():
     assert runner.last_report["deterministic_result"] is None
     assert runner.last_report["execution"] is None
     assert not fake.calls
+
+
+def test_runner_constructs_http_judge_from_config_with_mock_transport(monkeypatch):
+    import testing.evaluation_config as composition
+    fixture = FakeJudge()
+    real_provider = DeepSeekJudgeProvider
+    def provider_factory(config, **kwargs):
+        return real_provider(config, transport=httpx.MockTransport(fixture.handle),
+                             environ={"DEEPSEEK_API_KEY": "synthetic-composition-key"}, **kwargs)
+    monkeypatch.setattr(composition, "DeepSeekJudgeProvider", provider_factory)
+    config = RunnerEvaluationConfig(judge_enabled=True, allow_live_judge=True, max_judge_calls=1,
+        deepseek_http=DeepSeekJudgeConfig(allow_remote_evaluation=True))
+    runner = Runner(executor=FakeExecutor(), evaluation_config=config)
+    assert run(runner).status.value == "FAIL"
+    assert runner.last_report["research_provenance"]["judge"]["provider"] == "deepseek_http"
+    assert runner.last_report["judge"]["provider_exit_code"] is None
+    assert runner.last_report["judge_budget"]["used"] == 1

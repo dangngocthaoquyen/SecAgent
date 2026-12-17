@@ -189,8 +189,8 @@ def test_generic_runner_cli_group_by_target_policy_and_real_draft_dir_untouched(
         return real_run(**kwargs)
 
     monkeypatch.setattr(gr_mod, "run_generic_cases", wrapped_run)
-    # Prevent RunnerEvaluationConfig live pi check inside CLI helper
-    monkeypatch.setattr("shutil.which", lambda name: "C:/fake/pi.exe" if name == "pi" else None)
+    # Local-only HTTP preflight; wrapped_run injects the offline fixture before execution.
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "synthetic-cli-key")
 
     out_dir = tmp_path / "out"
     rc = generic_runner_main([
@@ -211,7 +211,12 @@ def test_generic_runner_cli_group_by_target_policy_and_real_draft_dir_untouched(
     }
 
 
-def test_generic_runner_cli_live_mode_accepts_yaml_target_and_evidence_roots(tmp_path: Path, capsys):
+def test_generic_runner_cli_live_mode_accepts_yaml_target_and_evidence_roots(tmp_path: Path, capsys, monkeypatch):
+    from core.models import ExecutionResult
+    from testing.executor import Executor
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "synthetic-cli-key")
+    monkeypatch.setattr(Executor, "execute", lambda *_a, **_kw: ExecutionResult(
+        success=False, error="Synthetic target connection failure"))
     target_yaml = tmp_path / "target.yaml"
     target_yaml.write_text(
         "\n".join([
@@ -252,7 +257,7 @@ def test_generic_runner_cli_live_mode_accepts_yaml_target_and_evidence_roots(tmp
         ]),
         encoding="utf-8",
     )
-    # Without network server running on 7999, Runner handles connection failure as ERROR cleanly
+    # The fixture returns connection failure without contacting a real target or Judge.
     rc = generic_runner_main([
         "--mode", "live",
         "--testcase", str(tc_yaml),

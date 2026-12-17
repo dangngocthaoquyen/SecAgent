@@ -163,7 +163,7 @@ class ControlledDispatcher:
         if hybrid_config is not None:
             if (hybrid_config.mode != "hybrid" or not hybrid_config.judge_enabled
                     or hybrid_config.max_judge_calls != 1
-                    or (judge_provider is None and (not hybrid_config.allow_live_judge or hybrid_config.pi is None))
+                    or (judge_provider is None and (not hybrid_config.allow_live_judge or hybrid_config.deepseek_http is None))
                     or (judge_provider is not None and not isinstance(transport, httpx.MockTransport))):
                 raise ValueError("Web hybrid Judge requires a bounded server-owned configuration.")
         elif judge_provider is not None:

@@ -26,7 +26,7 @@ from workflow.admission import AdmissionPolicy
 from workflow.dispatch import ControlledDispatcher
 from workflow.dataset_repository import DatasetRepository
 from testing import RunnerEvaluationConfig
-from testing.evaluation_config import LiveJudgeConfigurationError, validate_live_pi_config
+from testing.evaluation_config import LiveJudgeConfigurationError, validate_live_deepseek_config
 from workflow.routes_datasets_policies import register_dataset_policy_routes
 from workflow.response_policies import ResponsePolicyStore
 from workflow.routes_generic_runner import GenericRunService, register_generic_runner_routes
@@ -446,8 +446,8 @@ def create_app(catalog, *, port=8092, admission_policy=None,
         controlled_root = getattr(dispatcher, "output_root", None) or (
             (catalog.data_dir / "runs") if managed else None
         )
-        pi_cfg = (
-            dispatcher.hybrid_config.pi
+        deepseek_cfg = (
+            dispatcher.hybrid_config.deepseek_http
             if (dispatcher is not None and getattr(dispatcher, "hybrid_config", None) is not None)
             else None
         )
@@ -459,11 +459,10 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             policy_store=ResponsePolicyStore(default_policy_dir),
             runs_root=default_runs_dir,
             controlled_runs_root=controlled_root,
-            pi_config=pi_cfg,
             judge_provider=judge_provider,
             provider_credentials=provider_credentials,
-            deepseek_judge_config=(DeepSeekJudgeConfig(allow_remote_evaluation=True)
-                                  if pi_cfg is None and judge_provider is None else None),
+            deepseek_judge_config=(deepseek_cfg or DeepSeekJudgeConfig(allow_remote_evaluation=True)
+                                  if judge_provider is None else None),
             application_contexts=application_contexts,
             evidence_source_store=evidence_sources,
             target_lock_registry=shared_target_locks,
@@ -490,10 +489,8 @@ def create_app(catalog, *, port=8092, admission_policy=None,
         j_stat = generic_run_service.judge_status()
         pi_ready = bool(j_stat.get("judge_ready"))
         judge_configured = bool(j_stat.get("judge_configured"))
-        if os.environ.get('SECAGENT_JUDGE_SETUP_REASON') == 'credential_missing' or j_stat.get("reason") == "credential_missing":
+        if j_stat.get("reason") == "credential_missing":
             setup_reason = 'credential_missing'
-        elif j_stat.get("reason") == "executable_missing" and not pi_ready:
-            setup_reason = 'executable_missing'
         elif pi_ready:
             setup_reason = 'ready_to_validate_at_run'
         elif judge_configured:
@@ -667,7 +664,7 @@ def main(argv=None):
     parser.add_argument('--run-output-dir', help='Fresh results directory for controlled runs')
     parser.add_argument('--enable-web-hybrid-judge', action='store_true',
                         help='Explicitly enable server-owned hybrid evaluation for controlled runs')
-    parser.add_argument('--web-hybrid-config', help='Operator-owned RunnerEvaluationConfig JSON for Pi Judge')
+    parser.add_argument('--web-hybrid-config', help='Operator-owned RunnerEvaluationConfig JSON for DeepSeek HTTP Judge')
     parser.add_argument('--sync-credential-aliases', action='store_true',
                         help='Explicitly merge newly added credential aliases from --catalog into an existing managed target catalog (strictly additive)')
     args = parser.parse_args(argv)
@@ -695,7 +692,7 @@ def main(argv=None):
             path=Path(args.web_hybrid_config).absolute()
             safe_file(path,path.parent)
             hybrid_config=RunnerEvaluationConfig.model_validate(read_json(path.read_bytes()))
-            validate_live_pi_config(hybrid_config)
+            validate_live_deepseek_config(hybrid_config)
         elif args.web_hybrid_config:
             raise ValueError('Web hybrid configuration requires explicit opt-in.')
         dispatcher=None

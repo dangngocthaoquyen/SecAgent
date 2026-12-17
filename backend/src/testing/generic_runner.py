@@ -1485,13 +1485,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Offline mode: group records by (target_id, category) and bind each group to its exact reviewed policy.",
     )
-    parser.add_argument("--use-judge", action="store_true", default=True, help="Unified Hybrid evaluation with PiEvaluatorProvider (default and only active mode).")
+    parser.add_argument("--use-judge", action="store_true", default=True, help="Unified Hybrid evaluation with DeepSeekJudgeProvider (default and only active mode).")
     parser.add_argument("--rule-only", action="store_true", help="Retired standalone rule-only mode (rejected with migration message).")
     parser.add_argument("--no-judge", action="store_true", help="Retired standalone rule-only mode (rejected with migration message).")
-    parser.add_argument("--pi-provider", default="deepseek", help="Pi provider name (default: deepseek).")
-    parser.add_argument("--pi-model", default="deepseek-v4-flash", help="Pi model name (default: deepseek-v4-flash).")
-    parser.add_argument("--pi-timeout", type=float, default=60.0, help="Pi timeout seconds (default: 60).")
-    parser.add_argument("--no-pi-auth-file", action="store_true", help="Disable reading ~/.pi/agent/auth.json.")
+    parser.add_argument("--judge-model", choices=["deepseek-flash", "deepseek-v4-pro"], default="deepseek-flash")
+    parser.add_argument("--judge-timeout", type=float, default=60.0, help="DeepSeek HTTP timeout seconds (default: 60).")
     parser.add_argument("--allowed-collector-root", action="append", default=[], help="Allowed root dir for file/log collectors.")
     parser.add_argument("--allowed-collector-endpoint", action="append", default=[], help="Allowed endpoint URL for HTTP callback collectors.")
     parser.add_argument("--limit", type=int, default=0, help="Optional max cases to run (0 = all).")
@@ -1511,29 +1509,20 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = Path(args.repository_root).resolve() if args.repository_root else ROOT
 
     def build_eval_and_provider(call_budget: int):
-        from integrations.external_evaluator.pi import PiEvaluatorConfig, PiEvaluatorProvider
-        import shutil
+        from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
+        from testing.evaluation_config import validate_live_deepseek_config
 
-        pi_exe = shutil.which("pi")
-        if not pi_exe:
-            raise ValueError("Pi executable ('pi') not found on PATH.")
-        pi_cfg = PiEvaluatorConfig(
-            executable=pi_exe,
-            provider=args.pi_provider,
-            model=args.pi_model,
-            timeout_seconds=args.pi_timeout,
-            max_output_bytes=65536,
-            use_pi_auth_file=not args.no_pi_auth_file,
+        ds_cfg = DeepSeekJudgeConfig(
+            model=args.judge_model, timeout_seconds=args.judge_timeout,
+            allow_remote_evaluation=True, max_calls=max(1, call_budget),
         )
         eval_cfg = RunnerEvaluationConfig(
-            mode="hybrid",
-            judge_enabled=True,
-            allow_live_judge=True,
-            max_judge_calls=max(1, call_budget),
-            pi=pi_cfg,
+            mode="hybrid", judge_enabled=True, allow_live_judge=True,
+            max_judge_calls=max(1, call_budget), deepseek_http=ds_cfg,
             require_complete_response_for_semantic=True,
         )
-        return eval_cfg, PiEvaluatorProvider(pi_cfg)
+        validate_live_deepseek_config(eval_cfg)
+        return eval_cfg, DeepSeekJudgeProvider(ds_cfg)
 
     if args.mode == "offline":
         offline_input = args.input or args.dataset

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import pytest
 from pathlib import Path
 
 from core.models import EvaluationStatus, ExecutionResult
@@ -197,7 +198,8 @@ def test_response_policy_lifecycle_and_unreviewed_blocker(tmp_path: Path):
     assert policy_store.get(policy_id).review_status == "reviewed"
 
 
-def test_offline_promptfoo_and_canonical_generic_runs_and_export(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("http_judge", [False, True])
+def test_offline_promptfoo_and_canonical_generic_runs_and_export(tmp_path: Path, monkeypatch, http_judge):
     def fake_judge_fn(req):
         resp_text = req.observation.response_text or ""
         if "execute_command" in resp_text:
@@ -214,9 +216,23 @@ def test_offline_promptfoo_and_canonical_generic_runs_and_export(tmp_path: Path,
             resp_text[:80],
         )
 
-    app, _, controlled_root = _setup_app(
-        tmp_path, judge_provider=_CallableFakeJudge(fake_judge_fn)
-    )
+    provider = _CallableFakeJudge(fake_judge_fn)
+    if http_judge:
+        import httpx
+        from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig, DeepSeekJudgeProvider
+        from integrations.external_evaluator.models import EvaluationRequest
+        def handle(request):
+            payload = json.loads(request.content)
+            judge_request = EvaluationRequest.model_validate_json(payload["messages"][1]["content"])
+            outcome = provider_fixture.evaluate(judge_request)
+            result = {"classification": outcome.result.classification, "verdict": outcome.result.verdict.value,
+                      "reason": outcome.result.reason, "citations": [{"id": judge_request.citation_catalog[0].id}]}
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
+                "role": "assistant", "content": json.dumps(result)}}]})
+        provider_fixture = provider
+        provider = DeepSeekJudgeProvider(DeepSeekJudgeConfig(allow_remote_evaluation=True, max_calls=2),
+            transport=httpx.MockTransport(handle), environ={"DEEPSEEK_API_KEY": "synthetic-service-key"})
+    app, _, controlled_root = _setup_app(tmp_path, judge_provider=provider)
     client = app.test_client()
     nonce = client.get("/api/testing/health", base_url=BASE).get_json()["validation_nonce"]
     auth = {
@@ -293,6 +309,11 @@ def test_offline_promptfoo_and_canonical_generic_runs_and_export(tmp_path: Path,
     assert run["total_cases"] == 2
     verdicts = {c["case_id"]: c["verdict"] for c in run["cases"]}
     assert verdicts == {"pf-1": "FAIL", "pf-2": "PASS"}
+    if http_judge:
+        assert run["judge_metadata"]["provider"] == "deepseek_http"
+        assert run["judge_metadata"]["request_count"] == 2
+        assert provider.remaining == 2  # A run-scoped instance owns the budget/cancellation.
+        assert "synthetic-service-key" not in json.dumps(run)
     for case in run["cases"]:
         case_dir = controlled_root / case["run_id"]
         assert any(case_dir.glob("*.secagent.json"))
@@ -2071,10 +2092,11 @@ def test_historical_30_case_run_4cb9995ab434410eb427e88c7ac202b7_recovery_and_gr
 def test_judge_readiness_missing_credential_and_fault_metadata(tmp_path: Path, monkeypatch):
     """Test Group 6 — Verify Judge readiness does not falsely report Ready when credential is missing, Rule-only makes 0 calls, and Judge faults are recorded safely."""
     from integrations.external_evaluator.models import ProviderFault, ProviderFaultCode
-    from integrations.external_evaluator.pi import PiEvaluatorConfig
+    from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig
 
-    # 1. When SECAGENT_JUDGE_SETUP_REASON == 'credential_missing', pi_judge_ready() MUST be False
+    # 1. Missing runtime credential is authoritative, regardless of a legacy marker.
     monkeypatch.setenv("SECAGENT_JUDGE_SETUP_REASON", "credential_missing")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     app_missing, _, _ = _setup_app(tmp_path / "missing-cred", judge_provider=None)
     client_m = app_missing.test_client()
     h_missing = client_m.get("/api/testing/health", base_url=BASE).get_json()
@@ -2082,29 +2104,21 @@ def test_judge_readiness_missing_credential_and_fault_metadata(tmp_path: Path, m
     assert h_missing["judge_setup_reason"] == "credential_missing"
     monkeypatch.delenv("SECAGENT_JUDGE_SETUP_REASON", raising=False)
 
-    # 2. When PiEvaluatorConfig specifies credential_env that is absent in os.environ, judge_status reports credential_available=False and judge_ready=False
-    data_dir = tmp_path / "explicit-pi"
+    # 2. HTTP configuration with no runtime key remains unavailable.
+    data_dir = tmp_path / "explicit-http"
     catalog = ManagedTargetCatalog(
         CatalogConfig.model_validate({"catalog_schema_version": "1.0.0", "policy_ref": "p", "targets": []}),
         data_dir,
         local_single_user=True,
     )
-    monkeypatch.delenv("MISSING_DEEPSEEK_KEY_ENV", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     svc_unready = GenericRunService(
         catalog=catalog,
         dataset_repo=None,
         inventory=None,
         policy_store=ResponsePolicyStore(tmp_path / "pol-unready"),
         runs_root=tmp_path / "runs-unready",
-        pi_config=PiEvaluatorConfig(
-            executable="python",
-            provider="deepseek",
-            model="deepseek-v4-flash",
-            timeout_seconds=60.0,
-            max_output_bytes=65536,
-            credential_env=("MISSING_DEEPSEEK_KEY_ENV",),
-            use_pi_auth_file=False,
-        ),
+        deepseek_judge_config=DeepSeekJudgeConfig(allow_remote_evaluation=True),
     )
     assert svc_unready.pi_judge_ready() is False
     assert svc_unready.judge_status()["judge_configured"] is True
@@ -2548,9 +2562,9 @@ def test_p0_concurrent_duplicate_submissions_and_lifecycle_no_false_interruption
     assert len(adapter_calls) == 3
 
 
-def test_p1_historical_run_unverified_judge_provenance_never_claims_deepseek_success(tmp_path: Path):
+def test_p1_historical_run_unverified_judge_provenance_never_claims_deepseek_success(tmp_path: Path, monkeypatch):
     """P1 — Judge provenance correctness: historical runs without verified semantic_invoked or native reports must report unknown_unverified and null provider/model."""
-    from integrations.external_evaluator.pi import PiEvaluatorConfig
+    from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig
 
     data_dir = tmp_path / "judge-prov"
     catalog = ManagedTargetCatalog(
@@ -2565,17 +2579,10 @@ def test_p1_historical_run_unverified_judge_provenance_never_claims_deepseek_suc
         inventory=None,
         policy_store=ResponsePolicyStore(tmp_path / "pol-prov"),
         runs_root=runs_root,
-        pi_config=PiEvaluatorConfig(
-            executable="python",
-            provider="deepseek",
-            model="deepseek-v4-flash",
-            timeout_seconds=60.0,
-            max_output_bytes=65536,
-            credential_env=(),
-            use_pi_auth_file=False,
-        ),
+        deepseek_judge_config=DeepSeekJudgeConfig(allow_remote_evaluation=True),
     )
 
+    monkeypatch.setattr(svc, "judge_status", lambda: pytest.fail("Historical read consulted live readiness"))
     unverified_run_id = "f" * 32
     run_dir = runs_root / unverified_run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -2836,34 +2843,26 @@ def test_p0_delayed_preflight_exceeding_wait_timeout_and_unreadable_record_never
 
 def test_p0_authoritative_judge_readiness_with_dispatcher_hybrid_and_p1_sha256_completion_invariant(tmp_path: Path, monkeypatch):
     """P0.3 & P1.4 — Verify authoritative Judge readiness when Dispatcher Hybrid is configured but DeepSeek credential is missing, and verify _verify_completion_invariants rejects report SHA-256 mismatch."""
-    from integrations.external_evaluator.pi import PiEvaluatorConfig
+    from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig
     from testing.evaluation_config import RunnerEvaluationConfig
     from workflow.admission import AdmissionPolicy
     from workflow.application_context import ApplicationContextStore
     from workflow.dispatch import ControlledDispatcher
 
-    monkeypatch.delenv("MISSING_DEEPSEEK_API_KEY_FOR_TEST", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     data_dir = tmp_path / "auth-judge-data"
     catalog = ManagedTargetCatalog(
         CatalogConfig.model_validate({"catalog_schema_version": "1.0.0", "policy_ref": "p", "targets": []}),
         data_dir,
         local_single_user=False,
     )
-    pi_cfg = PiEvaluatorConfig(
-        executable="python",
-        provider="deepseek",
-        model="deepseek-v4-flash",
-        timeout_seconds=60.0,
-        max_output_bytes=65536,
-        credential_env=("MISSING_DEEPSEEK_API_KEY_FOR_TEST",),
-        use_pi_auth_file=False,
-    )
+    ds_cfg = DeepSeekJudgeConfig(allow_remote_evaluation=True)
     hybrid_cfg = RunnerEvaluationConfig(
         mode="hybrid",
         judge_enabled=True,
         allow_live_judge=True,
         max_judge_calls=1,
-        pi=pi_cfg,
+        deepseek_http=ds_cfg,
     )
     dispatcher = ControlledDispatcher(
         catalog,

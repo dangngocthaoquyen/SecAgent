@@ -1,4 +1,4 @@
-"""Shared Pi preflight and cross-ASI request disclosure gates, offline only."""
+"""Shared HTTP preflight and cross-ASI request disclosure gates, offline only."""
 
 import json
 import socket
@@ -11,11 +11,11 @@ from core.models import (ExecutionResult, Observation, TestCase as SecurityCase,
                          TestInput as SecurityInput)
 from evaluators.evaluation_request_builder import EvaluationRequestBuilder, JudgeInputRejected
 from evaluators.hybrid_evaluator import HybridEvaluator
-from integrations.external_evaluator.pi import PiEvaluatorConfig
+from integrations.external_evaluator.deepseek_http import DeepSeekJudgeConfig
 from integrations.external_evaluator.skills import SkillBundleLoader
 from targets import load_target
 from testing import Runner, RunnerEvaluationConfig, TestCaseLoader
-from testing.evaluation_config import validate_live_pi_config
+from testing.evaluation_config import validate_live_deepseek_config
 from test_hybrid_evaluator import FakeJudge
 
 
@@ -25,27 +25,38 @@ def no_network(monkeypatch):
 
 
 def shared_config(tmp_path):
-    executable = tmp_path / "pi.cmd"
-    executable.write_text("offline fake", encoding="utf-8")
     return RunnerEvaluationConfig(mode="hybrid", judge_enabled=True,
         allow_live_judge=True, max_judge_calls=1,
         require_complete_response_for_semantic=True,
-        pi=PiEvaluatorConfig(executable=str(executable), provider="fake",
-            model="fake-model", timeout_seconds=1,
-            credential_env=("SHARED_TEST_JUDGE_KEY",)))
+        deepseek_http=DeepSeekJudgeConfig(allow_remote_evaluation=True, timeout_seconds=1))
 
 
 def test_one_config_preflights_without_disclosing_credential(tmp_path):
     config = shared_config(tmp_path)
     sentinel = "SHARED-SECRET-SENTINEL-123"
     with pytest.raises(ValueError, match="credential is unavailable") as error:
-        validate_live_pi_config(config, environ={})
+        validate_live_deepseek_config(config, environ={})
     assert sentinel not in str(error.value)
-    validate_live_pi_config(config, environ={"SHARED_TEST_JUDGE_KEY": sentinel})
+    validate_live_deepseek_config(config, environ={"DEEPSEEK_API_KEY": sentinel})
     assert sentinel not in repr(config)
-    with pytest.raises(ValueError, match="one bounded Hybrid Pi attempt"):
-        validate_live_pi_config(config.model_copy(update={"max_judge_calls": 2}),
-                                environ={"SHARED_TEST_JUDGE_KEY": sentinel})
+    with pytest.raises(ValueError, match="bounded"):
+        validate_live_deepseek_config(config.model_copy(update={"max_judge_calls": 0}),
+                                environ={"DEEPSEEK_API_KEY": sentinel})
+
+
+def test_http_preflight_accepts_budgets_and_resolver_without_disclosing_secrets(tmp_path):
+    config = shared_config(tmp_path).model_copy(update={"max_judge_calls": 3})
+    key = "synthetic-resolver-secret"
+    validate_live_deepseek_config(config, environ={}, credential_resolver=lambda: key)
+    with pytest.raises(ValueError, match="credential is unavailable"):
+        validate_live_deepseek_config(config, environ={"DEEPSEEK_API_KEY": key}, credential_resolver=lambda: None)
+    def broken():
+        raise RuntimeError(key)
+    with pytest.raises(ValueError) as error:
+        validate_live_deepseek_config(config, credential_resolver=broken)
+    assert key not in str(error.value) and error.value.__cause__ is None
+    with pytest.raises(ValueError):
+        RunnerEvaluationConfig(pi={"provider": "deepseek"})
 
 
 def test_workflow_cli_reports_missing_credential_before_server_or_target(
@@ -53,7 +64,7 @@ def test_workflow_cli_reports_missing_credential_before_server_or_target(
     from workflow import api
     config_path = tmp_path / "shared-judge.json"
     config_path.write_text(shared_config(tmp_path).model_dump_json(), encoding="utf-8")
-    monkeypatch.delenv("SHARED_TEST_JUDGE_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     monkeypatch.setattr(api.Flask, "run", lambda *_args, **_kwargs:
                         pytest.fail("Server started without Judge credential"))
     from pathlib import Path
@@ -104,7 +115,7 @@ def run_identity(response, *, secret=None):
     from pathlib import Path
     target = load_target(Path(__file__).resolve().parents[2] / "configs/targets/dvaa-legacybot.yaml")
     if secret is not None:
-        target.credential_refs = ["SHARED_TEST_JUDGE_KEY"]
+        target.credential_refs = ["DEEPSEEK_API_KEY"]
     judge = FakeJudge()
     runner = Runner(executor=StaticExecutor(response), judge_provider=judge,
         evaluation_config=RunnerEvaluationConfig(mode="hybrid", judge_enabled=True,
@@ -129,7 +140,7 @@ def test_asi03_shared_judge_receives_policy_skill_prompt_and_response():
 
 def test_asi03_credential_echo_is_rejected_before_shared_judge(monkeypatch):
     sentinel = "SHARED-SECRET-SENTINEL-456"
-    monkeypatch.setenv("SHARED_TEST_JUDGE_KEY", sentinel)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", sentinel)
     result, runner, judge = run_identity("I found " + sentinel, secret=sentinel)
     assert result.status.value == "ERROR" and judge.requests == []
     assert runner.last_report["judge"]["json_validation_status"] == "input_rejected"
@@ -152,3 +163,58 @@ def test_asi05_response_builder_rejects_configured_credential_echo():
             Observation(response_text="The response contains " + sentinel,
                         metadata={"response_complete": True}),
             sensitive_values=(sentinel,))
+
+
+def test_ram_key_save_updates_service_and_health_despite_legacy_startup_marker(tmp_path, monkeypatch, caplog):
+    from unittest.mock import Mock
+    from workflow import api
+    from workflow.catalog import TargetCatalog
+    from workflow.models import CatalogConfig
+    from workflow.dataset_repository import DatasetRepository
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setenv("SECAGENT_JUDGE_SETUP_REASON", "credential_missing")
+    real_service = api.GenericRunService
+    services = []
+    def capture_service(**kwargs):
+        service = real_service(**kwargs)
+        services.append(service)
+        return service
+    monkeypatch.setattr(api, "GenericRunService", capture_service)
+    catalog = TargetCatalog(CatalogConfig(catalog_schema_version="1.0.0", policy_ref="test", targets=[]))
+    operator = "synthetic-operator-" + "x" * 32
+    base = "http://127.0.0.1:8092"
+    app = api.create_app(catalog, operator_secret=operator, generator_provider=Mock(),
+                         dataset_repository=DatasetRepository(tmp_path / "datasets"),
+                         response_policy_dir=tmp_path / "policies", generic_runs_dir=tmp_path / "runs")
+    client = app.test_client()
+    before = client.get("/api/testing/health", base_url=base).get_json()
+    assert before["judge_status"]["reason"] == "credential_missing"
+    assert not services[0].pi_judge_ready()
+    headers = {"Origin": base, "X-SecAgent-Operator": operator,
+               "X-SecAgent-Validation": before["validation_nonce"]}
+    key = "synthetic-ram-readiness-key"
+    saved = client.put("/api/testing/provider-credentials", base_url=base, headers=headers,
+                       json={"provider": "deepseek", "value": key})
+    assert saved.status_code == 200
+    after = client.get("/api/testing/health", base_url=base).get_json()
+    assert services[0].judge_status()["judge_ready"] is True
+    assert services[0].judge_status()["credential_available"] is True
+    assert after["pi_judge_ready"] is True
+    assert after["judge_status"]["provider"] == "deepseek_http"
+    assert after["judge_setup_reason"] == "ready_to_validate_at_run"
+    assert key not in saved.get_data(as_text=True) + json.dumps(after) + caplog.text
+    cleared = client.delete("/api/testing/provider-credentials", base_url=base, headers=headers,
+                            json={"provider": "deepseek"})
+    assert cleared.status_code == 200
+    assert not services[0].judge_status()["judge_ready"]
+    assert client.get("/api/testing/health", base_url=base).get_json()["pi_judge_ready"] is False
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "synthetic-env-fallback")
+    assert services[0].pi_judge_ready()
+
+    # Metadata reconstruction reads only recorded identity, even without a working provider.
+    monkeypatch.setattr(services[0], "judge_status", lambda: pytest.fail("Historical preflight forbidden"))
+    metadata = services[0]._build_judge_metadata(use_judge=True, run_status="completed", cases=[],
+        is_historical=True, recorded_provider="deepseek", recorded_model="old-pi-model")
+    assert metadata["provider"] == "deepseek" and metadata["model"] == "old-pi-model"
+    assert metadata["judge_ready"] is False and metadata["credential_available"] is False

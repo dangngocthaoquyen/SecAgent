@@ -91,13 +91,7 @@ def test_launcher_unified_defaults_credential_missing_and_retired_flags(tmp_path
         "judge_enabled": True,
         "allow_live_judge": True,
         "max_judge_calls": 1,
-        "pi": {
-            "executable": str(sys.executable),
-            "provider": "deepseek",
-            "model": "deepseek-v4-flash",
-            "timeout_seconds": 90,
-            "credential_env": ["SECAGENT_TEST_MISSING_PI_KEY"],
-        },
+        "deepseek_http": {"allow_remote_evaluation": True, "timeout_seconds": 90},
     }), encoding="utf-8")
     runtime_cfg = tmp_path / "runtime.json"
     runtime_cfg.write_text(json.dumps({
@@ -105,7 +99,7 @@ def test_launcher_unified_defaults_credential_missing_and_retired_flags(tmp_path
         "judge_config": str(judge_cfg),
     }), encoding="utf-8")
 
-    monkeypatch.delenv("SECAGENT_TEST_MISSING_PI_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     monkeypatch.setattr(launcher, "local_data_dir", lambda _: tmp_path)
     monkeypatch.setattr(launcher, "reporting_manifest", lambda _: tmp_path / "manifest.json")
     monkeypatch.setattr(launcher, "available_port", lambda preferred, _: preferred)
@@ -131,19 +125,19 @@ def test_launcher_unified_defaults_credential_missing_and_retired_flags(tmp_path
         return next((cmd, env) for cmd, env in calls if "workflow.api" in cmd)
 
     # 1. Default startup with runtime.json and missing Judge key:
-    #    starts with --enable-controlled-runs, omits --enable-web-hybrid-judge, sets SECAGENT_JUDGE_SETUP_REASON.
+    #    forwards the validated HTTP config; Workflow API owns credential preflight.
     wf_cmd, wf_env = capture(["--no-browser"])
     assert "--enable-controlled-runs" in wf_cmd
     assert "--enable-unified-runtime" not in wf_cmd
     assert "--mcp-action-catalog" not in wf_cmd
-    assert "--enable-web-hybrid-judge" not in wf_cmd
-    assert wf_env["SECAGENT_JUDGE_SETUP_REASON"] == "credential_missing"
+    assert "--enable-web-hybrid-judge" in wf_cmd
+    assert "SECAGENT_JUDGE_SETUP_REASON" not in wf_env
+    assert "DEEPSEEK_API_KEY" not in wf_env
 
-    # 2. Explicit CLI --judge-config without key fails closed instead of starting degraded.
-    monkeypatch.setattr(launcher.subprocess, "Popen", lambda *_a, **_kw: pytest.fail("Rejected config must not launch children"))
-    capsys.readouterr()
-    assert launcher.main(["--no-browser", "--judge-config", str(judge_cfg)]) == 2
-    assert "Judge credential is unavailable in this process." in capsys.readouterr().err
+    # 2. Explicit CLI config is also forwarded without inventing a startup marker.
+    explicit_cmd, explicit_env = capture(["--no-browser", "--judge-config", str(judge_cfg)])
+    assert explicit_cmd[explicit_cmd.index("--web-hybrid-config") + 1] == str(judge_cfg)
+    assert "SECAGENT_JUDGE_SETUP_REASON" not in explicit_env
 
     # 3. Retired batch/MCP flags fail cleanly with argparse exit code 2.
     for retired_flag in ("--enable-custom-imported-batch", "--enable-asi01-batch", "--mcp-action-catalog"):
@@ -160,12 +154,10 @@ def test_judge_credential_reaches_workflow_api_only(tmp_path, monkeypatch, isola
     judge = tmp_path / "judge.json"
     judge.write_text(json.dumps({"mode": "hybrid", "judge_enabled": True,
         "allow_live_judge": True, "max_judge_calls": 1,
-        "pi": {"executable": sys.executable, "provider": "deepseek",
-               "model": "test-model", "timeout_seconds": 1,
-               "credential_env": ["SHARED_TEST_CREDENTIAL"]}}), encoding="utf-8")
+        "deepseek_http": {"allow_remote_evaluation": True, "timeout_seconds": 1}}), encoding="utf-8")
     (tmp_path / "runtime.json").write_text(json.dumps({"schema_version": "1.0.0",
         "judge_config": str(judge)}), encoding="utf-8")
-    monkeypatch.setenv("SHARED_TEST_CREDENTIAL", sentinel)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", sentinel)
     monkeypatch.setenv("UNRELATED_API_KEY", "UNRELATED_SECRET_SENTINEL")
     monkeypatch.setattr(launcher, "local_data_dir", lambda _: tmp_path)
     monkeypatch.setattr(launcher, "reporting_manifest", lambda _: tmp_path / "manifest.json")
@@ -183,18 +175,18 @@ def test_judge_credential_reaches_workflow_api_only(tmp_path, monkeypatch, isola
     assert launcher.main(["--no-browser"]) == 2
     isolated_launcher.assert_started([cmd for cmd, _ in calls])
     workflow_cmd, workflow_env = next((cmd, env) for cmd, env in calls if "workflow.api" in cmd)
-    assert workflow_env["SHARED_TEST_CREDENTIAL"] == sentinel
+    assert workflow_env["DEEPSEEK_API_KEY"] == sentinel
     assert "--enable-web-hybrid-judge" in workflow_cmd
     for cmd, env in calls:
         assert "UNRELATED_API_KEY" not in env
         if "workflow.api" not in cmd:
-            assert "SHARED_TEST_CREDENTIAL" not in env
+            assert "DEEPSEEK_API_KEY" not in env
 
     # Exercise the actual Workflow API startup preflight without binding a port,
-    # sending a testcase, or constructing a Pi provider request.
+    # sending a testcase, or constructing a HTTP provider request.
     monkeypatch.setattr(launcher.subprocess, "Popen", lambda *_a, **_kw: pytest.fail("API preflight must not start subprocesses"))
-    from testing.evaluation_config import RunnerEvaluationConfig, validate_live_pi_config
-    validate_live_pi_config(RunnerEvaluationConfig.model_validate_json(judge.read_bytes()),
+    from testing.evaluation_config import RunnerEvaluationConfig, validate_live_deepseek_config
+    validate_live_deepseek_config(RunnerEvaluationConfig.model_validate_json(judge.read_bytes()),
                             environ=workflow_env)
     from workflow.dispatch import ControlledDispatcher as RealDispatcher
     monkeypatch.setattr(api, "ControlledDispatcher", lambda *args, **kwargs:
@@ -202,7 +194,7 @@ def test_judge_credential_reaches_workflow_api_only(tmp_path, monkeypatch, isola
     started = []
     # API assembly is in-process; no external generator is constructed or called.
     from types import SimpleNamespace
-    monkeypatch.setattr(api, "create_server_generator_provider", lambda: SimpleNamespace(
+    monkeypatch.setattr(api, "create_server_generator_provider", lambda **_kwargs: SimpleNamespace(
         generate=lambda *_a, **_kw: pytest.fail("Generator must not run during startup preflight")))
     def fake_run(app, **_kwargs):
         assert isinstance(app, api.Flask)

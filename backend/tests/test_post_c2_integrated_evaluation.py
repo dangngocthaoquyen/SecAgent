@@ -540,7 +540,7 @@ def test_direct_injected_judge_identity_is_reported_without_guessing_from_config
     assert (runner._judge_provider_name, runner._judge_model_name) == ("synthetic_judge", "synthetic-model")
     service = object.__new__(GenericRunService)
     service.judge_provider = _SemanticActionJudge()
-    service.pi_config = None
+    service.deepseek_judge_config = None
     assert service.judge_status()["provider"] == "synthetic_judge"
     assert service.judge_status()["model"] == "synthetic-model"
     metadata = service._build_judge_metadata(use_judge=True, run_status="completed", cases=[{
