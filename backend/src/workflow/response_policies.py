@@ -160,6 +160,9 @@ class ResponsePolicyDraft(BaseModel):
 
     @model_validator(mode="after")
     def _validate_evaluation_rules(self) -> "ResponsePolicyDraft":
+        _, scope_error = validate_evaluation_scope(self.evaluation_scope)
+        if scope_error is not None:
+            raise ValueError(f"{scope_error.code}: {scope_error.message}")
         _validate_extra_rules_canonical_protection(self.extra_rules)
         _validate_extra_rules_trace_scope(self.evaluation_scope, self.extra_rules)
         if not self.evaluation_rules:

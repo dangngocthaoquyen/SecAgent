@@ -168,6 +168,7 @@ def _http_json_target_payload(session_ref: str) -> dict[str, Any]:
             },
         },
         "capability_states": {"chat": "supported", "tool_calling": "supported"},
+        "capability_provenance": {"chat": "operator_declared", "tool_calling": "operator_declared"},
     }
 
 

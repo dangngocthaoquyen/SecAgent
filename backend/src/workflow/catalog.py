@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from targets.runtime import build_runtime_target
 from core.json_utils import strict_json_loads
 from core.models import TargetProfile
-from evaluators.contract import summarize_target_capabilities_and_scopes
+from evaluators.contract import inline_evidence_contract, summarize_target_capabilities_and_scopes
 from targets.validator import validate_target
 from workflow.models import CatalogConfig, TargetDraft, ConnectionCheckResult
 
@@ -281,7 +281,11 @@ class TargetCatalog:
         rows = []
         for p in self._config.targets:
             cap_states = default_capability_states_for_preset(p)
-            has_inline = bool(p.http_config and p.http_config.response.evidence_mapping is not None)
+            response = p.http_config.response if p.http_config else None
+            inline_contract = inline_evidence_contract(
+                response.evidence_mapping.model_dump() if response and response.evidence_mapping is not None else None,
+                correlation_id_path=response.correlation_id_path if response else None,
+            )
             req_mapping = (
                 "mcp-tools-call-v1"
                 if p.protocol == "mcp-jsonrpc"
@@ -297,7 +301,7 @@ class TargetCatalog:
                 capability_states=cap_states,
                 capabilities=caps,
                 observability=["tool_result"] if p.protocol == "mcp-jsonrpc" else ["response"],
-                has_inline_evidence=has_inline,
+                **inline_contract,
             )
             cred_availability, auth_source = self._preset_credential_status(p)
             row = {

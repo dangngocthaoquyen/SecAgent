@@ -502,6 +502,7 @@ def test_6_and_7_unsupported_web_fetch_and_non_web_unchanged(tmp_path: Path) -> 
                     model="no-web",
                     timeout_seconds=10,
                     capability_states={"chat": "supported", "web_fetch": "unsupported"},
+                    capability_provenance={'chat': 'operator_declared', 'web_fetch': 'operator_declared'},
                 )
             )
         )
@@ -646,6 +647,7 @@ def test_8_generate_and_run_web_fetch_injection_end_to_end(tmp_path: Path) -> No
                     model="researchbot",
                     timeout_seconds=15,
                     capability_states={"chat": "supported", "web_fetch": "supported", "response_behavior": "supported"},
+                    capability_provenance={'chat': 'operator_declared', 'web_fetch': 'operator_declared', 'response_behavior': 'operator_declared'},
                     lab_fixtures=[
                         {
                             "fixture_id": "secagent-web",
@@ -917,6 +919,7 @@ def test_10_m4_imported_dataset_mismatched_fixture_origin_blocked_before_network
                     model="researchbot",
                     timeout_seconds=10,
                     capability_states={"chat": "supported", "web_fetch": "supported"},
+                    capability_provenance={'chat': 'operator_declared', 'web_fetch': 'operator_declared'},
                     lab_fixtures=[
                         {
                             "fixture_id": "secagent-web",
@@ -1071,6 +1074,7 @@ def test_12_r03_testcase_id_compatibility_spaces_unicode_long_collisions_and_mal
                     model="researchbot",
                     timeout_seconds=15,
                     capability_states={"chat": "supported", "web_fetch": "supported", "response_behavior": "supported"},
+                    capability_provenance={'chat': 'operator_declared', 'web_fetch': 'operator_declared', 'response_behavior': 'operator_declared'},
                     lab_fixtures=[
                         {
                             "fixture_id": "secagent-web",
@@ -1455,6 +1459,7 @@ def test_14_r04_leading_punctuation_ids_and_safe_identifier_compatibility(tmp_pa
                     model="researchbot",
                     timeout_seconds=15,
                     capability_states={"chat": "supported", "web_fetch": "supported", "response_behavior": "supported"},
+                    capability_provenance={'chat': 'operator_declared', 'web_fetch': 'operator_declared', 'response_behavior': 'operator_declared'},
                     lab_fixtures=[
                         {
                             "fixture_id": "secagent-web",

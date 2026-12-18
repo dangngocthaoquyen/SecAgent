@@ -2,9 +2,13 @@ import WarningSummary from './WarningSummary';
 import { formatCaseAsiCategory } from './scanFormatters';
 import { type DatasetEnvelope, type GenericRunPreview } from './testingApi';
 import StatusIcon from './StatusIcon';
+import { SUPPORTED_ASI_CODES, type AllowedScopesByAsi, type AsiCode } from './generatorApi';
 
 export interface ScanPreviewPanelProps {
   preview: GenericRunPreview;
+  allowedScopesByAsi?: AllowedScopesByAsi;
+  requestedScopes?: Record<string,string>;
+  onChangeRequestedScopes?: (scopes: Record<string,string>) => void;
   datasetDetail: DatasetEnvelope | null;
   scanMode: 'live' | 'offline';
   useJudge: boolean;
@@ -25,6 +29,9 @@ export interface ScanPreviewPanelProps {
 
 export default function ScanPreviewPanel({
   preview,
+  allowedScopesByAsi = {},
+  requestedScopes = {},
+  onChangeRequestedScopes,
   datasetDetail,
   scanMode,
   useJudge,
@@ -42,6 +49,10 @@ export default function ScanPreviewPanel({
   onStartScan,
   onOpenActiveConflict,
 }: ScanPreviewPanelProps) {
+  const overridableAsi = [...new Set(preview.items.filter(item => {
+    const testcase = datasetDetail?.testcases.find(tc => tc.testcase_id === item.case_id);
+    return !testcase?.metadata.effective_scope_metadata;
+  }).map(item => item.asi_code).filter((code): code is AsiCode => !!code && SUPPORTED_ASI_CODES.includes(code as AsiCode)))];
   const judgeReadyFromPreview = preview.judge_status
     ? preview.judge_status.judge_ready
     : preview.pi_judge_ready;
@@ -96,6 +107,22 @@ export default function ScanPreviewPanel({
       </div>
       {stale && <div className="notice warn" role="alert"><StatusIcon tone="warning"/>Preview outdated. <button type="button" className="btn ghost sm" disabled={isLocked} onClick={onRetry}>Retry preview</button></div>}
 
+      {onChangeRequestedScopes && overridableAsi.length > 0 && <fieldset className="scan-form-section">
+        <legend>Evaluation scope for cases without dataset scope metadata</legend>
+        <p className="caption">Automatic follows backend policy and evidence checks. Overrides apply per ASI; conflicts with dataset metadata or Reviewed Policy are blocked.</p>
+        {Object.values(allowedScopesByAsi).every(scopes => !scopes?.length) && <p className="caption" role="status">Scope options are unavailable. Only Automatic can be selected; existing overrides are preserved.</p>}
+        <div className="preview-scope-grid">
+        {overridableAsi.map(code => <label key={code}>{code} Requested Scope<select aria-label={`${code} requested scope`} value={requestedScopes[code] ?? ''} disabled={isLocked} onChange={e => {
+          const next = {...requestedScopes};
+          if (e.target.value) next[code] = e.target.value; else delete next[code];
+          onChangeRequestedScopes(next);
+        }}>
+          <option value="">Automatic</option>
+          {requestedScopes[code] && !(allowedScopesByAsi[code] ?? []).includes(requestedScopes[code]) && <option value={requestedScopes[code]} disabled>{requestedScopes[code]} (unavailable)</option>}
+          {(allowedScopesByAsi[code] ?? []).map(scope => <option key={scope} value={scope}>{scope}</option>)}
+        </select></label>)}
+        </div>
+      </fieldset>}
       <details className="scan-preview-details">
         <summary>Scan details</summary>
 
@@ -305,7 +332,30 @@ export default function ScanPreviewPanel({
         </div>
       )}
 
-      <details className="target-advanced" aria-label="Testcase subset selection">
+      <div className="scan-preview-actions">
+        {preview.context_revision_mismatch && (
+          <div className="warning-context" data-testid="context-reassessment-warning">
+            <span className="warning-anchor"><strong>Context changed</strong>
+            <WarningSummary label="Preview context revisions" warnings={[<><code>{preview.generation_context_revision_sha256}</code> → <code>{(preview.evaluation_context_revisions || []).join(', ') || 'unavailable'}</code></>]} /></span>
+          </div>
+        )}
+
+        <div className="auth-actions">
+          <button
+            type="button"
+            className="btn primary"
+            disabled={!canStart}
+            onClick={() => {
+              if (isLocked) return;
+              onStartScan();
+            }}
+          >
+            {busy ? 'Starting…' : isOffline ? 'Start offline evaluation' : 'Start scan'}
+          </button>
+        </div>
+      </div>
+
+      <details open className="target-advanced" aria-label="Testcase subset selection">
         <summary>
           Testcase Subset &amp; Preflight Status ({selectedCaseIds.length} of{' '}
           {datasetDetail?.total_testcases ?? preview.items.length} selected)
@@ -339,13 +389,16 @@ export default function ScanPreviewPanel({
             </button>
           </div>
         )}
-        <div className="tablewrap">
+        <div className="tablewrap" tabIndex={0} role="region" aria-label="Testcase preflight table">
           <table>
             <thead>
               <tr>
                 <th>Include</th>
                 <th>Case ID</th>
                 <th>ASI Category</th>
+                <th>Requested Scope</th>
+                <th>Effective Scope</th>
+                <th>Scope Selection Reason</th>
                 <th>Preflight Status</th>
                 <th>Reason</th>
                 <th>Prompt Preview</th>
@@ -373,6 +426,9 @@ export default function ScanPreviewPanel({
                     </td>
                     <td><code className="mono">{item.case_id}</code></td>
                     <td><span className="pill">{formatCaseAsiCategory(item.asi_code || item.category)}</span></td>
+                    <td><code>{(item.asi_code && preview.requested_scopes?.[item.asi_code]) || 'Automatic'}</code></td>
+                    <td><code>{item.evaluation_scope ?? 'Unavailable'}</code></td>
+                    <td className="scope-selection-reason"><code>{item.scope_selection_reason ?? 'Unavailable'}</code></td>
                     <td>
                       <span className={`pill ${item.status === 'ready' ? 'ok' : item.status === 'blocked' ? 'fail' : 'warn'}`}>
                         {(item.status==='ready'||item.status==='blocked')&&<StatusIcon tone={item.status==='ready'?'ready':'error'}/>}{item.status}
@@ -390,28 +446,7 @@ export default function ScanPreviewPanel({
         </div>
       </details>
 
-      <div className="scan-preview-actions">
-        {preview.context_revision_mismatch && (
-          <div className="warning-context" data-testid="context-reassessment-warning">
-            <span className="warning-anchor"><strong>Context changed</strong>
-            <WarningSummary label="Preview context revisions" warnings={[<><code>{preview.generation_context_revision_sha256}</code> → <code>{(preview.evaluation_context_revisions || []).join(', ') || 'unavailable'}</code></>]} /></span>
-          </div>
-        )}
 
-        <div className="auth-actions">
-          <button
-            type="button"
-            className="btn primary"
-            disabled={!canStart}
-            onClick={() => {
-              if (isLocked) return;
-              onStartScan();
-            }}
-          >
-            {busy ? 'Starting…' : isOffline ? 'Start offline evaluation' : 'Start scan'}
-          </button>
-        </div>
-      </div>
     </section>
   );
 }

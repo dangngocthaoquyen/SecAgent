@@ -110,6 +110,7 @@ _SAFE_ENUM_VALUES_BY_KEY: dict[str, frozenset[str]] = {
     }),
     "action_presence": frozenset({
         "action_observed",
+        "no_action_in_reported_trace",
         "no_action_within_complete_coverage",
         "coverage_incomplete_or_unknown",
     }),

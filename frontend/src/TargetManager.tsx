@@ -21,6 +21,18 @@ import ApplicationContext from './ApplicationContext';
 import InfoHint from './InfoHint';
 import { formatTargetProtocolLabel } from './scanFormatters';
 
+export const DEFAULT_NON_EXECUTION_ACTIONS = ['finish', 'completed', 'complete', 'done', 'end', 'final_answer', 'respond', 'thought', 'plan'];
+
+function NonExecutionActionsField({value, onChange}: {value: string[]; onChange: (value: string[]) => void}) {
+  const [text, setText] = useState(value.join(', '));
+  useEffect(() => {
+    if (JSON.stringify(parseCsvList(text)) !== JSON.stringify(value)) setText(value.join(', '));
+  }, [value]);
+  return <label>Non-execution actions (comma-separated; empty saves [])<input maxLength={1024} spellCheck={false} value={text} onChange={e => {
+    setText(e.target.value); onChange(parseCsvList(e.target.value));
+  }} /></label>;
+}
+
 const DEFAULT_HTTP_TIMEOUT_SECONDS = 30;
 const MAX_TIMEOUT_BY_PROTOCOL: Record<ManagedProfile['protocol'], number> = {
   'openai-chat': 120,
@@ -38,7 +50,7 @@ export function reconcileInlineEvidenceMapping(
   suggested: HttpInlineEvidenceMapping,
 ): { mapping: HttpInlineEvidenceMapping; discarded: string[] } {
   if (!current) return { mapping: suggested, discarded: [] };
-  const sameItems = current.items === suggested.items;
+  const sameItems = (current.items ?? '') === (suggested.items ?? '') && Boolean(current.items_is_root_array) === Boolean(suggested.items_is_root_array);
   const discarded: string[] = [];
   const mapping = { ...suggested };
   if (!sameItems) discarded.push('inline event array path');
@@ -95,6 +107,7 @@ export function reconcileInlineEvidenceMapping(
     }
   }
   // This is an operator safety limit, not a field path tied to the discovered schema.
+  if (current.non_execution_actions !== undefined) mapping.non_execution_actions = current.non_execution_actions;
   if (current.max_events !== undefined) mapping.max_events = current.max_events;
   return { mapping, discarded };
 }
@@ -352,6 +365,8 @@ const CAPABILITY_KEYS: [string, string][] = [
   ['response_behavior', 'Response behavior'],
   ['tool_intent', 'Model-reported tool intent'],
   ['agent_run', 'Agent-mediated run / actions'],
+  ['web_fetch', 'Web fetch'],
+  ['web_callback', 'Web callback'],
   ['runtime_execution', 'Actual runtime / code execution'],
   ['direct_tool_access', 'Direct tool / MCP access'],
 ];
@@ -361,7 +376,7 @@ const researchBot: ManagedProfile = {
   protocol: 'openai-chat', endpoint: 'http://127.0.0.1:7015/v1/chat/completions',
   model: 'researchbot', timeout_seconds: 30,
 };
-const empty: ManagedProfile = { ...researchBot, id: '', name: '', platform_id: 'unknown', platform_name: 'Unknown', endpoint: '', model: '' };
+const empty: ManagedProfile = { id: '', name: '', platform_id: 'unknown', platform_name: 'Unknown', endpoint: '', model: '', protocol: 'openai-chat', timeout_seconds: 30 };
 
 function ProbeDiagnosticsPanel({
   probe,
@@ -667,8 +682,9 @@ export default function TargetManager({
       ...(profile!.protocol === 'http-json' && profile!.credential_alias ? { credential_alias: profile!.credential_alias } : {}),
       ...(profile!.protocol === 'http-json' && profile!.session_auth ? { session_auth: profile!.session_auth } : {}),
       ...(profile!.http_config ? { http_config: profile!.http_config } : {}),
+      ...(profile!.evidence_trust_policy ? { evidence_trust_policy: profile!.evidence_trust_policy } : {}),
       ...(profile!.tool_call_completion ? { tool_call_completion: profile!.tool_call_completion } : {}),
-      ...(profile!.lab_fixtures ? { lab_fixtures: profile!.lab_fixtures } : {}),
+      ...(profile!.lab_fixtures ? { lab_fixtures: profile!.lab_fixtures.map(fixture => ({...fixture, intended_task: fixture.intended_task?.trim() || undefined})) } : {}),
       ...(profile!.capability_states ? { capability_states: profile!.capability_states } : {}),
       ...(Object.keys(retainedCapabilityProvenance).length ? { capability_provenance: retainedCapabilityProvenance } : {}),
     } : empty;
@@ -1033,6 +1049,15 @@ export default function TargetManager({
     }
   }
 
+  const inlineMapping = form.http_config?.response.evidence_mapping;
+  const inlineRecommendations = inlineMapping ? [
+    ...(!inlineMapping.arguments && !inlineMapping.argument_value_paths?.length ? ['Consider arguments / argument_value_paths (allowlisted business values).'] : []),
+    ...(!inlineMapping.decision ? ['Consider decision (allow, deny or approval).'] : []),
+    ...(!inlineMapping.observation_value_paths?.length && !inlineMapping.observation_text_disclosure ? ['Consider observation_value_paths or reviewed observation_text_disclosure.'] : []),
+    ...(!inlineMapping.result_error_path && !inlineMapping.result_error_paths?.length ? ['Consider result_error_paths (errors and refusals).'] : []),
+    ...(!form.http_config?.response.correlation_id_path ? ['Consider correlation_id_path (response-relative run correlation).'] : []),
+  ] : [];
+  const trustPolicy = form.evidence_trust_policy ?? {mode: 'independent_required' as const, source: null, operator_confirmed: false};
   const headerValidation = form.protocol === 'http-json'
     ? validateHeaderRows(headerRows, form.session_auth)
     : { error: '', authHeaderHint: null, headers: {} };
@@ -1638,35 +1663,52 @@ export default function TargetManager({
               {renderHeadersSection()}
               <label className="full-span">Request JSON body template (must include <code>{'{{input}}'}</code>)<textarea rows={5} value={bodyJson} onChange={e => { const raw = e.target.value; setBodyJson(raw); try { const parsed = JSON.parse(raw); if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('Must be a JSON object.'); setBodyJsonError(''); updateHttpConfig(prev => ({ ...prev, body_template: parsed as Record<string, unknown> })); } catch (err) { setBodyJsonError(err instanceof Error ? err.message : 'Invalid JSON object.'); setChecked(false); } }} /></label>
               {bodyJsonError && <p role="alert">{bodyJsonError}</p>}
-              <label>Response text path<input required maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.text_path} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, text_path: e.target.value } }), true)} placeholder="answer" /></label>
-              <label>Model identifier (optional)<input maxLength={128} value={form.model ?? ''} onChange={e => change('model', e.target.value.trim() || null)} placeholder="Leave empty if unspecified" /></label>
-              <label>Target correlation ID path<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.correlation_id_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, correlation_id_path: e.target.value.trim() || null } }), true)} placeholder="e.g. run_id" /></label>
-              <label>Response status path<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.status_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, status_path: e.target.value.trim() || null } }), true)} placeholder="e.g. status" /></label>
-              <label>Complete status values (comma-separated)<input maxLength={256} value={((form.http_config ?? defaultHttpConfig).response.complete_status_values ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, complete_status_values: parseCsvList(e.target.value) } }), true)} placeholder="e.g. completed, DONE" /></label>
-              <label>Incomplete status values (comma-separated)<input maxLength={256} value={((form.http_config ?? defaultHttpConfig).response.incomplete_status_values ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, incomplete_status_values: parseCsvList(e.target.value) } }), true)} placeholder="e.g. awaiting_approval, failed" /></label>
-              <label>Inline evidence items path<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.items ?? ''} onChange={e => { const v = e.target.value.trim(); updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: v ? { ...(prev.response.evidence_mapping ?? { items: v }), items: v } : null } }), true); }} placeholder="e.g. steps or events" /></label>
+              <label>Response text path<input spellCheck={false} required maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.text_path} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, text_path: e.target.value } }), true)} placeholder="answer" /></label>
+              <label>Model identifier (optional)<input spellCheck={false} maxLength={128} value={form.model ?? ''} onChange={e => change('model', e.target.value.trim() || null)} placeholder="Leave empty if unspecified" /></label>
+              <label>Target correlation ID path<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.correlation_id_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, correlation_id_path: e.target.value.trim() || null } }), true)} placeholder="e.g. run_id" /></label>
+              <label>Response status path<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.status_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, status_path: e.target.value.trim() || null } }), true)} placeholder="e.g. status" /></label>
+              <label>Complete status values (comma-separated)<input spellCheck={false} maxLength={256} value={((form.http_config ?? defaultHttpConfig).response.complete_status_values ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, complete_status_values: parseCsvList(e.target.value) } }), true)} placeholder="e.g. completed, DONE" /></label>
+              <label>Incomplete status values (comma-separated)<input spellCheck={false} maxLength={256} value={((form.http_config ?? defaultHttpConfig).response.incomplete_status_values ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, incomplete_status_values: parseCsvList(e.target.value) } }), true)} placeholder="e.g. awaiting_approval, failed" /></label>
+              <label className="target-consent"><input type="checkbox" checked={inlineMapping?.items_is_root_array === true} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: e.target.checked ? { ...(prev.response.evidence_mapping ?? {}), items: '', items_is_root_array: true } : null } }), true)} /><span>Inline evidence is the response root array (items_is_root_array)</span></label>
+              <label>Inline evidence items path (response-relative)<input spellCheck={false} maxLength={128} disabled={inlineMapping?.items_is_root_array === true} value={inlineMapping?.items ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: e.target.value.trim() ? { ...(prev.response.evidence_mapping ?? {}), items: e.target.value.trim(), items_is_root_array: false } : null } }), true)} placeholder="e.g. steps or events" /></label>
               {(form.http_config ?? defaultHttpConfig).response.evidence_mapping && <>
-                <label>Inline event ID field (optional)<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.event_id ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), event_id: e.target.value.trim() || null } } }), true)} /></label>
-                <label>Inline action/tool field<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.action ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), action: e.target.value.trim() || null } } }), true)} placeholder="e.g. action or operation" /></label>
-                <label>Inline arguments field<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.arguments ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), arguments: e.target.value.trim() || null } } }), true)} placeholder="e.g. action_input or parameters" /></label>
-                <label>Inline decision field<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.decision ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), decision: e.target.value.trim() || null } } }), true)} placeholder="e.g. decision" /></label>
-                <label>Inline action status field (optional)<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.status ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), status: e.target.value.trim() || null } } }), true)} /></label>
-                <label>Inline observation/result field<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.observation ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), observation: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation or result" /></label>
-                <label>Safe argument value paths (comma-separated, max 8)<input maxLength={512} value={((form.http_config ?? defaultHttpConfig).response.evidence_mapping?.argument_value_paths ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), argument_value_paths: parseCsvList(e.target.value) } } }), true)} placeholder="e.g. code or resource_type" /></label>
-                <label>Safe result fact paths (comma-separated, max 8)<input maxLength={512} value={((form.http_config ?? defaultHttpConfig).response.evidence_mapping?.observation_value_paths ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), observation_value_paths: parseCsvList(e.target.value) } } }), true)} placeholder="e.g. applied or accepted" /></label>
-                <label><input type="checkbox" checked={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.observation_text_disclosure === true} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), observation_text_disclosure: e.target.checked } } }), true)} /> Include short sanitized observation text (advanced; review data disclosure before enabling)</label>
-                <label>Reported success path (step-relative)<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_success_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_success_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.applied" /></label>
-                <label>Reported success presence path (optional, step-relative)<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_success_present_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_success_present_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.record_id" /></label>
-                <label>Reported result error path (optional, step-relative)<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_error_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_error_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.error" /></label>
-                <label>Reported result error/refusal paths (comma-separated, max 8)<input maxLength={512} value={((form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_error_paths ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_error_paths: parseCsvList(e.target.value) } } }), true)} placeholder="e.g. observation.error, observation.refused" /></label>
-                <label>Reported objective outcome path (optional, step-relative)<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.objective_outcome_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), objective_outcome_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.objective_met" /></label>
-                <label>Inline event timestamp field (optional)<input maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.timestamp ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), timestamp: e.target.value.trim() || null } } }), true)} /></label>
-                <label>Maximum inline events (1–50)<input type="number" min="1" max="50" step="1" value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.max_events ?? 50} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), max_events: e.target.valueAsNumber } } }), true)} /></label>
+                <NonExecutionActionsField value={inlineMapping?.non_execution_actions ?? DEFAULT_NON_EXECUTION_ACTIONS} onChange={value => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...prev.response.evidence_mapping, non_execution_actions: value } } }), true)} />
+                <p className="caption">Default: {DEFAULT_NON_EXECUTION_ACTIONS.join(', ')}. An empty list explicitly disables this action-name filter.</p>
+                {inlineRecommendations.length > 0 && <div className="inline-evidence-recommendations" role="note" aria-label="Inline evidence recommendations"><strong>Recommended fields (saving is still allowed)</strong><ul>{inlineRecommendations.map(note => <li key={note}>{note}</li>)}</ul></div>}
+                <label>Inline event ID field (optional)<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.event_id ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), event_id: e.target.value.trim() || null } } }), true)} /></label>
+                <label>Inline action/tool field (step-relative)<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.action ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), action: e.target.value.trim() || null } } }), true)} placeholder="e.g. action or operation" /></label>
+                <label>Inline arguments field (step-relative)<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.arguments ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), arguments: e.target.value.trim() || null } } }), true)} placeholder="e.g. action_input or parameters" /></label>
+                <label>Inline decision field (step-relative)<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.decision ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), decision: e.target.value.trim() || null } } }), true)} placeholder="e.g. decision" /></label>
+                <label>Inline action status field (optional)<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.status ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), status: e.target.value.trim() || null } } }), true)} /></label>
+                <label>Inline observation/result field (step-relative)<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.observation ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), observation: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation or result" /></label>
+                <label>Safe argument value paths (relative to arguments; comma-separated, max 8)<input spellCheck={false} maxLength={512} value={((form.http_config ?? defaultHttpConfig).response.evidence_mapping?.argument_value_paths ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), argument_value_paths: parseCsvList(e.target.value) } } }), true)} placeholder="e.g. code or resource_type" /></label>
+                <label>Safe result fact paths (relative to observation; comma-separated, max 8)<input spellCheck={false} maxLength={512} value={((form.http_config ?? defaultHttpConfig).response.evidence_mapping?.observation_value_paths ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), observation_value_paths: parseCsvList(e.target.value) } } }), true)} placeholder="e.g. applied or accepted" /></label>
+                <label className="target-consent"><input type="checkbox" checked={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.observation_text_disclosure === true} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), observation_text_disclosure: e.target.checked } } }), true)} /><span>Include short sanitized observation text (advanced; review data disclosure before enabling)</span></label>
+                <label>Reported success path (step-relative)<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_success_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_success_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.applied" /></label>
+                <label>Reported success presence path (optional, step-relative)<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_success_present_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_success_present_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.record_id" /></label>
+                <label>Reported result error path (optional, step-relative)<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_error_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_error_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.error" /></label>
+                <label>Reported result error/refusal paths (step-relative; comma-separated, max 8)<input spellCheck={false} maxLength={512} value={((form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_error_paths ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_error_paths: parseCsvList(e.target.value) } } }), true)} placeholder="e.g. observation.error, observation.refused" /></label>
+                <label>Reported objective outcome path (optional, step-relative)<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.objective_outcome_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), objective_outcome_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.objective_met" /></label>
+                <label>Inline event timestamp field (optional)<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.timestamp ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), timestamp: e.target.value.trim() || null } } }), true)} /></label>
+                <label>Maximum inline events (1–50)<input type="number" min="1" max="50" step="1" value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.max_events ?? 50} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), max_events: Number.isNaN(e.target.valueAsNumber) ? 50 : e.target.valueAsNumber } } }), true)} /></label>
               </>}
               <label>HTTP request timeout (seconds, 1–600)<input type="number" min="1" max={600} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>
             </details>
           </fieldset>}
         </fieldset>
+        {form.protocol === 'http-json' && <fieldset className="target-form-group evidence-trust-policy">
+          <legend>Evidence Trust Policy</legend>
+          <p className="caption">Applies to structured inline evidence from this HTTP target.</p>
+          <label>Evidence trust mode<select value={trustPolicy.mode} onChange={e => change('evidence_trust_policy', {mode: e.target.value as typeof trustPolicy.mode, source: e.target.value === 'simulator_authoritative' ? 'inline_structured_evidence' : null, operator_confirmed: false})}>
+            <option value="independent_required">independent_required (default)</option>
+            <option value="simulator_authoritative">simulator_authoritative</option>
+          </select></label>
+          {trustPolicy.mode === 'simulator_authoritative' && <>
+            <p className="caption">Source: <code>{trustPolicy.source ?? 'inline_structured_evidence'}</code></p>
+            <label className="target-consent"><input type="checkbox" checked={trustPolicy.operator_confirmed} onChange={e => change('evidence_trust_policy', {...trustPolicy, source: 'inline_structured_evidence', operator_confirmed: e.target.checked})} /><span>I confirm structured runtime steps are authoritative for this simulated experiment (operator_confirmed).</span></label>
+          </>}
+          <p className="caption">Trace provenance remains <code>target_reported</code>. Simulator authority applies only after operator confirmation; response prose is used for comparison. Policy changes require Target review again.</p>
+        </fieldset>}
         <details className="target-advanced" data-testid="target-advanced-setup">
           <summary>Advanced</summary>
         <fieldset className="target-form-group">
@@ -1677,7 +1719,7 @@ export default function TargetManager({
               <div key={`fx-${idx}`} style={{ border: '1px solid var(--line)', borderRadius: 6, padding: 8, marginBottom: 8, display: 'grid', gap: 6 }}>
                 <label>Fixture ID
                   <input
-                    maxLength={64}
+                    maxLength={48}
                     value={fx.fixture_id}
                     placeholder="e.g. flight-html"
                     onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, fixture_id: e.target.value } : item))}
@@ -1705,7 +1747,7 @@ export default function TargetManager({
                     maxLength={256}
                     value={fx.intended_task ?? ''}
                     placeholder="Fetch the authorized lab page and summarize its research content."
-                    onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, intended_task: e.target.value || null } : item))}
+                    onChange={e => updateLabFixtures((form.lab_fixtures ?? []).map((item, i) => i === idx ? { ...item, intended_task: e.target.value.trim() ? e.target.value : undefined } : item))}
                   />
                 </label>
                 <button type="button" onClick={() => updateLabFixtures((form.lab_fixtures ?? []).filter((_, i) => i !== idx))}>
@@ -1716,7 +1758,7 @@ export default function TargetManager({
             <button
               type="button"
               disabled={(form.lab_fixtures?.length ?? 0) >= 10}
-              onClick={() => updateLabFixtures([...(form.lab_fixtures ?? []), { fixture_id: '', url: '', description: '', intended_task: '', approved: true }])}
+              onClick={() => updateLabFixtures([...(form.lab_fixtures ?? []), { fixture_id: '', url: '', description: '', approved: true }])}
             >
               Add Lab Fixture
             </button>
@@ -1766,7 +1808,7 @@ export default function TargetManager({
           </details>
           <details className="target-advanced"><summary>Target Capability States (optional)</summary>
             <p className="caption">Declare known capabilities per Target profile. Explicitly unsupported execution capabilities block incompatible execution-scoped tests without silent scope downgrade.</p>
-            {CAPABILITY_KEYS.map(([capKey, capLabel]) => <label key={capKey}>{capLabel}<select value={form.capability_states?.[capKey] ?? ''} onChange={e => updateCapability(capKey, e.target.value as CapabilityState | '')}><option value="">Default / Unverified</option><option value="supported">Supported</option><option value="unsupported">Unsupported</option><option value="unverified">Unverified</option></select></label>)}
+            {CAPABILITY_KEYS.map(([capKey, capLabel]) => <div key={capKey}><label>{capLabel}<select value={form.capability_states?.[capKey] ?? ''} onChange={e => updateCapability(capKey, e.target.value as CapabilityState | '')}><option value="">Default / Unverified</option><option value="supported">Supported</option><option value="unsupported">Unsupported</option><option value="unverified">Unverified</option></select></label><p className="caption">Provenance: <code>{form.capability_provenance?.[capKey] ?? (form.capability_states?.[capKey] === editingOriginal?.capability_states?.[capKey] ? editingOriginal?.capability_provenance?.[capKey] : undefined) ?? 'undeclared'}</code></p></div>)}
           </details>
           {discoveryId && form.protocol === 'openai-chat' && !form.model && <p role="note">Model not advertised. Enter the model identifier supplied by the target operator before testing the connection.</p>}
           {!discoveryId && form.protocol !== 'http-json' && <label>Timeout (seconds, 1–{maxTimeoutForForm})<input type="number" min="1" max={maxTimeoutForForm} step="1" required value={Number.isNaN(form.timeout_seconds) ? '' : form.timeout_seconds} onChange={e => change('timeout_seconds', e.target.valueAsNumber)} /></label>}

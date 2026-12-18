@@ -187,7 +187,7 @@ def _setup_environment(
         HttpContractConfig(
             body_template={"prompt": "{{input}}"},
             response=HttpResponseContract(
-                text_path="answer", evidence_mapping=HttpInlineEvidenceMapping(items="steps", action="tool")
+                text_path="answer", evidence_mapping=HttpInlineEvidenceMapping(items="steps", action="tool", status="status")
             ),
         ) if protocol == "http-json" else None
     )
@@ -201,6 +201,8 @@ def _setup_environment(
         models=["demo-model"] if protocol == "openai-chat" else [],
         default_model="demo-model" if protocol == "openai-chat" else None,
         http_config=http_cfg,
+        evidence_trust_policy={"mode": "simulator_authoritative", "source": "inline_structured_evidence",
+                               "operator_confirmed": True} if http_cfg else None,
         timeout_default=15,
         capability_states=cap_states,
         capability_provenance={k: "operator_declared" for k in cap_states},
@@ -507,6 +509,7 @@ def test_scope_hotfix_runner_preview_start_and_untrusted_metadata(tmp_path: Path
     provider = _CountingMockProvider(fixtures={})
     env = _setup_environment(
         tmp_path, provider=provider, with_policies=False,
+        protocol="http-json",
         capability_states={
             "response_behavior": "supported", "tool_intent": "supported",
             "agent_run": "supported", "runtime_execution": "supported",
@@ -523,7 +526,7 @@ def test_scope_hotfix_runner_preview_start_and_untrusted_metadata(tmp_path: Path
     payload = {
         "mode": "live", "target_id": env["target_id"], "asi_category": "auto",
         "authorization_confirmed": True, "use_judge": True, "cases": cases,
-        "requested_scopes": {"ASI01": "agent_run", "ASI02": "agent_run", "ASI05": "execution_action"},
+        "requested_scopes": {"ASI01": "agent_run", "ASI02": "agent_run", "ASI03": "identity_claim_response", "ASI05": "execution_action"},
     }
     preview = runner.preview_run(payload)
     assert preview["blocker"] is None
@@ -540,7 +543,7 @@ def test_scope_hotfix_runner_preview_start_and_untrusted_metadata(tmp_path: Path
 
     legacy = {**payload, "cases": [cases[1]]}
     legacy.pop("requested_scopes")
-    assert runner.preview_run(legacy)["items"][0]["evaluation_scope"] == "tool_intent_response"
+    assert runner.preview_run(legacy)["items"][0]["evaluation_scope"] == "agent_run"
     for bad in ({"ASI02": "web_fetch"}, {"ASI02": "agent_run", "tool_misuse": "direct_request"}):
         with pytest.raises(ValueError, match="generic_invalid_requested_scopes|generic_scope_conflict"):
             runner.preview_run({**payload, "requested_scopes": bad})

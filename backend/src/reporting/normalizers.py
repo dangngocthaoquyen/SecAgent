@@ -649,7 +649,19 @@ def normalize_report_bytes(raw: bytes, *, redact_values=()):
             duplicate_error=lambda _msg: NormalizationError("Duplicate JSON key."),
             nonfinite_error=lambda _msg: NormalizationError("Nonfinite JSON number."),
         ))
-        native = document.get("engine") == "native"
+        # Runner.last_report is the native evaluation payload before report_builder
+        # adds its outer envelope. Recognize only its bounded versioned structure;
+        # parsing this shape never grants evidence disclosure or verification trust.
+        raw_runner = (
+            "engine" not in document and "evaluation" not in document
+            and document.get("verdict_schema_version") == "3.0"
+            and document.get("evaluation_methodology") == "judge_centric_cplus_v1"
+            and all(isinstance(document.get(key), str) and document[key]
+                    for key in ("run_id", "testcase_id", "target_id"))
+            and isinstance(document.get("final_result"), dict)
+            and isinstance(document.get("observation"), dict)
+        )
+        native = document.get("engine") == "native" or raw_runner
         archived = document.get("report_type") == "archived_hybrid_cross_check"
         minimal = set(document) <= {"final_verdict", "report_fault", "report_sink_fault"} and "report_fault" in document
         if (native and archived) or "report_schema_version" in document or (
@@ -657,6 +669,11 @@ def normalize_report_bytes(raw: bytes, *, redact_values=()):
             raise NormalizationError("Ambiguous or unsupported source format.")
         if "report_type" in document and not archived:
             raise NormalizationError("Unsupported source report type.")
+        if raw_runner:
+            document = {**document, "evaluation": dict(document)}
+            # Raw Runner uses this field for lifecycle status (EVALUATED, etc.).
+            # The legacy outer envelope uses it as a verdict mirror instead.
+            document.pop("evaluation_status", None)
         if archived:
             if document.get("schema_version") != "1.0": raise NormalizationError("Unsupported archived schema version.")
             format_name = "archived_crosscheck_v1"

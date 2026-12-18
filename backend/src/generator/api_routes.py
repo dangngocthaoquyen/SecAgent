@@ -61,7 +61,7 @@ from generator.preview_store import (
 )
 from generator.provider_factory import detect_client_credential_or_endpoint_injection
 from generator.providers.base import ProviderErrorCategory
-from generator.readiness import assess_target_readiness
+from generator.readiness import ALLOWED_SCOPES_BY_ASI, assess_target_readiness
 from generator.request_builder import SupportedLanguage
 from generator.scenarios import AttackScenarioId, normalize_scenario_id
 from generator.service import (
@@ -490,6 +490,7 @@ def register_generator_routes(app: Flask, ctx: GeneratorApiContext) -> None:
             generate_and_run_available=bool(ctx.orchestrator is not None and ctx.orchestrator.available),
             judge=judge_status,
             supported_asi=list(SUPPORTED_ASI_CODES),
+            allowed_scopes_by_asi={asi: sorted(scopes) for asi, scopes in ALLOWED_SCOPES_BY_ASI.items()},
             limits={
                 "min_per_asi": DEFAULT_MIN_PER_ASI,
                 "default_per_asi": DEFAULT_PER_ASI,

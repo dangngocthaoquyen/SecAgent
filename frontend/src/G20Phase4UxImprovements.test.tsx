@@ -1348,6 +1348,7 @@ describe('G20 Phase 4 — UI/UX Simplification & Information Architecture', () =
         readinessLoading={false}
         onCheckReadiness={() => {}}
         showExecutionScopeSelector={true}
+        allowedScopesByAsi={{ASI02:['tool_intent_response','agent_run']}}
       />,
     );
 

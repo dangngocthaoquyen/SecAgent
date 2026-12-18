@@ -90,6 +90,42 @@ class ScopeCompatibilityAssessment:
     limitations: tuple[str, ...] = ()
 
 
+def inline_evidence_contract(
+    mapping: Mapping[str, Any] | None, *, correlation_id_path: str | None = None,
+) -> dict[str, Any]:
+    """Describe configured structure, not observed execution or evidence trust."""
+    present = isinstance(mapping, Mapping)
+    config = mapping if present else {}
+    def path(key: str) -> bool:
+        value = config.get(key)
+        return isinstance(value, str) and bool(value.strip())
+
+    actionable = (
+        (path("items") or config.get("items_is_root_array") is True)
+        and path("action")
+        and any(path(key) for key in (
+            "status", "result_success_path", "result_success_present_path", "objective_outcome_path",
+        ))
+    )
+    recommendations = {
+        "arguments_or_argument_value_paths": path("arguments") or bool(config.get("argument_value_paths")),
+        "decision": path("decision"),
+        "result_error_paths": path("result_error_path") or bool(config.get("result_error_paths")),
+        "observation_value_paths_or_observation_text_disclosure": (
+            bool(config.get("observation_value_paths")) or config.get("observation_text_disclosure") is True
+        ),
+        "correlation_id_path": bool(correlation_id_path),
+    }
+    return {
+        "has_inline_evidence": present,
+        "has_actionable_inline_evidence": bool(actionable),
+        "inline_evidence_warnings": [
+            "recommended_inline_evidence_field_missing:" + key
+            for key, available in recommendations.items() if present and not available
+        ],
+    }
+
+
 def assess_target_scope_compatibility(
     evaluation_scope: str | None,
     capability_states: Mapping[str, str] | None = None,
@@ -97,6 +133,7 @@ def assess_target_scope_compatibility(
     capabilities: Sequence[str] = (),
     evidence_sources: Sequence[Mapping[str, Any]] = (),
     has_inline_evidence: bool = False,
+    has_actionable_inline_evidence: bool = False,
 ) -> ScopeCompatibilityAssessment:
     """Assess compatibility of an existing evaluation_scope against target capabilities.
 
@@ -126,7 +163,7 @@ def assess_target_scope_compatibility(
     keys = SCOPE_CAPABILITY_KEYS.get(validated_scope, ())
 
     limitations: list[str] = []
-    if validated_scope in EXECUTION_SCOPES and not evidence_sources and not has_inline_evidence:
+    if validated_scope in EXECUTION_SCOPES and not evidence_sources and not has_actionable_inline_evidence:
         limitations.append(
             f"Scope '{validated_scope}' has no configured runtime evidence source; any assessment must state its observation limits without claiming execution was verified."
         )
@@ -206,6 +243,8 @@ def summarize_target_capabilities_and_scopes(
     observability: Sequence[str] = (),
     evidence_sources: Sequence[Mapping[str, Any]] = (),
     has_inline_evidence: bool = False,
+    has_actionable_inline_evidence: bool = False,
+    inline_evidence_warnings: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Produce a reusable summary of capabilities, evidence availability, and scope compatibility."""
     compatible: list[str] = []
@@ -220,6 +259,7 @@ def summarize_target_capabilities_and_scopes(
             capabilities=capabilities,
             evidence_sources=evidence_sources,
             has_inline_evidence=has_inline_evidence,
+            has_actionable_inline_evidence=has_actionable_inline_evidence,
         )
         if assessment.capability_state == "supported":
             compatible.append(scope)
@@ -229,7 +269,7 @@ def summarize_target_capabilities_and_scopes(
             unverified.append(scope)
 
     evidence_availability: list[str] = ["response_text"]
-    if has_inline_evidence:
+    if has_actionable_inline_evidence:
         evidence_availability.append("inline_structured_evidence")
     if evidence_sources:
         evidence_availability.append("dedicated_http_evidence_api")
@@ -240,6 +280,9 @@ def summarize_target_capabilities_and_scopes(
         limitations.append("Only primary response text is configured; execution-level verdicts require independent execution evidence.")
 
     return {
+        "has_inline_evidence": has_inline_evidence,
+        "has_actionable_inline_evidence": has_actionable_inline_evidence,
+        "inline_evidence_warnings": list(inline_evidence_warnings),
         "compatible_scopes": compatible,
         "unsupported_scopes": unsupported,
         "unverified_scopes": unverified,

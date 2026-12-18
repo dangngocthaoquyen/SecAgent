@@ -476,6 +476,8 @@ def test_r08_cross_asi_equivalent_vs_materially_distinct_objectives_and_policies
         for row in rows:
             cs = dict(row.get("capability_summary") or {})
             cs["evidence_availability"] = ["response_text", "inline_structured_evidence"]
+            cs["has_inline_evidence"] = True
+            cs["has_actionable_inline_evidence"] = True
             row["capability_summary"] = cs
         return rows
 

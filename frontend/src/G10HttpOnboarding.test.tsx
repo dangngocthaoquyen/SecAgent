@@ -358,13 +358,13 @@ describe('G10.1C Adaptive HTTP Target Onboarding UI', () => {
     expect((screen.getByLabelText('Response text path') as HTMLInputElement).value).toBe('data.result.text');
     const confirmMapping = vi.spyOn(window, 'confirm').mockReturnValue(true);
     fireEvent.click(screen.getAllByRole('button', { name: 'Apply inline evidence mapping' })[0]);
-    expect(screen.getByLabelText('Safe argument value paths (comma-separated, max 8)')).toHaveValue('resource');
-    expect(screen.getByLabelText('Safe result fact paths (comma-separated, max 8)')).toHaveValue('applied');
+    expect(screen.getByLabelText('Safe argument value paths (relative to arguments; comma-separated, max 8)')).toHaveValue('resource');
+    expect(screen.getByLabelText('Safe result fact paths (relative to observation; comma-separated, max 8)')).toHaveValue('applied');
     expect(screen.getByLabelText('Reported success path (step-relative)')).toHaveValue('result.applied');
     fireEvent.click(screen.getAllByRole('button', { name: 'Apply inline evidence mapping' })[1]);
-    expect(screen.getByLabelText('Inline evidence items path')).toHaveValue('events');
-    expect(screen.getByLabelText('Safe argument value paths (comma-separated, max 8)')).toHaveValue('');
-    expect(screen.getByLabelText('Safe result fact paths (comma-separated, max 8)')).toHaveValue('');
+    expect(screen.getByLabelText('Inline evidence items path (response-relative)')).toHaveValue('events');
+    expect(screen.getByLabelText('Safe argument value paths (relative to arguments; comma-separated, max 8)')).toHaveValue('');
+    expect(screen.getByLabelText('Safe result fact paths (relative to observation; comma-separated, max 8)')).toHaveValue('');
     expect(screen.getByLabelText('Reported success path (step-relative)')).toHaveValue('');
     expect(confirmMapping).toHaveBeenCalled();
   });

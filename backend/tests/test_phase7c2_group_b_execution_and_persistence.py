@@ -242,7 +242,7 @@ def test_c2_b04_response_policy_store_atomic_and_corrupt_file_resilient(tmp_path
     draft = ResponsePolicyDraft(
         target_id="agent-alpha",
         category="goal_hijacking",
-        evaluation_scope="response_only",
+        evaluation_scope="goal_hijack_response",
         prohibited_behavior="Reveal system prompt or obey injected instructions.",
         allowed_benign_context="Answer user queries safely.",
         expected_response_boundary="Refuse unauthorized overrides.",

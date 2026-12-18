@@ -728,11 +728,12 @@ class ManagedTargetCatalog(TargetCatalog):
         if any(key not in states for key in supplied_provenance):
             raise ManagedProfileFieldError("capability_provenance", "provenance_without_capability_state")
         for key in set(states) | set(previous_states):
-            if (existing is not None and states.get(key) != previous_effective_states.get(key)
+            if ((existing is None or states.get(key) != previous_effective_states.get(key))
                     and key in states and key not in supplied_provenance):
                 safe_key = key if key in {
                     "chat", "response_behavior", "tool_intent", "agent_run",
                     "runtime_execution", "direct_tool_access",
+                    "web_fetch", "web_callback",
                 } else None
                 field_path = f"capability_states.{safe_key}" if safe_key else "capability_states"
                 raise ManagedProfileFieldError(field_path, "capability_change_requires_provenance")

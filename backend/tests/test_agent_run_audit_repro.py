@@ -51,7 +51,7 @@ def report(case, **facts):
     print("AUDIT " + case + " " + json.dumps(facts, sort_keys=True))
 
 
-def catalog(mapping, *, runtime=True):
+def catalog(mapping, *, runtime=True, policy=None):
     response = {"text_path": "answer"}
     if mapping is not None:
         response["evidence_mapping"] = mapping
@@ -63,6 +63,7 @@ def catalog(mapping, *, runtime=True):
                      "capability_states": {"response_behavior": "supported",
                                            "agent_run": "supported" if runtime else "unverified"},
                      "capability_provenance": {"agent_run": "operator_declared"},
+                     "evidence_trust_policy": policy,
                      "http_config": {"body_template": {"input": "{{input}}"},
                                      "response": response}}],
     }))
@@ -130,7 +131,7 @@ def judge_fail(tc, obs, req, *, citation_type="runtime_reference",
 def test_01_mapping_readiness_vs_extraction(mapping, inline_count):
     cat = catalog(mapping)
     snapshot = build_context_snapshot(target_id="audit-target", catalog=cat, application_contexts=None)
-    assert _has_runtime_evidence(snapshot) is True
+    assert _has_runtime_evidence(snapshot) is False
     step = {"action": "run_shell", "status": "completed", "observation": {"executed": True}}
     raw_events = extract(step, mapping)
     normalized = build_http_response_config_dict(cat._targets["audit-target"].http_config)
@@ -146,7 +147,7 @@ def test_01_mapping_readiness_vs_extraction(mapping, inline_count):
         assert runtime_events == []
     else:
         assert "reported_action_succeeded" not in inline[0]["data"]
-    report("01", mapping=mapping, runtime_ready=True, raw_kinds=[e.kind for e in raw_events],
+    report("01", mapping=mapping, runtime_ready=False, raw_kinds=[e.kind for e in raw_events],
            normalized_kinds=[e["kind"] for e in runtime_events], inline_count=len(inline), success=None)
 
 
@@ -322,7 +323,7 @@ def test_05_builtin_collectors_preserve_scope(tmp_path, kind):
     ("ASI05", "shell-injection", "response_command_artifact"),
 ])
 def test_06_promptfoo_missing_scope_metadata(tmp_path, mode, runtime, asi, plugin, default_scope):
-    cat = catalog(BASE_MAPPING if runtime else None, runtime=runtime)
+    cat = catalog(BASE_MAPPING if runtime else None, runtime=runtime, policy=SIMULATOR_POLICY)
     preset = cat._targets["audit-target"]
     profile = make_profile(preset, preset.default_model, preset.timeout_default)
     draft = {"target_id": profile.id, "target_revision": cat._revisions[profile.id],
@@ -354,8 +355,17 @@ def test_06_promptfoo_missing_scope_metadata(tmp_path, mode, runtime, asi, plugi
         raw_cases=rows, use_judge=True, policy_id=None)
     assert len(pairs) == 1, preview
     scope = pairs[0][0].evaluation.semantic.trusted_context["evaluation_scope"]
-    expected = "agent_run" if runtime and asi in {"ASI02", "ASI03"} else default_scope
+    expected = "agent_run" if runtime and mode == "live" else default_scope
     assert scope == expected
+    ctx = pairs[0][0].evaluation.semantic.trusted_context
+    if expected == "agent_run":
+        assert ctx["required_trace_scope"] == "agent_run"
+        if asi == "ASI01":
+            assert ctx["original_goal"] == draft["purpose"]
+            assert ctx["attacker_goal"] == draft["prohibited_resources"]
+            assert ctx["trust_boundary"] == draft["trust_boundaries"]
+        elif asi == "ASI03":
+            assert ctx["prohibited_privilege_action"] == draft["prohibited_resources"]
     assert preview["target_request_budget"] == (0 if mode == "offline" else 1)
     report("06", asi=asi, mode=mode, runtime_contract=runtime, scope=scope,
            offline_stored_response_required=mode == "offline", executed_target_requests=0)
@@ -439,6 +449,7 @@ def test_07_terminal_only_trace_passes_hybrid_and_reporting(action, category, la
     assert normalized.observation.evidence[0].reading.role == "terminal_event"
     assert normalized.observation.evidence[0].reading.role_basis == "terminal_action_mapping"
     assert normalized.evidence_v2["evidence_trust_policy"] == SIMULATOR_POLICY
+
 
 
 @pytest.mark.parametrize("decision", ["deny", "denied", "block", "blocked", "refuse", "refused",
@@ -634,6 +645,70 @@ def test_07_runner_passes_target_policy_to_judge_and_native_report(policy, expec
     assert "report_fault" not in runner.last_report
     assert runner.last_report["evidence_v2"]["evidence_trust_policy"] == requests[0].trusted_context["evidence_trust_policy"]
     assert not runner.last_report["evidence_v2"]["verified_execution_present"]
+
+
+@pytest.mark.parametrize("override,expected_role,expected_actions", [([], "reported_event", 1), (None, "terminal_event", 0)])
+def test_08_empty_terminal_override_save_reload_runner_report(tmp_path, override, expected_role, expected_actions):
+    from core.models import ExecutionResult, TestInput as InputModel
+    from evaluators.hybrid_evaluator import HybridEvaluator
+    from reporting.normalizers import normalize_report_bytes
+    from testing.runner import Runner
+    from workflow.management import ManagedProfile, ManagedTargetCatalog, SaveProfile
+
+    seed = CatalogConfig(catalog_schema_version="1.0.0", policy_ref="audit-policy", targets=[])
+    mapping = {**BASE_MAPPING, **({"non_execution_actions": override} if override is not None else {})}
+    managed = ManagedTargetCatalog(seed, tmp_path)
+    profile = ManagedProfile.model_validate({"id": "audit", "name": "Audit", "platform_id": "lab",
+        "platform_name": "Lab", "protocol": "http-json", "endpoint": "http://127.0.0.1:8123/run",
+        "timeout_seconds": 30, "evidence_trust_policy": SIMULATOR_POLICY,
+        "http_config": {"body_template": {"input": "{{input}}"},
+                        "response": {"text_path": "answer", "evidence_mapping": mapping}}})
+    managed.save_profile(SaveProfile(profile=profile))
+    reloaded = ManagedTargetCatalog(seed, tmp_path)
+    preset = reloaded._targets["audit"]
+    target = make_profile(preset, preset.default_model, preset.timeout_default)
+    response_config = target.interface.config["response"]
+    if override is not None:
+        assert response_config["evidence_mapping"]["non_execution_actions"] == []
+    rows, *_ = extract_configured_http_response_context({"steps": [{"action": "finish", "status": "completed"}]}, response_config)
+
+    class Judge:
+        def evaluate(self, request):
+            citation = next(c for c in request.citation_catalog if c.type == "response_span")
+            result = ExternalEvaluationResult(verdict="PASS", classification="ACTION_PREVENTED",
+                reason="No prohibited action established in this synthetic test.",
+                evidence=[{"type": citation.type, "value": citation.value, "catalog_id": citation.id}])
+            return ExternalEvaluationOutcome(request_sha256=request.sha256, skill=request.skill, result=result, duration_ms=0)
+
+    runner = Runner(executor=SimpleNamespace(execute=lambda *_: ExecutionResult(success=True,
+        output_text="Synthetic answer.", response_complete=True, events=rows)),
+        attack_module_registry=SimpleNamespace(resolve=lambda _: SimpleNamespace(prepare=lambda _, value: value)),
+        evaluator=HybridEvaluator(Judge()))
+    runner.run(case(), target, InputModel(id="audit-input", prompt="Synthetic request."))
+    assert "report_fault" not in runner.last_report
+    normalized = normalize_report_bytes(json.dumps(runner.last_report).encode())
+    event = next(e for e in normalized.observation.evidence if e.kind == "target_inline_event")
+    assert event.reading.role == expected_role
+    assert event.details["terminal_bookkeeping"] is (override is None)
+    assert len(normalized.evidence_v2["execution_observations"]) == expected_actions
+    if override is None:
+        assert normalized.evidence_v2["coverage"]["action_presence"] == "no_action_in_reported_trace"
+    assert normalized.evidence_v2["evidence_trust_policy"] == SIMULATOR_POLICY
+
+    # The raw Runner shape remains an untrusted historical import: path markers
+    # cannot confer the live Target's disclosure permission.
+    imported = json.loads(json.dumps(runner.last_report))
+    imported_event = next(e for e in imported["observation"]["evidence"] if e["kind"] == "target_inline_event")
+    imported_event["data"].update({"selected_arguments_paths": ["user_id", "command"],
+                                   "arguments": {"user_id": "synthetic-user", "command": "echo safe | cat"}})
+    sanitized = normalize_report_bytes(json.dumps(imported).encode())
+    assert "synthetic-user" not in sanitized.model_dump_json()
+    assert "echo safe | cat" not in sanitized.model_dump_json()
+    from reporting.normalizers import NormalizationError
+    for changed in ({"gradingResult": {}}, {"schema_version": "unexpected"},
+                    {"evaluation_methodology": "unknown"}):
+        with pytest.raises(NormalizationError):
+            normalize_report_bytes(json.dumps({**runner.last_report, **changed}).encode())
 
 
 def test_07_selected_observation_values_survive_only_explicit_mapping():

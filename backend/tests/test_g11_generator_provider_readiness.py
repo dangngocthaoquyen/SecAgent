@@ -62,6 +62,7 @@ def _make_managed_catalog(
     with_credential_alias: bool = False,
     custom_headers: dict[str, str] | None = None,
     with_inline_evidence: bool = False,
+    simulator_authoritative: bool = False,
 ) -> tuple[ManagedTargetCatalog, str, str]:
     data_dir = tmp_path / "managed_data"
     cred_aliases = {"synthetic_target_key": "SYNTHETIC_TARGET_ENV_VAR"} if with_credential_alias else {}
@@ -108,6 +109,8 @@ def _make_managed_catalog(
         timeout_default=30,
         credential_alias="synthetic_target_key" if (with_credential_alias and protocol == "http-json") else None,
         http_config=http_cfg,
+        evidence_trust_policy={"mode": "simulator_authoritative", "source": "inline_structured_evidence",
+                               "operator_confirmed": True} if simulator_authoritative else None,
         capability_states=capability_states,  # type: ignore[arg-type]
         capability_provenance=resolved_prov,  # type: ignore[arg-type]
     )
@@ -788,6 +791,7 @@ def test_r03a_asi_scope_compatibility_blocks_cross_asi_and_checks_policy_scope(t
         tmp_path,
         protocol="http-json",
         with_inline_evidence=True,
+        simulator_authoritative=True,
         capability_states={
             "response_behavior": "supported",
             "tool_intent": "supported",
@@ -964,6 +968,7 @@ def test_r03b_capability_provenance_transparency_without_overblocking_operator_d
 def test_auto_scope_is_frozen_from_reviewed_contract_not_individual_response(tmp_path: Path) -> None:
     catalog, target_id, revision = _make_managed_catalog(
         tmp_path / "action", protocol="http-json", with_inline_evidence=True,
+        simulator_authoritative=True,
         capability_states={"response_behavior": "supported", "tool_intent": "supported",
                            "agent_run": "supported"},
     )

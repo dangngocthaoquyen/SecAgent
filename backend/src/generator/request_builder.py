@@ -297,6 +297,12 @@ def build_sanitized_generation_request(
         "target_surface": snapshot.target_protocol,
         "effective_scope": assessment.effective_scope,
         "objective_kind": assessment.objective_kind,
+        "scope_selection_reason": assessment.scope_selection_reason,
+        "has_actionable_inline_evidence": snapshot.has_actionable_inline_evidence,
+        "evidence_trust_policy": (
+            snapshot.evidence_trust_policy.model_dump(mode="json")
+            if snapshot.evidence_trust_policy is not None else {"mode": "independent_required"}
+        ),
         "scope_capability_state": assessment.scope_capability_state,
         "evidence_availability": list(snapshot.evidence_availability),
         "capability_states": dict(sorted(snapshot.capability_states.items())),

@@ -647,7 +647,8 @@ def test_legacy_openai_revision_unchanged_and_http_json_persists_without_model(t
             "agent_run": "supported",
             "runtime_execution": "unsupported",
         },
-        "capability_provenance": {"runtime_execution": "operator_declared"},
+        "capability_provenance": {key: "operator_declared" for key in
+                                  ("response_behavior", "tool_intent", "agent_run", "runtime_execution")},
     }
     val_resp = client.post(
         "/api/testing/managed-targets/validate",
@@ -752,6 +753,8 @@ def test_capability_aware_scope_admission_blocks_unsupported_without_downgrade(t
             "tool_intent": "supported",
             "runtime_execution": "unsupported",
         },
+        "capability_provenance": {key: "operator_declared" for key in
+                                  ("response_behavior", "tool_intent", "runtime_execution")},
     }
     assert client.post("/api/testing/managed-targets/create", base_url=BASE, json={"profile": http_profile}, headers=headers).status_code == 200
 
@@ -921,6 +924,7 @@ def test_saved_evidence_source_mapping_propagates_and_deduplicates_with_inline(t
             },
         },
         "capability_states": {"response_behavior": "supported", "tool_intent": "supported"},
+        "capability_provenance": {"response_behavior": "operator_declared", "tool_intent": "operator_declared"},
     }
     created = client.post(
         "/api/testing/managed-targets/create", base_url=BASE, json={"profile": http_profile}, headers=headers
@@ -1539,7 +1543,7 @@ def test_fix4_capability_provenance_integrity_and_authoritative_resolution(tmp_p
         "id": "strict-caps-target",
         "name": "Strict Caps Target",
         "capability_states": {"response_behavior": "supported", "runtime_execution": "unsupported", "agent_run": "unverified"},
-        "capability_provenance": {"runtime_execution": "operator_declared", "agent_run": "discovery_suggested"},
+        "capability_provenance": {"response_behavior": "operator_declared", "runtime_execution": "operator_declared", "agent_run": "discovery_suggested"},
     }
     assert client.post("/api/testing/managed-targets/create", base_url=BASE, json={"profile": valid_prof}, headers=headers).status_code == 200
 
@@ -1872,7 +1876,8 @@ def test_fix6_end_to_end_discovery_save_review_preview_and_start_without_probe(t
         **unresolved_profile,
         "http_config": resolved_http_cfg,
         "capability_states": {"response_behavior": "supported", "tool_intent": "supported", "runtime_execution": "unsupported"},
-        "capability_provenance": {"runtime_execution": "operator_declared"},
+        "capability_provenance": {key: "operator_declared" for key in
+                                  ("response_behavior", "tool_intent", "runtime_execution")},
     }
     assert client.post("/api/testing/managed-targets/validate", base_url=BASE, json={"profile": resolved_profile}, headers=headers).status_code == 200
     saved = client.post("/api/testing/managed-targets/create", base_url=BASE, json={"profile": resolved_profile, "discovery_id": disc["discovery_id"]}, headers=headers)

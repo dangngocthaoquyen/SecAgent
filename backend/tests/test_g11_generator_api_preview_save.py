@@ -350,6 +350,8 @@ def test_r02_deepseek_credential_ownership_no_fallback_and_client_injection_bloc
         headers=_headers(nonce, include_origin=False, content_type=None),
     )
     assert st.status_code == 200
+    from generator.readiness import ALLOWED_SCOPES_BY_ASI
+    assert st.get_json()["allowed_scopes_by_asi"] == {asi: sorted(scopes) for asi, scopes in ALLOWED_SCOPES_BY_ASI.items()}
     assert st.get_json()["provider"]["ready"] is False
     assert st.get_json()["provider"]["reason"] == "credential_missing"
 

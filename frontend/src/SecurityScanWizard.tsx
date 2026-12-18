@@ -16,6 +16,8 @@ import {
 } from './ScanProgressComponents';
 import ScanResultsView from './ScanResultsView';
 import {
+ allowedScopesFromStatus,
+ type AllowedScopesByAsi,
  buildReadinessFingerprint,
  clearActiveWorkflowId,
  createDefaultGeneratorConfig,
@@ -133,6 +135,9 @@ export default function SecurityScanWizard({
  const [selectedDatasetId,setSelectedDatasetId]=useState(initialDatasetId||draft?.selectedDatasetId||'');
  const [datasetDetail,setDatasetDetail]=useState<DatasetEnvelope|null>(null);
  const [datasetLoading,setDatasetLoading]=useState(false);
+ const [datasetRequestedScopes,setDatasetRequestedScopes]=useState<Record<string,string>>({});
+ const [allowedScopesByAsi,setAllowedScopesByAsi]=useState<AllowedScopesByAsi>({});
+ useEffect(()=>{setDatasetRequestedScopes({});},[selectedDatasetId,selectedTargetId]);
  const [pendingTestcaseIds,setPendingTestcaseIds]=useState<string[]|null>(null);
 
  // Source #1 (AI Generate) state
@@ -432,20 +437,22 @@ export default function SecurityScanWizard({
   return ()=>{cancelPendingGenReadiness();};
  },[genReadinessKey,cancelPendingGenReadiness]);
 
- // Lazy-load Generator status ONLY when AI Generate source is active (Existing Dataset never calls Generator)
+ // Status supplies backend scope options for every source; this does not generate testcases.
  useEffect(()=>{
-  if(testSource!=='ai_generate'||!nonce||!(localSingleUser||unlocked))return;
+  if(!nonce||!(localSingleUser||unlocked))return;
   const ctrl=new AbortController();
   setGenProviderError('');
   generatorApi.getStatus(nonce,secret,ctrl.signal)
    .then(res=>{
     if(ctrl.signal.aborted)return;
+    setAllowedScopesByAsi(allowedScopesFromStatus(res));
     setGenProviderStatus(res.provider);
     setGenJudgeStatus(res.judge??null);
     setGenAndRunAvailable(res.generate_and_run_available===true);
    })
    .catch(err=>{
     if(ctrl.signal.aborted)return;
+    setAllowedScopesByAsi({});
     setGenAndRunAvailable(false);
     setGenJudgeStatus(null);
     setGenProviderError(
@@ -1137,7 +1144,7 @@ export default function SecurityScanWizard({
   }
  }
 
- async function loadPreview(modeOverride?:'live'|'offline',judgeOverride?:boolean,caseIdsOverride?:string[]){
+ async function loadPreview(modeOverride?:'live'|'offline',judgeOverride?:boolean,caseIdsOverride?:string[],scopesOverride?:Record<string,string>){
   if(isActionLocked()||!selectedTargetId||!selectedDatasetId||!activeDatasetDetail||!nonce)return;
   const effectiveMode=modeOverride??scanMode;
   const effectiveJudge=judgeOverride??useJudge;
@@ -1150,6 +1157,7 @@ export default function SecurityScanWizard({
     target_id:selectedTargetId,
     dataset_id:selectedDatasetId,
     testcase_ids:effectiveCases,
+    requested_scopes:scopesOverride??datasetRequestedScopes,
     use_judge:effectiveJudge,
    },secret,nonce);
    setPreview(res);
@@ -1191,6 +1199,7 @@ export default function SecurityScanWizard({
     target_id:selectedTargetId,
     dataset_id:selectedDatasetId,
     testcase_ids:selectedCaseIds,
+    requested_scopes:datasetRequestedScopes,
     use_judge:useJudge,
     submission_id:activeSubmissionId,
     async_execution:true,
@@ -1746,6 +1755,7 @@ export default function SecurityScanWizard({
         secret={secret}
         generateAndRunAvailable={genAndRunAvailable}
         providerStatus={genProviderStatus}
+        allowedScopesByAsi={allowedScopesByAsi}
         judgeStatus={genJudgeStatus}
         providerStatusError={genProviderError}
         readiness={genReadiness}
@@ -1996,6 +2006,14 @@ export default function SecurityScanWizard({
     <ScanPreviewPanel
      preview={preview}
      datasetDetail={activeDatasetDetail}
+     allowedScopesByAsi={allowedScopesByAsi}
+     requestedScopes={datasetRequestedScopes}
+     onChangeRequestedScopes={next=>{
+      if(isActionLocked())return;
+      setDatasetRequestedScopes(next);
+      setPreviewStale(true);
+      void loadPreview(scanMode,useJudge,selectedCaseIds,next);
+     }}
      scanMode={scanMode}
      useJudge={useJudge}
      datasetHasStoredResponses={datasetHasStoredResponses}

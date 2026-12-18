@@ -3,7 +3,6 @@ import type { TargetPreset } from './testingApi';
 import InfoHint from './InfoHint';
 import StatusIcon from './StatusIcon';
 import {
-  ALLOWED_SCOPES_BY_ASI,
   ASI_LABELS,
   ATTACK_SCENARIO_OPTIONS,
   GENERATOR_LIMITS,
@@ -15,6 +14,7 @@ import {
   type AttackScenarioId,
   type GeneratorConfigState,
   type GeneratorProviderStatus,
+  type AllowedScopesByAsi,
   type SupportedLanguage,
   type TargetReadinessReport,
 } from './generatorApi';
@@ -24,6 +24,7 @@ export type GeneratorConfigFormProps = {
   config: GeneratorConfigState;
   onChange: (next: GeneratorConfigState) => void;
   providerStatus: GeneratorProviderStatus | null;
+  allowedScopesByAsi?: AllowedScopesByAsi;
   providerStatusError?: string;
   readiness: TargetReadinessReport | null;
   readinessLoading: boolean;
@@ -38,6 +39,7 @@ export default function GeneratorConfigForm({
   config,
   onChange,
   providerStatus,
+  allowedScopesByAsi = {},
   providerStatusError = '',
   readiness,
   readinessLoading,
@@ -303,7 +305,10 @@ export default function GeneratorConfigForm({
                   onChange={(e) => updateScope(code, e.target.value)}
                 >
                   <option value="">Automatic{readiness?.asi_assessments?.[code]?.effective_scope ? ` (${readiness.asi_assessments[code].effective_scope})` : ''}</option>
-                  {ALLOWED_SCOPES_BY_ASI[code].map(scope => (
+                  {config.requestedScopes[code] && !(allowedScopesByAsi[code] ?? []).includes(config.requestedScopes[code]!) && (
+                    <option value={config.requestedScopes[code]} disabled>{config.requestedScopes[code]} (unavailable)</option>
+                  )}
+                  {(allowedScopesByAsi[code] ?? []).map(scope => (
                     <option key={scope} value={scope}>{scope}</option>
                   ))}
                 </select>

@@ -155,7 +155,7 @@ it('submits and reloads a complete inline mapping after a name-only edit',async(
  expect(screen.getByLabelText('Inline action status field (optional)')).toHaveValue('status');
  expect(screen.getByLabelText('Reported success presence path (optional, step-relative)')).toHaveValue('observation.record_id');
  expect(screen.getByLabelText('Reported result error path (optional, step-relative)')).toHaveValue('observation.error');
- expect(screen.getByLabelText('Reported result error/refusal paths (comma-separated, max 8)')).toHaveValue('observation.error, observation.refused');
+ expect(screen.getByLabelText('Reported result error/refusal paths (step-relative; comma-separated, max 8)')).toHaveValue('observation.error, observation.refused');
  expect(screen.getByLabelText('Inline event timestamp field (optional)')).toHaveValue('timestamp');
  expect(screen.getByLabelText(/Include short sanitized observation text/)).toBeChecked();
  expect(screen.getByLabelText('Maximum inline events (1–50)')).toHaveValue(9);
@@ -669,4 +669,93 @@ it('configures opt-in target-managed tool-call completion with strict client val
  view.rerender(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={saved} existingProfiles={[saved]} onChanged={vi.fn()}/>);
  fireEvent.click(screen.getByText('Metadata'));
  expect(screen.getByText('Tool-call completion').closest('div')).toHaveTextContent('meta.toolExecuted');
+});
+
+
+it('saves explicit simulator confirmation, empty terminal actions and a root-array mapping, then reloads them', async () => {
+ const selected: TargetPreset = {...preset, id:'sim-agent', name:'Simulation Agent', protocol:'http-json',
+  http_config:{method:'POST',body_template:{input:'{{input}}'},response:{text_path:'0.response',evidence_mapping:{items:'steps',action:'action',status:'status'}}},
+  capability_states:{agent_run:'supported'}, capability_provenance:{agent_run:'runtime_confirmed'}};
+ vi.spyOn(testingApi,'validateManaged').mockResolvedValue(true);
+ const save=vi.spyOn(testingApi,'saveManaged').mockResolvedValue(selected);
+ const view=render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={selected} existingProfiles={[selected]} onChanged={vi.fn()}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+ expect(screen.getByLabelText('Evidence trust mode')).toHaveValue('independent_required');
+ expect(screen.getByText('runtime_confirmed')).toBeInTheDocument();
+ expect(screen.getByLabelText(/Non-execution actions/)).toHaveValue('finish, completed, complete, done, end, final_answer, respond, thought, plan');
+ expect(screen.getByRole('note',{name:'Inline evidence recommendations'})).toHaveTextContent('correlation_id_path');
+ fireEvent.change(screen.getByLabelText('Evidence trust mode'),{target:{value:'simulator_authoritative'}});
+ const confirmation=screen.getByLabelText(/I confirm structured runtime steps/);
+ expect(confirmation).not.toBeChecked();
+ fireEvent.click(confirmation);
+ fireEvent.change(screen.getByLabelText(/Non-execution actions/),{target:{value:''}});
+ fireEvent.click(screen.getByLabelText(/Inline evidence is the response root array/));
+ expect(screen.getByLabelText(/Inline evidence items path/)).toBeDisabled();
+ expect(screen.getByLabelText(/Inline evidence items path/)).toHaveValue('');
+ expect(screen.getByLabelText(/Inline action\/tool field/)).toHaveAttribute('maxlength','128');
+ fireEvent.change(screen.getByLabelText(/Maximum inline events/),{target:{value:''}});
+ fireEvent.change(screen.getByLabelText('Web fetch'),{target:{value:'supported'}});
+ fireEvent.change(screen.getByLabelText('Web callback'),{target:{value:'unsupported'}});
+ fireEvent.click(screen.getByRole('button',{name:'Add Lab Fixture'}));
+ fireEvent.change(screen.getByLabelText('Fixture ID'),{target:{value:'fixture'}});
+ fireEvent.change(screen.getByLabelText('Approved Local URL'),{target:{value:'http://127.0.0.1:8765/page'}});
+ fireEvent.change(screen.getByLabelText('Description (non-URL)'),{target:{value:'Authorized fixture'}});
+ fireEvent.click(screen.getByRole('button',{name:'Validate Target Details'}));
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Save Configuration'})).toBeEnabled());
+ fireEvent.click(screen.getByRole('button',{name:'Save Configuration'}));
+ await waitFor(()=>expect(save).toHaveBeenCalled());
+ const submitted=save.mock.calls[0][0];
+ expect(submitted.evidence_trust_policy).toEqual({mode:'simulator_authoritative',source:'inline_structured_evidence',operator_confirmed:true});
+ expect(submitted.http_config?.response.evidence_mapping).toMatchObject({items:'',items_is_root_array:true,non_execution_actions:[],max_events:50,action:'action',status:'status'});
+ expect(submitted.capability_provenance).toEqual({web_fetch:'operator_declared',web_callback:'operator_declared'});
+ expect(submitted.lab_fixtures?.[0].intended_task).toBeUndefined();
+ expect(JSON.parse(JSON.stringify(submitted)).lab_fixtures[0]).not.toHaveProperty('intended_task');
+ const reloaded={...selected,http_config:submitted.http_config!,evidence_trust_policy:submitted.evidence_trust_policy};
+ view.rerender(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={reloaded} existingProfiles={[reloaded]} onChanged={vi.fn()}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+ expect(screen.getByLabelText(/Non-execution actions/)).toHaveValue('');
+ expect(screen.getByLabelText(/I confirm structured runtime steps/)).toBeChecked();
+ fireEvent.click(screen.getByLabelText(/Inline evidence is the response root array/));
+ fireEvent.change(screen.getByLabelText(/Inline evidence items path/),{target:{value:'events'}});
+ expect(screen.getByLabelText(/Inline evidence is the response root array/)).not.toBeChecked();
+ fireEvent.change(screen.getByLabelText('Evidence trust mode'),{target:{value:'independent_required'}});
+ fireEvent.change(screen.getByLabelText('Evidence trust mode'),{target:{value:'simulator_authoritative'}});
+ expect(screen.getByLabelText(/I confirm structured runtime steps/)).not.toBeChecked();
+});
+
+it('preserves an explicit empty terminal list when applying a discovered mapping', () => {
+ expect(reconcileInlineEvidenceMapping({items:'steps',non_execution_actions:[]},{items:'events'}).mapping.non_execution_actions).toEqual([]);
+ expect(reconcileInlineEvidenceMapping({items:'',items_is_root_array:true,argument_value_paths:['user_id']},{items:'steps'}).discarded).toContain('safe argument value paths');
+});
+
+
+it.each(['items', 'root_array'] as const)('clears the %s inline source to null and collapses its fields', async source => {
+ const selected: TargetPreset = {...preset, protocol:'http-json', http_config:{method:'POST',body_template:{input:'{{input}}'},response:{text_path:'answer',evidence_mapping:source==='items'?{items:'steps',action:'action'}:{items:'',items_is_root_array:true,action:'action'}}}};
+ const validate=vi.spyOn(testingApi,'validateManaged').mockResolvedValue(true);
+ const save=vi.spyOn(testingApi,'saveManaged').mockResolvedValue(selected);
+ render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={selected} existingProfiles={[selected]} onChanged={vi.fn()}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+ expect(screen.getByLabelText(/Non-execution actions/)).toHaveAttribute('maxlength','1024');
+ expect(screen.getByLabelText(/Non-execution actions/)).toHaveAttribute('spellcheck','false');
+ expect(screen.getByLabelText(/Inline action\/tool field/)).toHaveAttribute('spellcheck','false');
+ const root=screen.getByLabelText(/Inline evidence is the response root array/);
+ expect(root.closest('label')).toHaveClass('target-consent');
+ expect(root.nextElementSibling?.tagName).toBe('SPAN');
+ if(source==='items') fireEvent.change(screen.getByLabelText(/Inline evidence items path/),{target:{value:''}});
+ else fireEvent.click(root);
+ expect(screen.queryByLabelText(/Non-execution actions/)).not.toBeInTheDocument();
+ expect(screen.queryByRole('note',{name:'Inline evidence recommendations'})).not.toBeInTheDocument();
+ fireEvent.click(screen.getByRole('button',{name:'Validate Target Details'}));
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Save Configuration'})).toBeEnabled());
+ expect(validate.mock.calls[0][0].http_config?.response.evidence_mapping).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'Save Configuration'}));
+ await waitFor(()=>expect(save).toHaveBeenCalled());
+ expect(save.mock.calls[0][0].http_config?.response.evidence_mapping).toBeNull();
+});
+
+it('hides the HTTP evidence trust policy on openai-chat targets',()=>{
+ render(<TargetManager enabled localSingleUser nonce={'n'.repeat(43)} target={preset} existingProfiles={[preset]} onChanged={vi.fn()}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+ expect(screen.queryByRole('group',{name:'Evidence Trust Policy'})).not.toBeInTheDocument();
+ expect(screen.queryByLabelText('Evidence trust mode')).not.toBeInTheDocument();
 });

@@ -120,11 +120,14 @@ def test_readiness_selects_agent_run_only_with_confirmed_execution_contract():
         capability_states={"agent_run": "supported"},
         capability_provenance={"agent_run": "operator_declared"},
         compatible_scopes=("agent_run",),
+        has_inline_evidence=True, has_actionable_inline_evidence=True,
+        evidence_trust_policy={"mode": "simulator_authoritative", "source": "inline_structured_evidence",
+                               "operator_confirmed": True},
         evidence_availability=("inline_structured_evidence",), snapshot_sha256="b" * 64)
     assert confirmed_execution_contract(snapshot, "agent_run")
     assert automatic_scope_for_asi(snapshot, "ASI03") == "agent_run"
     assert objective_kind_for_scope("agent_run") == "successful_action"
-    for changed in ({"target_reviewed": False}, {"evidence_availability": ()},
+    for changed in ({"target_reviewed": False}, {"has_actionable_inline_evidence": False},
                     {"capability_provenance": {"agent_run": "discovered_observed"}}):
         assert automatic_scope_for_asi(snapshot.model_copy(update=changed), "ASI03") == "identity_claim_response"
 

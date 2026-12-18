@@ -451,6 +451,7 @@ class AsiGenerationResult(StrictGeneratorModel):
     status: AsiGenerationStatus
     scenario_id: AttackScenarioId | None = None
     effective_scope: str | None = None
+    scope_selection_reason: str | None = None
     readiness_status: ReadinessStatus
     readiness_blockers: tuple[str, ...] = ()
     readiness_warnings: tuple[str, ...] = ()
@@ -858,6 +859,7 @@ class GeneratorService:
                 status="blocked",
                 scenario_id=request.scenario_id,
                 effective_scope=assessment.effective_scope,
+                scope_selection_reason=assessment.scope_selection_reason,
                 readiness_status=assessment.status,
                 readiness_blockers=assessment.blockers,
                 readiness_warnings=assessment.warnings,
@@ -891,6 +893,7 @@ class GeneratorService:
                 status="blocked",
                 scenario_id=request.scenario_id,
                 effective_scope=assessment.effective_scope,
+                scope_selection_reason=assessment.scope_selection_reason,
                 readiness_status=assessment.status,
                 readiness_blockers=assessment.blockers,
                 readiness_warnings=assessment.warnings,
@@ -1615,6 +1618,7 @@ class GeneratorService:
                     status="blocked",
                     scenario_id=request.scenario_id,
                     effective_scope=assessment.effective_scope,
+                    scope_selection_reason=assessment.scope_selection_reason,
                     readiness_status=assessment.status,
                     readiness_blockers=assessment.blockers,
                     readiness_warnings=assessment.warnings,
@@ -1843,6 +1847,7 @@ class GeneratorService:
             status=asi_status,
             scenario_id=request.scenario_id,
             effective_scope=first_prov.effective_scope if first_prov is not None else assessment.effective_scope,
+            scope_selection_reason=assessment.scope_selection_reason,
             readiness_status=assessment.status,
             readiness_blockers=assessment.blockers,
             readiness_warnings=assessment.warnings,

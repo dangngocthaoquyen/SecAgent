@@ -258,6 +258,10 @@ def assess_scenario_readiness(
         (key for key in spec.unsupported_capability_keys if norm_caps.get(key) == "unsupported"),
         None,
     )
+    if (scenario_id == "code_or_workflow_manipulation" and effective_scope == "agent_run"
+            and norm_caps.get("agent_run") == "supported"):
+        # Agent-mediated tools can implement the workflow without a direct shell capability.
+        unsupported_hit = None
     if unsupported_hit is not None:
         # For code_or_workflow_manipulation on response_command_artifact, only runtime code_execution
         # might be unsupported while response-level artifact testing remains permitted; block if scope

@@ -151,6 +151,7 @@ def _setup_environment(
                 model="lab-model",
                 timeout_seconds=15,
                 capability_states=cap_states,
+                capability_provenance={key: "operator_declared" for key in cap_states},
                 lab_fixtures=lab_fixtures,
             )
         )

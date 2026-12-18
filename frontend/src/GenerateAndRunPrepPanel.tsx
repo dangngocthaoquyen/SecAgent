@@ -20,6 +20,7 @@ import {
   type GeneratorConfigState,
   type GeneratorJudgeStatus,
   type GeneratorProviderStatus,
+  type AllowedScopesByAsi,
   type PendingGenerateAndRunSubmission,
   type TargetReadinessReport,
 } from './generatorApi';
@@ -32,6 +33,7 @@ export type GenerateAndRunPrepPanelProps = {
   secret?: string;
   generateAndRunAvailable?: boolean;
   providerStatus: GeneratorProviderStatus | null;
+  allowedScopesByAsi?: AllowedScopesByAsi;
   judgeStatus?: GeneratorJudgeStatus | null;
   providerStatusError?: string;
   readiness: TargetReadinessReport | null;
@@ -121,6 +123,7 @@ export default function GenerateAndRunPrepPanel({
   secret = '',
   generateAndRunAvailable = false,
   providerStatus,
+  allowedScopesByAsi = {},
   judgeStatus = null,
   providerStatusError = '',
   readiness,
@@ -470,6 +473,7 @@ export default function GenerateAndRunPrepPanel({
         config={config}
         onChange={onChangeConfig}
         providerStatus={providerStatus}
+        allowedScopesByAsi={allowedScopesByAsi}
         providerStatusError={providerStatusError}
         readiness={readiness}
         readinessLoading={readinessLoading}

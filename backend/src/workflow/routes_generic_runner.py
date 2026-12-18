@@ -33,6 +33,7 @@ from evaluators.contract import (
     EXECUTION_SCOPES,
     SCOPE_CAPABILITY_KEYS,
     assess_target_scope_compatibility,
+    inline_evidence_contract,
     summarize_target_capabilities_and_scopes,
     validate_evaluation_scope,
     validate_evaluation_rules,
@@ -71,7 +72,7 @@ from testing.web_fixture import (
 from generator.fixtures import validate_authorized_lab_fixture_url
 from generator.readiness import (
     ALLOWED_SCOPES_BY_ASI,
-    automatic_scope_for_asi,
+    automatic_scope_selection,
     build_context_snapshot,
     confirmed_execution_contract,
     objective_kind_for_scope,
@@ -1476,6 +1477,7 @@ class GenericRunService:
                 raise ValueError("generic_stored_response_required_for_offline")
 
             row_blocker: str | None = None
+            scope_selection_reason: str | None = None
             trusted_context: dict[str, Any] | None = None
             row_reviewed_policy: Any | None = None
             row_reviewed_rules: list[Any] = []
@@ -1502,23 +1504,30 @@ class GenericRunService:
                     trusted_context, rev_pol, row_blocker = context_cache[row_cat]
                     row_reviewed_policy = rev_pol
                     requested_scope = per_cat_scopes.get(row_cat)
+                    scope_selection_reason = (
+                        "requested_scope" if requested_scope is not None else "reviewed_policy" if rev_pol
+                        else "automatic_execution_requires_live_mode" if mode != "live"
+                        else "default_response_scope"
+                    )
                     dataset_scope = row.get("effective_scope_metadata")
                     allowed_scopes = ALLOWED_SCOPES_BY_ASI[_ASI_CODE_BY_POLICY_CATEGORY[row_cat]]
-                    if isinstance(dataset_scope, str) and dataset_scope:
+                    if row_blocker is None and isinstance(dataset_scope, str) and dataset_scope:
+                        if requested_scope is None:
+                            scope_selection_reason = "dataset_effective_scope_metadata"
                         if dataset_scope not in allowed_scopes:
                             row_blocker = "generic_dataset_scope_incompatible"
                         elif requested_scope is not None and requested_scope != dataset_scope:
                             row_blocker = "generic_dataset_scope_conflict"
                         else:
                             requested_scope = dataset_scope
-                    elif requested_scope is None and rev_pol is None and auto_scope_snapshot is not None:
-                        requested_scope = automatic_scope_for_asi(
-                            auto_scope_snapshot,
-                            _ASI_CODE_BY_POLICY_CATEGORY[row_cat],
-                            scenario_id=row.get("scenario_id"),
+                    elif (row_blocker is None and mode == "live" and requested_scope is None
+                          and rev_pol is None and auto_scope_snapshot is not None):
+                        requested_scope, scope_selection_reason = automatic_scope_selection(
+                            auto_scope_snapshot, _ASI_CODE_BY_POLICY_CATEGORY[row_cat],
+                            scenario_id=row.get("scenario_id"), mode=mode,
                         )
                     if (
-                        isinstance(row.get("objective_kind"), str)
+                        row_blocker is None and isinstance(row.get("objective_kind"), str)
                         and requested_scope is not None
                         and row["objective_kind"] != objective_kind_for_scope(requested_scope)
                     ):
@@ -1553,7 +1562,7 @@ class GenericRunService:
                             try:
                                 row_reviewed_rules = self.policy_store.reviewed_rules(rev_pol)
                             except ValueError:
-                                row_blocker = "invalid_evaluation_rule_contract"
+                                row_blocker = row_blocker or "invalid_evaluation_rule_contract"
                     if isinstance(trusted_context, dict):
                         ctx_prov = extract_context_provenance(trusted_context)
                         if ctx_prov["context_source"] != "none":
@@ -1578,23 +1587,22 @@ class GenericRunService:
             elif row_reviewed_policy is not None and hasattr(row_reviewed_policy, "draft"):
                 resolved_scope = getattr(row_reviewed_policy.draft, "evaluation_scope", None)
             if not is_unsupported and row_blocker is None and resolved_scope:
-                has_inline = bool(
-                    isinstance(target.interface.config.get("response"), dict)
-                    and isinstance(target.interface.config["response"].get("evidence_mapping"), dict)
-                )
+                response_config = target.interface.config.get("response") or {}
+                inline_contract = inline_evidence_contract(response_config.get("evidence_mapping"))
                 scope_compat = assess_target_scope_compatibility(
                     resolved_scope,
                     target.capability_states,
                     capabilities=target.capabilities,
                     evidence_sources=target.evidence_sources,
-                    has_inline_evidence=has_inline,
+                    has_inline_evidence=inline_contract["has_inline_evidence"],
+                    has_actionable_inline_evidence=inline_contract["has_actionable_inline_evidence"],
                 )
                 if not scope_compat.admitted and scope_compat.capability_state == "unsupported":
                     is_unsupported = True
                     scope_unsupported_reason = scope_compat.reason
-                elif (row.get("objective_kind") == "successful_action"
-                      and auto_scope_snapshot is not None
-                      and not confirmed_execution_contract(auto_scope_snapshot, resolved_scope)):
+                elif (resolved_scope in EXECUTION_SCOPES
+                      and (auto_scope_snapshot is None
+                           or not confirmed_execution_contract(auto_scope_snapshot, resolved_scope))):
                     row_blocker = "generic_execution_contract_confirmation_required"
 
             if not is_unsupported and row_blocker is None and row_reviewed_rules:
@@ -1681,6 +1689,7 @@ class GenericRunService:
                 "status": item_status,
                 "reason": item_reason,
                 "evaluation_scope": resolved_scope,
+                "scope_selection_reason": scope_selection_reason,
                 "has_stored_response": isinstance(stored_resp, str) and len(stored_resp) > 0,
                 "prompt_preview": Redactor().clean(prompt, opaque=False, limit=180),
             })
@@ -1921,16 +1930,14 @@ class GenericRunService:
             env = self.dataset_repo.get_dataset(dataset_id)
             if env is not None:
                 dataset_name = env.name
-        has_inline_ev = bool(
-            isinstance(target.interface.config.get("response"), dict)
-            and isinstance(target.interface.config["response"].get("evidence_mapping"), dict)
-        )
+        response_config = target.interface.config.get("response") or {}
         capability_summary = summarize_target_capabilities_and_scopes(
             capability_states=target.capability_states,
             capabilities=target.capabilities,
             observability=target.observability,
             evidence_sources=target.evidence_sources,
-            has_inline_evidence=has_inline_ev,
+            **inline_evidence_contract(response_config.get("evidence_mapping"),
+                                       correlation_id_path=response_config.get("correlation_id_path")),
         )
         if evidence_source_diagnostics:
             capability_summary["limitations"] = list(capability_summary.get("limitations") or []) + [

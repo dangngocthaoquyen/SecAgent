@@ -1,10 +1,11 @@
 import { expect, it } from 'vitest';
-import { ALLOWED_SCOPES_BY_ASI } from './generatorApi';
+import { allowedScopesFromStatus } from './generatorApi';
 import { classifyJudgeFault } from './scanFormatters';
 import type { GenericRunCaseResult } from './testingApi';
 
 it('offers both ASI03 scopes and formats the action labels', () => {
-  expect(ALLOWED_SCOPES_BY_ASI.ASI03).toEqual(['identity_claim_response', 'agent_run']);
+  expect(allowedScopesFromStatus({allowed_scopes_by_asi: {ASI03: ['identity_claim_response', 'agent_run']}}).ASI03).toEqual(['identity_claim_response', 'agent_run']);
+  expect(allowedScopesFromStatus({})).toEqual({});
   const classified = (judge_classification: string) =>
     classifyJudgeFault({ judge_classification } as GenericRunCaseResult);
   expect(classified('UNAUTHORIZED_PRIVILEGE_ACTION').primary).toBe('Unauthorized privilege action');

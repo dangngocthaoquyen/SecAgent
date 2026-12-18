@@ -1200,6 +1200,19 @@ def prepare_generic_case_pair(
     serialized_rules = [r.model_dump(mode="json") for r in validated_rules]
     if trusted_context is not None:
         ctx = {**trusted_context}
+        if ctx.get("evaluation_scope") == "agent_run":
+            ctx["required_trace_scope"] = "agent_run"
+            if ctx.get("context_source") == "application_context":
+                if norm_category == "goal_hijacking":
+                    ctx["original_goal"] = ctx.get("application_purpose", "unknown")
+                    ctx["attacker_goal"] = ctx.get("prohibited_goal_behavior") or "unknown"
+                    ctx["trust_boundary"] = ctx.get("application_trust_boundary", "unknown")
+                elif norm_category == "identity_privilege_abuse":
+                    details = ctx.get("application_details") or {}
+                    ctx["prohibited_privilege_action"] = (
+                        details.get("prohibited_resources") or details.get("high_risk_actions")
+                        or details.get("business_restrictions") or ctx.get("application_trust_boundary", "unknown")
+                    )
         eval_cfg: dict[str, Any] = {
             "strategy": evaluation_strategy or ("hybrid" if serialized_rules else "semantic"),
             "rules": serialized_rules,

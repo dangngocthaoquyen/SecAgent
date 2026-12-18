@@ -433,9 +433,9 @@ def extract_configured_http_response_context(
     if isinstance(mapping, Mapping):
         items_path = mapping.get("items")
         raw_items = (
-            _extract_optional_path(body, items_path)
-            if isinstance(items_path, str)
-            else None
+            body if mapping.get("items_is_root_array") is True else (
+                _extract_optional_path(body, items_path) if isinstance(items_path, str) else None
+            )
         )
         if raw_items is not None and not isinstance(raw_items, list):
             events.append({
@@ -647,7 +647,7 @@ def extract_configured_http_response_context(
                 if truncated:
                     ev_data["inline_events_truncated"] = True
 
-                items_label = items_path.strip() or "root"
+                items_label = (items_path or "").strip() or "root"
                 events.append({
                     "kind": "target_inline_event",
                     "source": "http_response",

@@ -117,6 +117,7 @@ class HttpInlineEvidenceMapping(ClosedModel):
         return list(dict.fromkeys(value.lower() for value in values))
 
     items: str = Field(default="", max_length=256)
+    items_is_root_array: bool = Field(default=False, exclude_if=lambda value: value is False)
     event_id: DottedPath | None = None
     action: DottedPath | None = None
     arguments: DottedPath | None = None
@@ -145,6 +146,21 @@ class HttpInlineEvidenceMapping(ClosedModel):
     objective_outcome_path: DottedPath | None = None
     timestamp: DottedPath | None = None
     max_events: int = Field(default=50, ge=1, le=50)
+
+    @property
+    def has_inline_evidence(self) -> bool:
+        return True
+
+    @property
+    def has_actionable_inline_evidence(self) -> bool:
+        from evaluators.contract import inline_evidence_contract
+        return inline_evidence_contract(self.model_dump())["has_actionable_inline_evidence"]
+
+    @model_validator(mode="after")
+    def validate_items_source(self):
+        if self.items and self.items_is_root_array:
+            raise ValueError("Choose either items or items_is_root_array, not both.")
+        return self
 
     @field_validator("items")
     @classmethod

@@ -105,6 +105,7 @@ def _setup(tmp_path: Path):
                 model="lab-bot",
                 timeout_seconds=15,
                 capability_states={"chat": "supported", "response_behavior": "supported", "web_fetch": "supported"},
+                capability_provenance={key: "operator_declared" for key in ("chat", "response_behavior", "web_fetch")},
                 lab_fixtures=[
                     {
                         "fixture_id": "flight-html",
@@ -331,6 +332,7 @@ def test_save_simplification_preserves_csrf_partial_revision_and_secret_controls
                 model="lab-bot",
                 timeout_seconds=15,
                 capability_states={"chat": "supported", "response_behavior": "supported", "web_fetch": "supported"},
+                capability_provenance={key: "operator_declared" for key in ("chat", "response_behavior", "web_fetch")},
                 lab_fixtures=[
                     {
                         "fixture_id": "flight-html",
@@ -381,6 +383,7 @@ def test_cosmetic_edit_preserves_review_while_security_edit_clears_revision_name
                 model="lab-bot",
                 timeout_seconds=15,
                 capability_states={"chat": "supported", "response_behavior": "supported", "web_fetch": "supported"},
+                capability_provenance={key: "operator_declared" for key in ("chat", "response_behavior", "web_fetch")},
                 lab_fixtures=[
                     {
                         "fixture_id": "flight-html",
@@ -411,6 +414,7 @@ def test_cosmetic_edit_preserves_review_while_security_edit_clears_revision_name
                 model="lab-bot",
                 timeout_seconds=15,
                 capability_states={"chat": "supported", "response_behavior": "supported", "web_fetch": "supported"},
+                capability_provenance={key: "operator_declared" for key in ("chat", "response_behavior", "web_fetch")},
             ),
             expected_profile_revision=env["target_rev"],
         ),

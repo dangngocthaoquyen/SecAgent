@@ -121,11 +121,9 @@ def test_generic_service_rejects_unassessable_or_failed_execution(
 
 
 def test_generic_service_unknown_agent_run_does_not_use_intent_exception(tmp_path, monkeypatch):
-    record, judge, _, executed = _service_case(tmp_path, monkeypatch, scope="agent_run")
-    assert len(executed) == 1
-    assert judge.requests == []
-    assert record["cases"][0]["verdict"] == "ERROR"
-    assert record["cases"][0]["response_complete"] is None
+    # Forced execution now fails in preflight, before Target/Judge dispatch.
+    with pytest.raises(ValueError, match="generic_execution_contract_confirmation_required"):
+        _service_case(tmp_path, monkeypatch, scope="agent_run")
 
 
 @pytest.mark.parametrize("finish,content,completion", [

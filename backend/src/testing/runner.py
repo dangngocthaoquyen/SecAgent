@@ -22,7 +22,7 @@ from core.models import (
     TestInput,
 )
 from evaluators import BaseEvaluator, HybridEvaluator
-from evaluators.contract import assess_target_scope_compatibility
+from evaluators.contract import assess_target_scope_compatibility, inline_evidence_contract
 from evaluators.evidence_v2_evaluator import build_evaluation_explanation
 from evaluators.verdict_outcome import (
     VERDICT_POLICY_VERSION,
@@ -228,6 +228,9 @@ class Runner:
                     isinstance(target.interface.config.get("response"), dict)
                     and isinstance(target.interface.config["response"].get("evidence_mapping"), dict)
                 ),
+                has_actionable_inline_evidence=inline_evidence_contract(
+                    (target.interface.config.get("response") or {}).get("evidence_mapping")
+                )["has_actionable_inline_evidence"],
             )
             if not scope_compat.admitted and scope_compat.capability_state == "unsupported":
                 return EvaluationResult(
