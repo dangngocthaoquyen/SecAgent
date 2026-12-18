@@ -189,6 +189,9 @@ def sanitize_target_config_snapshot(target: Any) -> dict[str, Any]:
                 "provenance": _safe_str(spec.get("provenance")),
                 "independent_verifier": bool(spec.get("independent_verifier", False)),
                 "endpoint": _sanitize_endpoint(spec.get("url")),
+                **({"scope": _safe_str(spec.get("scope"))} if "scope" in spec else {}),
+                **({"non_execution_actions": _strip_sensitive_fields(spec["non_execution_actions"])}
+                   if "non_execution_actions" in spec else {}),
             })
 
     cap_states = getattr(target, "capability_states", None)
@@ -231,6 +234,8 @@ def sanitize_target_config_snapshot(target: Any) -> dict[str, Any]:
     )
 
     return {
+        **({"evidence_trust_policy": target.evidence_trust_policy.model_dump(mode="json")}
+           if getattr(target, "evidence_trust_policy", None) is not None else {}),
         "target_id": _safe_str(getattr(target, "id", None)),
         "target_name": _safe_str(getattr(target, "name", None)),
         "target_type": _safe_str(getattr(target, "target_type", None)),

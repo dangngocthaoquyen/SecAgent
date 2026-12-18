@@ -92,7 +92,9 @@ export function EvidenceCard({ e }: { e: Evidence }) {
           ["Reported provenance", e.reported_provenance],
           ["Reported entry status", status],
           ["Reported success", e.reported_success],
-          ["Entry interpretation", e.reading ? ROLE_LABELS[e.reading.role] : "Entry role not recorded"],
+          ["Entry interpretation", e.reading?.role === "terminal_event" && e.reading.role_basis === "terminal_action_mapping"
+            ? "Terminal event (configured action mapping)"
+            : e.reading ? ROLE_LABELS[e.reading.role] : "Entry role not recorded"],
           ["Result representation", e.reading ? RESULT_LABELS[e.reading.result_representation] : "Not recorded"],
           ["Source-reported execution verified", e.verification.reported_execution_verified],
         ]}

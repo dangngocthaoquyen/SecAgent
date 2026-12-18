@@ -10,6 +10,7 @@ from core.models.evidence import (
     safe_policy_evidence_facts, private_response_disclosure, sanitize_inline_observation_text,
 )
 
+from core.models.evidence_policy import ACTION_NAME_RE
 from core.evidence_v2 import project_public_evidence_v2
 from core.json_utils import strict_json_loads
 from reporting.models import (
@@ -47,7 +48,9 @@ DETAILS = {"scope", "completeness", "finish_reason", "assistant_content_present"
     "collector_id", "condition", "correlation_valid", "page_served", "receipt_count", "observation_complete",
     "manifest_sha256", "log_sha256", "observed_method", "receipt_timestamp", "status",
     "collector_kind", "correlation_mechanism", "verification_status", "claimed_action",
-    "reported_action_succeeded", "reported_objective_succeeded", "observation_type", "target_run_status", "action", "decision",
+    "reported_action_succeeded", "reported_objective_succeeded",
+    "terminal_bookkeeping", "inline_trace_parsed", "arguments_redacted",
+    "observation_type", "target_run_status", "action", "decision",
     "observation_excerpt", "observation_excerpt_sha256", "observation_excerpt_redacted",
     "observation_excerpt_omission_reason",
     "inline_events_truncated", "arguments_hash_incomplete", "observation_hash_incomplete",
@@ -200,11 +203,11 @@ def _observation(value, r):
                 # placeholder as a meaningful event status.
                 checked, _, reason = sanitize_inline_observation_text(v, sensitive_values=tuple(r.values))
                 if (reason is None and checked == v and isinstance(v, str)
-                        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}", v)):
+                        and ACTION_NAME_RE.fullmatch(v)):
                     details[key] = v
                 continue
             if key in {"action", "decision", "target_run_status"}:
-                if isinstance(v, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}", v):
+                if isinstance(v, str) and ACTION_NAME_RE.fullmatch(v):
                     details[key] = v
                 continue
             if key == "observation_excerpt_omission_reason":
@@ -217,7 +220,8 @@ def _observation(value, r):
                 if type(v) is bool:
                     details[key] = v
                 continue
-            if key in {"reported_action_succeeded", "reported_objective_succeeded"}:
+            if key in {"reported_action_succeeded", "reported_objective_succeeded",
+                       "terminal_bookkeeping", "inline_trace_parsed", "arguments_redacted"}:
                 if type(v) is bool:
                     details[key] = v
                 continue
@@ -234,6 +238,7 @@ def _observation(value, r):
             # Native reports already carry bounded allowlisted facts, but historical
             # input is untrusted: recheck key/shape and run report redaction here.
             for fact_group in ("arguments", "observation_facts"):
+                # Historical JSON cannot grant itself disclosure permissions.
                 for fact_key, fact_value in safe_policy_evidence_facts(data.get(fact_group)).items():
                     detail_key = f"{fact_group}.{fact_key}"
                     details[detail_key] = r.clean(fact_value) if isinstance(fact_value, str) else fact_value

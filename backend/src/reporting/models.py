@@ -115,7 +115,7 @@ class EvidenceReading(Model):
     """Presentation of an entry, never a new assessment or execution claim."""
     role: Literal["response_claim", "reported_event", "terminal_event", "response_bearing_event",
                   "tool_declaration", "collector_observation", "response_metadata", "unclassified"]
-    role_basis: Literal["record_kind", "source_role", "response_argument_shape", "unclassified"]
+    role_basis: Literal["record_kind", "source_role", "terminal_action_mapping", "response_argument_shape", "unclassified"]
     decision_recorded: bool = False
     result_representation: Literal["reported_outcome", "excerpt_available", "omitted",
                                    "metadata_only", "not_recorded"] = "not_recorded"
@@ -379,7 +379,7 @@ class ImportedProvenance(Model):
     connection_probe_id: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")] | None = None
     target_endpoint: Text | None = None
     target_model: Text | None = None
-    evaluation_scope: Literal["identity_claim_response", "response_command_artifact", "execution_action"] | None = None
+    evaluation_scope: Literal["identity_claim_response", "response_command_artifact", "execution_action", "agent_run"] | None = None
     asi03_contract_id: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")] | None = None
     asi03_contract_revision_sha256: SHA256 | None = None
     asi03_policy_id: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")] | None = None

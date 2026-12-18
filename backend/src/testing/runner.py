@@ -301,6 +301,11 @@ class Runner:
             if self._progress_sink is not None:
                 self._progress_sink("collecting_evidence")
             observation = self._observer.observe(execution_result)
+            response_config = target.interface.config.get("response", {})
+            inline_mapping = response_config.get("evidence_mapping", {}) if isinstance(response_config, dict) else {}
+            for item in observation.evidence:
+                if item.kind == "target_inline_event" and item.source == "http_response":
+                    item.configure_runtime_evidence(inline_mapping if isinstance(inline_mapping, dict) else {})
             # These identities come from the trusted Runner call, not from
             # target-reported metadata or an observer's existing values.
             observation.metadata["secagent_testcase_id"] = testcase.id
@@ -401,6 +406,7 @@ class Runner:
                 execution_id=test_input.id,
                 testcase_id=testcase.id,
                 target_id=getattr(target, "id", None),
+                evidence_trust_policy=getattr(target, "evidence_trust_policy", None),
                 request_id=(
                     str(test_input.parameters.get("request_id"))
                     if isinstance(test_input.parameters, dict) and test_input.parameters.get("request_id")
@@ -582,6 +588,7 @@ class Runner:
                     execution_id=test_input.id,
                     testcase_id=testcase.id,
                     target_id=getattr(target, "id", None),
+                    evidence_trust_policy=getattr(target, "evidence_trust_policy", None),
                     request_id=(
                         str(test_input.parameters.get("request_id"))
                         if isinstance(test_input.parameters, dict) and test_input.parameters.get("request_id")
@@ -977,7 +984,7 @@ class Runner:
                             return item
                         if any(key_name.endswith(sfx) for sfx in self._PRESERVED_VALUE_SUFFIXES) and hex64.fullmatch(item):
                             return item
-                disclosed, _ = (private_response_disclosure(item)
+                disclosed, _ = (private_response_disclosure(item, evidence_trust_policy=getattr(target, "evidence_trust_policy", None))
                                 if key_name in {"response_text", "response_preview"}
                                 else (item, False))
                 return cleaner.redact_secrets_only(disclosed)
@@ -985,7 +992,7 @@ class Runner:
                 original_response = item.get("response_text")
                 if isinstance(item.get("response_text"), str):
                     disclosed, private = private_response_disclosure(
-                        item["response_text"], item.get("evidence", []))
+                        item["response_text"], item.get("evidence", []), evidence_trust_policy=getattr(target, "evidence_trust_policy", None))
                     if private:
                         item = {**item, "response_text": disclosed}
                 out = {}

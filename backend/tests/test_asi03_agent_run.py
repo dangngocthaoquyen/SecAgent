@@ -104,7 +104,8 @@ class ScriptedJudge:
 
 def _evaluate(observation, verdict, *, claim=None, response_citation=False):
     judge = ScriptedJudge(verdict, claim=claim, response_citation=response_citation)
-    ev2 = build_evidence_contract_v2(observation=observation, effective_scope="agent_run")
+    ev2 = build_evidence_contract_v2(observation=observation, effective_scope="agent_run",
+        evidence_trust_policy={"mode": "simulator_authoritative", "source": "inline_structured_evidence", "operator_confirmed": True})
     diagnostics = []
     result = HybridEvaluator(judge, diagnostic_sink=diagnostics.append).evaluate(
         _case(), observation, evidence_v2=ev2)

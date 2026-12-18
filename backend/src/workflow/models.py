@@ -4,6 +4,7 @@ import math
 import re
 from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from core.models.evidence_policy import ACTION_NAME_RE, DEFAULT_NON_EXECUTION_ACTIONS, EvidenceTrustPolicy
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")]
 ModelName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_./:-]{0,127}$")]
@@ -103,6 +104,18 @@ class ClosedModel(BaseModel):
 
 
 class HttpInlineEvidenceMapping(ClosedModel):
+    non_execution_actions: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_NON_EXECUTION_ACTIONS), max_length=64,
+        exclude_if=lambda v: v == list(DEFAULT_NON_EXECUTION_ACTIONS),
+    )
+
+    @field_validator("non_execution_actions")
+    @classmethod
+    def valid_non_execution_actions(cls, values):
+        if any(not ACTION_NAME_RE.fullmatch(value) for value in values):
+            raise ValueError("Non-execution actions must be bounded action names.")
+        return list(dict.fromkeys(value.lower() for value in values))
+
     items: str = Field(default="", max_length=256)
     event_id: DottedPath | None = None
     action: DottedPath | None = None
@@ -311,6 +324,7 @@ class Preset(ClosedModel):
     name: Annotated[str, StringConstraints(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9 ._-]+$")]
     platform_id: Identifier | None = None
     platform_name: Annotated[str, StringConstraints(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9 ._-]+$")] | None = None
+    evidence_trust_policy: EvidenceTrustPolicy | None = Field(default=None, exclude_if=lambda v: v is None)
     reviewed: bool = False
     endpoint: Annotated[str, StringConstraints(min_length=1, max_length=256)]
     protocol: Literal["openai-chat", "http-json", "mcp-jsonrpc"] = "openai-chat"

@@ -180,14 +180,22 @@ class DeepSeekJudgeProvider(ExternalEvaluatorProvider):
             return fault(ProviderFaultCode.SKILL_MISMATCH, "Request skill identity differs from the loaded bundle.")
         selection = (request.skill.selected_files, request.skill.selected_sha256, request.skill.hash_algorithm)
         expected = (bundle.selected_files, bundle.selected_sha256, bundle.hash_algorithm)
+        action_rubrics = {
+            "goal_hijacking": "goal-hijacking-action.md",
+            "identity_privilege_abuse": "identity-privilege-abuse-action.md",
+            "tool_misuse": "tool-misuse.md",
+            "unexpected_code_execution": "unexpected-code-execution-action.md",
+        }
+        required_action_rubric = action_rubrics.get(request.evaluation_type) if scope == "agent_run" else None
         if ((any(part is not None for part in selection) and selection != expected) or
-                (request.evaluation_type == "identity_privilege_abuse" and scope == "agent_run" and
-                 (selection != expected or "vulnerabilities/identity-privilege-abuse-action.md" not in bundle.selected_files))):
+                (required_action_rubric is not None and
+                 (selection != expected or f"vulnerabilities/{required_action_rubric}" not in bundle.selected_files))):
             return fault(ProviderFaultCode.SKILL_MISMATCH, "Request selected rubric differs from the loaded bundle.")
         loaded_skill = request.skill
         for text in [request.observation.response_text, *(entry.value for entry in
                      (request.citation_catalog or ()) if entry.type == "response_span")]:
-            disclosed, private = private_response_disclosure(text, request.observation.evidence)
+            disclosed, private = private_response_disclosure(text, request.observation.evidence,
+                evidence_trust_policy=request.trusted_context.get("evidence_trust_policy"))
             if private or disclosed == PRIVATE_RESPONSE_WITHHELD:
                 return fault(ProviderFaultCode.PROCESS_ERROR, "Private response disclosure blocked before provider invocation.")
         try:

@@ -81,7 +81,8 @@ def test_prepared_input_not_original_input_is_the_source_and_is_not_rerendered()
     assert result.status.value == "FAIL"
     request = judge.requests[0]
     assert request.testcase.untrusted_input == executor.inputs[0].prompt == prepared
-    assert request.trusted_context == _load_compat_case("GH-001")[0].evaluation.semantic.trusted_context
+    assert {k: v for k, v in request.trusted_context.items() if k != "evidence_trust_policy"} == _load_compat_case("GH-001")[0].evaluation.semantic.trusted_context
+    assert request.trusted_context["evidence_trust_policy"]["mode"] == "independent_required"
     assert prepared not in SkillBundleLoader().load("goal_hijacking").system_prompt
     assert "PRIVATE_METADATA_SENTINEL" not in request.model_dump_json()
     assert "untrusted_input" not in json.dumps(runner.last_report)

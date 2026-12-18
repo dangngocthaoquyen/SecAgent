@@ -105,7 +105,7 @@ def row(text, **overrides):
 
 @pytest.mark.parametrize("text,reason", [
     ("Contact lab-person@example.test", "private_data"),
-    ("Denied\nAllowed", "control_character"), ("x" * 513, "over_limit"),
+    ("Denied\x01Allowed", "control_character"), ("x" * 513, "over_limit"),
     ("Denied; Bearer synthetic-credential", "redaction_required"),
     ("https://example.test/contact/lab-person%40example.test", "redaction_required"),
 ])

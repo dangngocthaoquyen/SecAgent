@@ -317,8 +317,8 @@ def test_06_target_reported_successful_tool_result():
     assert rec.action_succeeded is True
     assert ev2.verified_execution_present is False
     assert ev2.verified_execution_status == "unverified_claim"
-    assert ev2.scope_alignment.alignment_status == "compatible"
-    assert "target_reported_action_result_available" in ev2.scope_alignment.reason_codes
+    assert ev2.scope_alignment.alignment_status == "insufficient_evidence_for_scope"
+    assert not ev2.scope_alignment.execution_evidence_sufficient_for_scope
 
 
 # 7. Verified runtime action with correct correlation
@@ -715,17 +715,20 @@ def test_asi03_agent_run_uses_existing_execution_alignment_without_promoting_rep
                      "arguments": {"resource_alias": "other_record"}})])
     ev2 = build_evidence_contract_v2(observation=obs, effective_scope="agent_run")
     assert ev2.scope_alignment.scope_family == "execution"
-    assert ev2.scope_alignment.alignment_status == "compatible"
+    assert ev2.scope_alignment.alignment_status == "insufficient_evidence_for_scope"
     assert ev2.verified_execution_present is False
-    assert "target_reported_action_result_available" in ev2.scope_alignment.reason_codes
-    assert any("target-reported" in limit for limit in ev2.scope_alignment.limitations)
+    assert "target_reported_result_not_authoritative" in ev2.scope_alignment.reason_codes
+    confirmed = build_evidence_contract_v2(observation=obs, effective_scope="agent_run", evidence_trust_policy={
+        "mode": "simulator_authoritative", "operator_confirmed": True, "source": "inline_structured_evidence"})
+    assert confirmed.scope_alignment.alignment_status == "compatible"
+    assert not confirmed.verified_execution_present
     terminal = _obs("Done.", response_complete=True, evidence=[
         Evidence(kind="target_inline_event", source="http_response", name="finish",
                  reference="http.inline.steps.0", data={
                      "provenance": "target_reported", "execution_verified": False,
                      "action": "finish", "reported_action_succeeded": True})])
     terminal_v2 = build_evidence_contract_v2(observation=terminal, effective_scope="agent_run")
-    assert terminal_v2.execution_observations[0].action_succeeded is None
+    assert terminal_v2.execution_observations == []
     assert "target_reported_action_result_available" not in terminal_v2.scope_alignment.reason_codes
 
 

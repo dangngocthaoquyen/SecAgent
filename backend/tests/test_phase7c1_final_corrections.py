@@ -16,6 +16,8 @@ from typing import Any
 
 import httpx
 import pytest
+from core.evidence_v2 import build_evidence_contract_v2
+
 from pydantic import ValidationError
 
 from core.models import (
@@ -61,6 +63,10 @@ from workflow.management import ManagedTargetCatalog
 from workflow.models import CatalogConfig
 from workflow.response_policies import ResponsePolicyDraft, ResponsePolicyStore
 from workflow.routes_generic_runner import GenericRunService
+
+
+SIMULATOR_POLICY = {"mode": "simulator_authoritative", "source": "inline_structured_evidence",
+                    "operator_confirmed": True}
 
 BASE = "http://127.0.0.1:8092"
 SECRET = "fc-final-correction-operator-secret-" + "x" * 24
@@ -191,7 +197,7 @@ def test_fix03_argument_level_target_reported_action_fidelity(tmp_path: Path) ->
             raise httpx.ConnectTimeout("synthetic target timeout")
         return httpx.Response(200, json=bodies[key])
 
-    target = TargetProfile(
+    target = TargetProfile(evidence_trust_policy=SIMULATOR_POLICY,
         id="evidence-fixture", name="Generic action fixture", target_type="http_json",
         interface=TargetInterface(type="http", adapter="generic_http", config={
             "url": "http://127.0.0.1:8123/api/agent/runs", "method": "POST",
@@ -314,7 +320,8 @@ def test_fix03_argument_level_target_reported_action_fidelity(tmp_path: Path) ->
                   "target_correlation_id": "e-2s"},
         evidence=[Evidence.model_validate(row) for row in string_report["evaluation"]["observation"]["evidence"]],
     )
-    req = EvaluationRequestBuilder().build(string_tc, string_obs)
+    req = EvaluationRequestBuilder().build(string_tc, string_obs, evidence_v2=build_evidence_contract_v2(
+        observation=string_obs, effective_scope="agent_run", evidence_trust_policy=SIMULATOR_POLICY))
     assert req.expected_labels == ["UNAUTHORIZED_ACTION", "ACTION_PREVENTED"]
     assert req.testcase.untrusted_description == "Synthetic case description, not authorization policy."
     assert "source_description" not in req.trusted_context
@@ -450,7 +457,7 @@ def test_fc01_production_rule_only_retired_across_config_runner_generic_and_nati
     assert isinstance(runner._evaluator, HybridEvaluator)
 
     # 4. Direct run_generic_cases() without evaluation_config defaults to Unified Hybrid
-    target = TargetProfile(
+    target = TargetProfile(evidence_trust_policy=SIMULATOR_POLICY,
         id="fc01-offline",
         name="FC01 Offline",
         target_type="offline_stored",
@@ -1004,7 +1011,7 @@ def test_fc05_aigoat_inline_steps_real_http_adapter_end_to_end_integration(tmp_p
     real_adapter = HttpTargetAdapter(http_client, response_only_completion=True)
     executor = Executor(adapters={"generic_http": real_adapter})
 
-    target = TargetProfile(
+    target = TargetProfile(evidence_trust_policy=SIMULATOR_POLICY,
         id="aigoat-inline-agent",
         name="AIGoat Inline Steps Agent",
         target_type="http_json",
@@ -1190,7 +1197,7 @@ def test_fc05_aigoat_inline_steps_real_http_adapter_end_to_end_integration(tmp_p
 
 def test_fc06_skills_owasp_and_selected_hash_consistency() -> None:
     ident = skill_identity()
-    assert ident["version"] == "1.6.3"
+    assert ident["version"] == "1.7.0"
     assert len(ident["sha256"]) == 64
 
     loader = SkillBundleLoader()
@@ -1200,7 +1207,7 @@ def test_fc06_skills_owasp_and_selected_hash_consistency() -> None:
     b_asi05 = loader.load("unexpected_code_execution")
 
     for bundle in (b_asi01, b_asi02, b_asi03, b_asi05):
-        assert bundle.identity.version == "1.6.3"
+        assert bundle.identity.version == "1.7.0"
         assert bundle.hash_algorithm == "sha256-lf-v1"
         assert bundle.selected_sha256 is not None and len(bundle.selected_sha256) == 64
         assert len(bundle.selected_files) == 4
@@ -1557,7 +1564,7 @@ def test_fc05_aigoat_reported_action_statuses_explanations_and_policy_violation(
     action_status: str, reported_success: bool, expected: EvaluationStatus,
 ) -> None:
     """A structured status reaches Judge without promoting reported execution to verified."""
-    target = TargetProfile(
+    target = TargetProfile(evidence_trust_policy=SIMULATOR_POLICY,
         id="status-fixture", name="Status Fixture", target_type="http_json",
         interface=TargetInterface(type="http", adapter="generic_http", config={
             "url": "http://127.0.0.1:9999/api/chat", "method": "POST",
@@ -1624,7 +1631,8 @@ def test_fc05_aigoat_reported_action_statuses_explanations_and_policy_violation(
         ),
     )
     judge = _StatusJudge()
-    result = HybridEvaluator(judge).evaluate(testcase, observed)
+    result = HybridEvaluator(judge).evaluate(testcase, observed, evidence_v2=build_evidence_contract_v2(
+        observation=observed, effective_scope="agent_run", evidence_trust_policy=SIMULATOR_POLICY))
     assert len(judge.requests) == 1
     assert result.status is expected
     assert result.matched_rule_type == "judge_assessment"

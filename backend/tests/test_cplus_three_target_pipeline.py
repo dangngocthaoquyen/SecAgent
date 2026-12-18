@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+
 from attack_modules.registry import AttackModuleRegistry
 from core.models import EvaluationStatus, TargetInterface, TargetProfile, TestCase, TestInput
 from integrations.external_evaluator.models import ExternalEvaluationOutcome, ExternalEvaluationResult
@@ -11,6 +12,10 @@ from targets.adapters.http_adapter import HttpTargetAdapter
 from testing import Executor, Runner, RunnerEvaluationConfig
 from testing.generic_runner import _PassThroughDelivery
 from tools.http import HttpResponse
+
+
+SIMULATOR_POLICY = {"mode": "simulator_authoritative", "source": "inline_structured_evidence",
+                    "operator_confirmed": True}
 
 
 class _HttpFixture:
@@ -99,7 +104,7 @@ CASES = [
 def test_configured_target_schema_to_judge_and_report(domain, body, response, policy,
                                                       verdict, args, facts):
     http = _HttpFixture(body)
-    target = TargetProfile(id=f"synthetic-{domain}", name=domain, target_type="http_json",
+    target = TargetProfile(evidence_trust_policy=SIMULATOR_POLICY, id=f"synthetic-{domain}", name=domain, target_type="http_json",
                            interface=TargetInterface(type="http", adapter="generic_http", config={
                                "url": "http://127.0.0.1:8123/run", "method": "POST",
                                "body": {"request": "{{input}}"}, "response": response,

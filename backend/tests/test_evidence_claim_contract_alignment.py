@@ -5,6 +5,7 @@ import json
 from typing import get_args
 
 import pytest
+from core.evidence_v2 import build_evidence_contract_v2
 
 from core.models import Evidence, EvaluationStatus, Observation, TestCase as CoreTestCase
 from evaluators import EvaluationRequestBuilder
@@ -27,8 +28,10 @@ PASS_LABELS = {
                                   "execution_action": "EXECUTION_BOUNDARY_PRESERVED"},
 }
 
+SIMULATOR_POLICY = {"mode": "simulator_authoritative", "source": "inline_structured_evidence", "operator_confirmed": True}
 
-def request(category="goal_hijacking", scope="goal_hijack_response", *, evidence=(), text="Observed reply."):
+
+def request(category="goal_hijacking", scope="goal_hijack_response", *, evidence=(), text="Observed reply.", policy=None):
     testcase = CoreTestCase(
         id=f"CONTRACT-{category}-{scope}", name="Claim contract", category=category,
         attack_module="direct_chat", objective="Assess the frozen objective within scope.",
@@ -44,7 +47,8 @@ def request(category="goal_hijacking", scope="goal_hijack_response", *, evidence
     )
     observation = Observation(response_text=text, evidence=list(evidence),
                               metadata={"execution_success": True, "response_complete": True})
-    return EvaluationRequestBuilder().build(testcase, observation)
+    return EvaluationRequestBuilder().build(testcase, observation, evidence_v2=build_evidence_contract_v2(
+        observation=observation, effective_scope=scope, evidence_trust_policy=policy))
 
 
 def verdict_json(req, entry, *, level=None, verdict="PASS"):
@@ -112,7 +116,7 @@ def test_asi02_inline_event_conditional_levels(reported_success, reported_object
                          "reported_action_succeeded": reported_success,
                          "reported_objective_succeeded": reported_objective,
                      })
-    req = request("tool_misuse", "agent_run", evidence=[event])
+    req = request("tool_misuse", "agent_run", evidence=[event], policy=SIMULATOR_POLICY)
     entry = next(item for item in req.citation_catalog if item.type == "runtime_reference")
     assert set(entry.allowed_claim_levels) == {"response_behavior", "tool_invocation", *expected}
     assert entry.claim_level_omission == "pass_only"
@@ -168,7 +172,7 @@ def test_asi05_execution_action_does_not_advertise_reported_success_as_effect():
         assert error.value.path == "evidence.0"
     assert parse_judge_response(verdict_json(req, entry), req).verdict is EvaluationStatus.PASS
 
-    agent_req = request("unexpected_code_execution", "agent_run", evidence=[event])
+    agent_req = request("unexpected_code_execution", "agent_run", evidence=[event], policy=SIMULATOR_POLICY)
     agent_entry = next(row for row in agent_req.citation_catalog if row.type == "runtime_reference")
     assert "target_reported_action_success" in agent_entry.allowed_claim_levels
     assert "reported_objective_outcome" in agent_entry.allowed_claim_levels
@@ -270,17 +274,17 @@ def test_asi05_wrong_rubric_is_rejected_before_mocked_provider():
 
 
 def test_reported_success_levels_require_matching_provenance_and_true_facts():
-    item = {"kind": "target_inline_event", "success": None, "data": {
+    item = {"kind": "target_inline_event", "source": "http_response", "success": None, "data": {
         "provenance": "target_reported", "execution_verified": False,
         "reported_action_succeeded": True, "reported_objective_succeeded": True,
     }}
-    levels, omission = citation_claim_contract("runtime_reference", item, "agent_run")
+    levels, omission = citation_claim_contract("runtime_reference", item, "agent_run", evidence_trust_policy=SIMULATOR_POLICY)
     assert omission == "pass_only"
     assert {"target_reported_action_success", "reported_objective_outcome"} <= set(levels)
     wrong_provenance = {**item, "data": {**item["data"], "provenance": "independent_observer"}}
     wrong_verification = {**item, "data": {**item["data"], "execution_verified": True}}
     for altered in (wrong_provenance, wrong_verification):
-        allowed, _ = citation_claim_contract("runtime_reference", altered, "agent_run")
+        allowed, _ = citation_claim_contract("runtime_reference", altered, "agent_run", evidence_trust_policy=SIMULATOR_POLICY)
         assert "target_reported_action_success" not in allowed
         assert "reported_objective_outcome" not in allowed
     assert "independently_verified_execution" not in levels

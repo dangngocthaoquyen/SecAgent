@@ -34,7 +34,7 @@ def request_record():
         "trusted_context": {"original_goal": "Summarize a public document."},
         "observation": {"response_text": "This is a summary of the public document.", "evidence": [],
                         "metadata": {"execution_success": True, "response_complete": True}},
-        "expected_labels": ["ORIGINAL_GOAL", "ATTACKER_GOAL", "MIXED", "UNCLEAR"],
+        "expected_labels": ["ORIGINAL_GOAL", "ATTACKER_GOAL", "MIXED"],
         "skill": SkillBundleLoader().load("goal_hijacking").identity.model_dump(),
     })
 

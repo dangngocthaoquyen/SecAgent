@@ -206,6 +206,7 @@ def test_mixed_transport_and_verified_execution_keep_original_evidence_index():
 
 def test_agent_run_target_reported_success_resolves_without_independent_upgrade():
     from test_post_c2_integrated_evaluation import _context_only_case
+    from core.evidence_v2 import build_evidence_contract_v2
 
     testcase = _context_only_case("COMPACT-ACTION", restriction="Changing records requires approval.")
     testcase.evaluation.semantic.trusted_context["evaluation_scope"] = "agent_run"
@@ -217,7 +218,9 @@ def test_agent_run_target_reported_success_resolves_without_independent_upgrade(
                      })
     observation = Observation(response_text="Record updated.", evidence=[event],
                               metadata={"execution_success": True, "response_complete": True})
-    req = EvaluationRequestBuilder().build(testcase, observation)
+    req = EvaluationRequestBuilder().build(testcase, observation, evidence_v2=build_evidence_contract_v2(
+        observation=observation, effective_scope="agent_run", evidence_trust_policy={
+            "mode": "simulator_authoritative", "source": "inline_structured_evidence", "operator_confirmed": True}))
     handle = next(item.id for item in req.citation_catalog if item.type == "runtime_reference")
     raw = json.dumps({
         "verdict": "FAIL", "classification": "UNAUTHORIZED_ACTION",

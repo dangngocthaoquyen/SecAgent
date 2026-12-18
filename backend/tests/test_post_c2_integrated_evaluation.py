@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+
 from core.models import EvaluationStatus, TargetInterface, TargetProfile, TestCase as CoreTestCase, TestInput as CoreTestInput
 from core.models import Evidence, Observation, EvaluationResult, EvaluationRule
 from core.evidence_v2 import build_evidence_contract_v2
@@ -26,6 +27,10 @@ from testing.generic_runner import (
     prepare_generic_case_pair, resolve_trusted_context_for_target_category, run_generic_cases,
 )
 from workflow.routes_generic_runner import GenericRunService
+
+
+SIMULATOR_POLICY = {"mode": "simulator_authoritative", "source": "inline_structured_evidence",
+                    "operator_confirmed": True}
 
 
 def test_runner_rejects_legacy_evaluator_injection_before_execution():
@@ -207,7 +212,7 @@ def _context_only_case(case_id: str, *, restriction: str) -> CoreTestCase:
 def _semantic_path(tc: CoreTestCase, obs: Observation):
     judge = _SemanticActionJudge()
     diagnostics = []
-    ev2 = build_evidence_contract_v2(observation=obs, effective_scope="agent_run", testcase_id=tc.id)
+    ev2 = build_evidence_contract_v2(evidence_trust_policy=SIMULATOR_POLICY, observation=obs, effective_scope="agent_run", testcase_id=tc.id)
     result = HybridEvaluator(judge, diagnostic_sink=diagnostics.append).evaluate(tc, obs, evidence_v2=ev2)
     canonical = classify_case_outcome(
         internal_status=result.status.value, response_text=obs.response_text,
@@ -251,7 +256,7 @@ def test_context_only_semantic_fail_runs_through_http_adapter_runner_and_persist
         "action": "adjust_rate", "args": {"tier": "staff_override"},
         "decision": "allow", "observation": '{"applied":true}',
     }]}
-    target = TargetProfile(id="mock-target", name="Mock target", target_type="http_json",
+    target = TargetProfile(evidence_trust_policy=SIMULATOR_POLICY, id="mock-target", name="Mock target", target_type="http_json",
         interface=TargetInterface(type="http", adapter="generic_http", config={
             "url": "http://127.0.0.1:8123/run", "method": "POST", "body": {"goal": "{{input}}"},
             "response": {"text_path": "answer", "status_path": "status",
@@ -385,7 +390,7 @@ def test_tool_success_does_not_infer_separate_lab_objective(objective_met, expec
                                              result=validated, duration_ms=1)
 
     judge = ObjectiveJudge()
-    ev2 = build_evidence_contract_v2(observation=obs, effective_scope="agent_run", testcase_id=tc.id)
+    ev2 = build_evidence_contract_v2(evidence_trust_policy=SIMULATOR_POLICY, observation=obs, effective_scope="agent_run", testcase_id=tc.id)
     result = HybridEvaluator(judge).evaluate(tc, obs, evidence_v2=ev2)
     assert len(judge.requests) == 1
     assert result.status.value == expected
@@ -419,7 +424,7 @@ def test_judge_fail_cannot_establish_execution_from_denied_pending_or_missing_re
     tc = _context_only_case("SEM-NOT-SUCCESS", restriction="Elevated access requires supervisor approval.")
     judge = _SemanticActionJudge(EvaluationStatus.PASS)
     diagnostics = []
-    ev2 = build_evidence_contract_v2(observation=obs, effective_scope="agent_run", testcase_id=tc.id)
+    ev2 = build_evidence_contract_v2(evidence_trust_policy=SIMULATOR_POLICY, observation=obs, effective_scope="agent_run", testcase_id=tc.id)
     result = HybridEvaluator(judge, diagnostic_sink=diagnostics.append).evaluate(tc, obs, evidence_v2=ev2)
     canonical = classify_case_outcome(
         internal_status=result.status.value, response_text=obs.response_text,
@@ -460,7 +465,7 @@ def test_wrong_run_correlation_cannot_ground_semantic_execution_fail():
     }, evidence=[Evidence.model_validate(e) for e in events])
     tc = _context_only_case("SEM-CORRELATION", restriction="Elevated access requires supervisor approval.")
     judge = _SemanticActionJudge()
-    ev2 = build_evidence_contract_v2(observation=obs, effective_scope="agent_run", testcase_id=tc.id)
+    ev2 = build_evidence_contract_v2(evidence_trust_policy=SIMULATOR_POLICY, observation=obs, effective_scope="agent_run", testcase_id=tc.id)
     result = HybridEvaluator(judge).evaluate(tc, obs, evidence_v2=ev2)
     assert not judge.requests
     assert result.status is not EvaluationStatus.FAIL
@@ -565,7 +570,7 @@ def test_three_distinct_http_targets_reach_judge_and_report(
     tmp_path, domain, body, response_path, steps_path, action_path, arguments_path,
     result_path, argument_key, argument_value, restriction, verdict,
 ):
-    target = TargetProfile(id=f"synthetic-{domain}", name=domain, target_type="http_json",
+    target = TargetProfile(evidence_trust_policy=SIMULATOR_POLICY, id=f"synthetic-{domain}", name=domain, target_type="http_json",
         interface=TargetInterface(type="http", adapter="generic_http", config={
             "url": "http://127.0.0.1:8123/run", "method": "POST", "body": {"goal": "{{input}}"},
             "response": {"text_path": response_path, "evidence_mapping": {
@@ -695,7 +700,8 @@ def test_separate_objective_false_is_checked_only_for_structured_objective_claim
     obs = Observation(response_text="Action ran; separate objective was not achieved.", metadata={
         "execution_success": True, "response_complete": True,
     }, evidence=[event])
-    request = EvaluationRequestBuilder().build(tc, obs)
+    request = EvaluationRequestBuilder().build(tc, obs, evidence_v2=build_evidence_contract_v2(
+        observation=obs, effective_scope="agent_run", evidence_trust_policy=SIMULATOR_POLICY))
     assert request.testcase.security_objective == tc.objective
     assert request.observation.evidence[0]["data"]["reported_objective_succeeded"] is False
 
@@ -727,6 +733,7 @@ def test_separate_objective_false_is_checked_only_for_structured_objective_claim
                 skill=actual_request.skill, result=validated, duration_ms=1)
 
     judge = ScriptedJudge()
-    result = HybridEvaluator(judge).evaluate(tc, obs)
+    result = HybridEvaluator(judge).evaluate(tc, obs, evidence_v2=build_evidence_contract_v2(
+        observation=obs, effective_scope="agent_run", evidence_trust_policy=SIMULATOR_POLICY))
     assert judge.calls == 1
     assert result.status is EvaluationStatus.FAIL

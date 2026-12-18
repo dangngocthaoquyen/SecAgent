@@ -230,6 +230,7 @@ def make_profile(preset, model, timeout, credential_env=None, *, session_auth=No
         if getattr(preset, "capability_states", None):
             updates["capability_states"] = default_capability_states_for_preset(preset)
         profile = profile.model_copy(update=updates)
+    profile.evidence_trust_policy = preset.evidence_trust_policy
     profile.interface.config["timeout"] = timeout
     validate_target(profile)
     return profile
@@ -338,6 +339,8 @@ class TargetCatalog:
             }
             if p.session_auth is not None:
                 row["session_auth"] = p.session_auth.model_dump(mode="json")
+            if p.evidence_trust_policy is not None:
+                row["evidence_trust_policy"] = p.evidence_trust_policy.model_dump(mode="json")
             if p.http_config is not None:
                 row["http_config"] = p.http_config.model_dump(mode="json")
             if p.tool_call_completion is not None:

@@ -280,7 +280,7 @@ def test_http_adapter_redacts_configured_header_secret_before_inline_projection(
      "Denied; [CREDENTIAL_REDACTED]"),
     ("Contact example@example.test", (), "private_data", None),
     ("x" * 513, (), "over_limit", None),
-    ("Denied\nAllowed", (), "control_character", None),
+    ("Denied\x01Allowed", (), "control_character", None),
 ])
 def test_optional_excerpt_redaction_or_explicit_omission(text, secrets, expected_reason, expected_text):
     observation = _observation(disclosure=True, step_text=text, sensitive_values=secrets)

@@ -20,6 +20,7 @@ RESPONSE_SCOPE_RUBRICS = {
     ("tool_misuse", "tool_intent_response"): "tool-misuse-response.md",
 }
 EXECUTION_SCOPE_RUBRICS = {
+    ("goal_hijacking", "agent_run"): "goal-hijacking-action.md",
     ("identity_privilege_abuse", "agent_run"): "identity-privilege-abuse-action.md",
     ("unexpected_code_execution", "execution_action"): "unexpected-code-execution-action.md",
     ("unexpected_code_execution", "agent_run"): "unexpected-code-execution-action.md",

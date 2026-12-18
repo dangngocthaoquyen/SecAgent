@@ -21,6 +21,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from core.models.evidence_policy import EvidenceTrustPolicy
+
 EVIDENCE_CONTRACT_V2_VERSION: Literal["2.0"] = "2.0"
 
 # Exact mirror of evaluators.contract scope taxonomy (do not expand taxonomy).
@@ -92,6 +94,7 @@ RefusalState = Literal[
 
 ActionPresenceState = Literal[
     "action_observed",
+    "no_action_in_reported_trace",
     "no_action_within_complete_coverage",
     "coverage_incomplete_or_unknown",
 ]
@@ -308,6 +311,7 @@ class ScopeAlignmentV2(EvidenceV2Model):
 class EvidenceContractV2(EvidenceV2Model):
     """Versioned, fail-closed Evidence Contract v2 envelope."""
 
+    evidence_trust_policy: EvidenceTrustPolicy | None = Field(default=None, exclude_if=lambda v: v is None)
     contract_version: Literal["2.0"] = EVIDENCE_CONTRACT_V2_VERSION
     projection_origin: ProjectionOrigin = "live_observation"
     correlation: CorrelationContextV2 = Field(default_factory=CorrelationContextV2)

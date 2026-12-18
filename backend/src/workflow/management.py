@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 from typing import Literal
+from core.models.evidence_policy import EvidenceTrustPolicy
 
 from workflow.catalog import (
     CatalogError,
@@ -64,6 +65,7 @@ class ManagedProfile(ClosedModel):
     timeout_seconds: int = Field(ge=1, le=600)
     credential_alias: Identifier | None = None
     session_auth: SessionAuthReference | None = None
+    evidence_trust_policy: EvidenceTrustPolicy | None = Field(default=None, exclude_if=lambda v: v is None)
     http_config: HttpContractConfig | None = None
     tool_call_completion: TerminalToolCallCompletionConfig | None = None
     lab_fixtures: list[TargetLabFixture] | None = Field(default=None, max_length=10)
@@ -754,6 +756,7 @@ class ManagedTargetCatalog(TargetCatalog):
             credential_alias=cred_alias,
             session_auth=profile.session_auth if profile.protocol == "http-json" else None,
             http_config=profile.http_config,
+            evidence_trust_policy=profile.evidence_trust_policy,
             tool_call_completion=profile.tool_call_completion,
             lab_fixtures=profile.lab_fixtures,
             capability_states=states or None,

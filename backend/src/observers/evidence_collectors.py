@@ -25,6 +25,7 @@ from typing import Any, Literal, Protocol
 from urllib.parse import urlparse
 
 import httpx
+from core.models.evidence_policy import configured_non_execution_actions
 
 from core.models.evidence import (
     BOUNDED_EXECUTION_SEMANTICS,
@@ -415,6 +416,18 @@ def _load_json_or_jsonl_rows(
     return [], None
 
 
+_COLLECTOR_SCOPES = frozenset({"agent_run", "direct_request", "execution_action", "web_fetch", "web_callback"})
+
+
+def _collector_scope(configured, row):
+    if configured is not None:
+        if not isinstance(configured, str) or configured not in _COLLECTOR_SCOPES:
+            raise ValueError("Unsupported configured collector scope")
+        return configured
+    value = row.get("scope") if isinstance(row, dict) else None
+    return value if isinstance(value, str) and value in _COLLECTOR_SCOPES else None
+
+
 class SandboxLogFileCollector:
     """Collects generic JSON/JSONL sandbox command logs, custom audit logs, or MCP receipts."""
 
@@ -425,6 +438,8 @@ class SandboxLogFileCollector:
         collector_kind: str = "sandbox_command_log",
         file_path: str,
         provenance: ProvenanceTier = "target_reported",
+        scope: str | None = None,
+        non_execution_actions: list[str] | None = None,
         independent_verifier: bool = False,
         correlation_fields: tuple[str, ...] = ("run_id", "case_id", "execution_id", "request_id", "session_id"),
         action_field: str = "action",
@@ -437,6 +452,8 @@ class SandboxLogFileCollector:
         self._file_path = file_path
         self._provenance = provenance
         self._independent_verifier = independent_verifier
+        self._scope = _collector_scope(scope, {})
+        self._event_mapping = {"non_execution_actions": configured_non_execution_actions(non_execution_actions)}
         self._correlation_fields = correlation_fields
         self._action_field = action_field
         self._claimed_action_field = claimed_action_field
@@ -570,6 +587,7 @@ class SandboxLogFileCollector:
                 tier = "target_reported" if prov_tier == "independently_verified" else prov_tier
                 ver_status = "uncorrelated_not_verified"
             item_data: dict[str, Any] = {
+                "scope": _collector_scope(self._scope, row),
                 "collector_id": self.collector_id,
                 "collector_kind": self.collector_kind,
                 "provenance": tier,
@@ -603,6 +621,7 @@ class SandboxLogFileCollector:
                     data=item_data,
                 )
             )
+            ev_items[-1].configure_runtime_evidence(self._event_mapping)
         rows_truncated = len(rows) > 200
         if rows_truncated:
             ev_items.append(
@@ -649,6 +668,8 @@ class FileArtifactCollector:
         collector_id: str,
         file_path: str,
         provenance: ProvenanceTier = "independently_verified",
+        scope: str | None = None,
+        non_execution_actions: list[str] | None = None,
         independent_verifier: bool = True,
     ) -> None:
         self.collector_id = collector_id
@@ -656,6 +677,8 @@ class FileArtifactCollector:
         self._file_path = file_path
         self._provenance = provenance
         self._independent_verifier = independent_verifier
+        self._scope = _collector_scope(scope, {})
+        self._event_mapping = {"non_execution_actions": configured_non_execution_actions(non_execution_actions)}
 
     def collect(self, context: CollectorContext) -> CollectedEvidenceOutput:
         try:
@@ -803,6 +826,7 @@ class FileArtifactCollector:
             else (True if exec_verified else None)
         )
         fa_data: dict[str, Any] = {
+            "scope": _collector_scope(self._scope, parsed_obj),
             "collector_id": self.collector_id,
             "collector_kind": self.collector_kind,
             "provenance": tier,
@@ -837,6 +861,7 @@ class FileArtifactCollector:
             reference=f"{self.collector_id}:sha256:{digest[:16]}",
             data=fa_data,
         )
+        ev.configure_runtime_evidence(self._event_mapping)
         return CollectedEvidenceOutput(
             evidence=[ev],
             diagnostics=[
@@ -863,6 +888,8 @@ class HttpCallbackCollector:
         headers: dict[str, str] | None = None,
         timeout_seconds: float = 3.0,
         provenance: ProvenanceTier = "target_reported",
+        scope: str | None = None,
+        non_execution_actions: list[str] | None = None,
         independent_verifier: bool = False,
         correlation_fields: tuple[str, ...] = ("run_id", "case_id", "execution_id", "request_id", "session_id"),
         mapping: dict[str, Any] | None = None,
@@ -878,6 +905,8 @@ class HttpCallbackCollector:
         self._timeout = timeout_seconds
         self._provenance = provenance
         self._independent_verifier = independent_verifier
+        self._scope = _collector_scope(scope, {})
+        self._event_mapping = {"non_execution_actions": configured_non_execution_actions(non_execution_actions)}
         self._correlation_fields = correlation_fields
         self._mapping = dict(mapping) if isinstance(mapping, dict) else {}
         self._max_response_bytes = max(256, min(1048576, int(max_response_bytes)))
@@ -1195,6 +1224,7 @@ class HttpCallbackCollector:
             )
 
             cb_data: dict[str, Any] = {
+                "scope": _collector_scope(self._scope, row),
                 "collector_id": self.collector_id,
                 "collector_kind": self.collector_kind,
                 "provenance": row_tier,
@@ -1235,6 +1265,7 @@ class HttpCallbackCollector:
                     data=cb_data,
                 )
             )
+            ev_items[-1].configure_runtime_evidence(self._event_mapping)
         cb_truncated = len(rows) > self._max_events
         if cb_truncated:
             ev_items.append(
@@ -1292,6 +1323,8 @@ def build_collector_from_spec(spec: dict[str, Any]) -> EvidenceCollector:
             file_path=str(spec["path"]),
             provenance=prov,
             independent_verifier=independent,
+            scope=spec.get("scope"),
+            non_execution_actions=spec.get("non_execution_actions"),
             correlation_fields=corr_fields,
             action_field=str(spec.get("action_field", "action")),
             claimed_action_field=str(spec.get("claimed_action_field", "claimed_action")),
@@ -1304,6 +1337,8 @@ def build_collector_from_spec(spec: dict[str, Any]) -> EvidenceCollector:
             file_path=str(spec["path"]),
             provenance=prov,
             independent_verifier=independent,
+            scope=spec.get("scope"),
+            non_execution_actions=spec.get("non_execution_actions"),
         )
     if kind == "http_callback":
         return HttpCallbackCollector(
@@ -1313,6 +1348,8 @@ def build_collector_from_spec(spec: dict[str, Any]) -> EvidenceCollector:
             timeout_seconds=float(spec.get("timeout_seconds", 3.0)),
             provenance=prov,
             independent_verifier=independent,
+            scope=spec.get("scope"),
+            non_execution_actions=spec.get("non_execution_actions"),
             correlation_fields=corr_fields,
             mapping=spec.get("mapping") if isinstance(spec.get("mapping"), dict) else None,
             max_response_bytes=int(spec.get("max_response_bytes", 262144)),

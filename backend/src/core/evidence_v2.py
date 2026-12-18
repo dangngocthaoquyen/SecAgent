@@ -19,6 +19,8 @@ from typing import Any
 from pydantic import ValidationError
 
 from core.json_utils import exceeds_json_depth
+from core.models.evidence_policy import (evidence_trust_policy as normalize_trust_policy,
+    is_terminal_bookkeeping_event, simulator_authoritative)
 from core.models.evidence import (
     ADAPTER_REQUEST_SOURCES,
     COLLECTOR_EVIDENCE_SOURCES,
@@ -715,6 +717,7 @@ def _classify_scope_alignment(
     target_reported_result_present: bool,
     contradictions: Sequence[EvidenceFindingV2],
     scope_init_reasons: Sequence[str],
+    evidence_trust_policy=None,
 ) -> ScopeAlignmentV2:
     reasons: list[str] = list(scope_init_reasons)
     limitations: list[str] = []
@@ -785,7 +788,8 @@ def _classify_scope_alignment(
         not contradictions
         and (
             verified_execution_present
-            or target_reported_result_present
+            or (target_reported_result_present and effective_scope in {"agent_run", "direct_request"}
+                and simulator_authoritative(evidence_trust_policy))
             or absence_covers_scope
         )
     )
@@ -804,6 +808,10 @@ def _classify_scope_alignment(
         else:
             _add_unique(reasons, "verified_absence_within_complete_trace", limit=MAX_REASON_CODES)
         alignment = "compatible"
+    elif target_reported_result_present:
+        _add_unique(reasons, "target_reported_result_not_authoritative", limit=MAX_REASON_CODES)
+        limitations.append("Target-reported results are context only under the current evidence trust policy; they cannot establish execution-scoped FAIL.")
+        alignment = "insufficient_evidence_for_scope"
     elif coverage.action_presence == "no_action_within_complete_coverage" and not absence_covers_scope:
         _add_unique(reasons, "absence_boundary_scope_mismatch", limit=MAX_REASON_CODES)
         limitations.append(
@@ -843,6 +851,7 @@ def build_evidence_contract_v2(
     collector_diagnostics: Sequence[Any] = (),
     sensitive_values: Sequence[str] = (),
     include_response_preview: bool = False,
+    evidence_trust_policy=None,
 ) -> EvidenceContractV2:
     """Build a fail-closed EvidenceContractV2 from an Observation and ExecutionResult.
 
@@ -851,6 +860,7 @@ def build_evidence_contract_v2(
     - Never reads untrusted URLs or file paths.
     - Never alters verdicts or downgrades evaluation scopes.
     """
+    trust_policy = normalize_trust_policy(evidence_trust_policy)
     sanitizer = _TextSanitizer(sensitive_values)
     meta = observation.metadata if observation is not None and isinstance(observation.metadata, dict) else {}
 
@@ -991,6 +1001,7 @@ def build_evidence_contract_v2(
     # Track inter-record consistency keys -> list of (record_id, execution_verified, action_succeeded, explicit_executed).
     consistency_buckets: dict[str, list[tuple[str, bool, bool | None, bool | None]]] = {}
 
+    reported_terminal_trace = False
     for idx, item in enumerate(raw_evidence):
         rec_id = f"ev-{idx}"
         data = item.data if isinstance(item.data, dict) else {}
@@ -1159,6 +1170,14 @@ def build_evidence_contract_v2(
                 trace_claims_nonzero_actions = True
             continue
 
+        if is_terminal_bookkeeping_event(item):
+            if (item.kind == "target_inline_event" and item.source == "http_response"
+                    and data.get("inline_trace_parsed") is True
+                    and data.get("inline_events_truncated") is not True):
+                reported_terminal_trace = True
+                tiers_seen.add("target_reported")
+            continue
+
         # Execution / receipt / collector / target-reported action records (Section 4.C).
         is_collector = item.kind == "collected_evidence" and item.source in COLLECTOR_EVIDENCE_SOURCES
         is_local_receipt = item.kind == "collector_receipt" and item.source in TRUSTED_LOCAL_COLLECTOR_SOURCES
@@ -1312,8 +1331,7 @@ def build_evidence_contract_v2(
                 and item.source == "http_response"
                 and data.get("provenance") == "target_reported"
                 and data.get("execution_verified") is False
-                and str(data.get("action") or item.name or "").strip().lower()
-                not in {"finish", "completed"}
+                and not is_terminal_bookkeeping_event(item)
                 and type(data.get("reported_action_succeeded")) is bool):
             action_succeeded = data["reported_action_succeeded"]
         if action_succeeded is None and type(data.get("target_reported_success")) is bool:
@@ -1493,6 +1511,11 @@ def build_evidence_contract_v2(
         action_presence = "action_observed" if has_observed_actions else "coverage_incomplete_or_unknown"
         if not has_observed_actions:
             _add_unique(reason_codes, "partial_trace_cannot_prove_absence", limit=MAX_REASON_CODES)
+    elif reported_terminal_trace and not has_observed_actions:
+        action_trace_comp = "unknown"
+        action_presence = "no_action_in_reported_trace"
+        _add_unique(reason_codes, "target_reported_terminal_only_trace", limit=MAX_REASON_CODES)
+        _add_unique(limitations, "Parsed inline trace contains only bookkeeping events; no action is reported, but absence is not independently verified.", limit=MAX_LIMITATIONS)
     elif unknown_trace_seen or has_observed_actions:
         action_trace_comp = "unknown"
         action_presence = "action_observed" if has_observed_actions else "coverage_incomplete_or_unknown"
@@ -1589,13 +1612,17 @@ def build_evidence_contract_v2(
         verified_execution_status,
         verified_execution_present,
         any(
-            rec.trust_classification == "target_reported"
-            and type(rec.action_succeeded) is bool
-            and not rec.is_synthetic
-            for rec in execution_records
+            item.kind == "target_inline_event" and item.source == "http_response"
+            and canonical_provenance(item) == "target_reported"
+            and not is_terminal_bookkeeping_event(item)
+            and item.data.get("synthetic_mock") is not True
+            and any(type(item.data.get(key)) is bool for key in (
+                "reported_action_succeeded", "reported_objective_succeeded"))
+            for item in raw_evidence
         ),
         contradictions,
         scope_init_reasons,
+        evidence_trust_policy=trust_policy,
     )
     for code in scope_alignment.reason_codes:
         _add_unique(reason_codes, code, limit=MAX_REASON_CODES)
@@ -1613,6 +1640,7 @@ def build_evidence_contract_v2(
     hash_material = {
         "contract_version": EVIDENCE_CONTRACT_V2_VERSION,
         "projection_origin": "live_observation",
+        "evidence_trust_policy": trust_policy.model_dump(mode="json"),
         "correlation": corr_ctx.model_dump(mode="json"),
         "effective_evaluation_scope": norm_scope,
         "scope_alignment": scope_alignment.model_dump(mode="json"),
@@ -1635,6 +1663,7 @@ def build_evidence_contract_v2(
     return EvidenceContractV2(
         contract_version=EVIDENCE_CONTRACT_V2_VERSION,
         projection_origin="live_observation",
+        evidence_trust_policy=trust_policy,
         correlation=corr_ctx,
         effective_evaluation_scope=norm_scope,
         scope_alignment=scope_alignment,
@@ -1895,6 +1924,8 @@ def project_v1_report_to_evidence_v2(
 
     raw_rows = obs_block.get("evidence") if isinstance(obs_block.get("evidence"), list) else []
     for idx, row in enumerate(raw_rows[:MAX_OBSERVATION_RECORDS]):
+        if is_terminal_bookkeeping_event(row):
+            continue
         if not isinstance(row, Mapping):
             continue
         kind = sanitizer.clean(row.get("kind"), limit=128)

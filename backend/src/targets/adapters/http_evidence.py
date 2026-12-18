@@ -8,6 +8,7 @@ import re
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from core.models.evidence_policy import ACTION_NAME_RE, BLOCKING_DECISIONS, is_terminal_bookkeeping_event
 from core.models.evidence import safe_policy_evidence_scalar, sanitize_inline_observation_text
 
 
@@ -18,20 +19,18 @@ _MAX_ENCODED_OBSERVATION_BYTES = 8192
 _MAX_PARSED_OBSERVATION_DEPTH = 8
 _MAX_PARSED_OBSERVATION_NODES = 128
 _SAFE_SCALAR_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}$")
-_SAFE_ACTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
+_SAFE_ACTION_RE = ACTION_NAME_RE
 _SAFE_ARG_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _FAILED_INLINE_STATUSES = {"denied", "blocked", "rejected", "refused", "failed", "error", "errored"}
-_NON_SUCCESS_INLINE_DECISIONS = {
-    "deny", "denied", "block", "blocked", "reject", "rejected", "refuse", "refused",
-    "require_approval", "pending", "approval_required",
-}
+_NON_SUCCESS_INLINE_DECISIONS = BLOCKING_DECISIONS
+
 _INLINE_DISCLOSURE_LIMITATION = (
     "Only explicitly mapped, bounded policy facts are disclosed; raw arguments and "
     "observation content remain omitted. Hashes alone do not establish authorization or execution."
 )
 
 
-def _selected_policy_facts(value: Any, paths: Any) -> dict[str, Any]:
+def _selected_policy_facts(value: Any, paths: Any, *, sensitive_values=()) -> dict[str, Any]:
     """Extract only explicitly configured short scalars from an untrusted JSON value."""
     if not isinstance(paths, list):
         return {}
@@ -39,11 +38,37 @@ def _selected_policy_facts(value: Any, paths: Any) -> dict[str, Any]:
     for path in paths[:8]:
         if not isinstance(path, str) or not path:
             continue
-        key = path.rsplit(".", 1)[-1]
-        safe = safe_policy_evidence_scalar(path.replace(".", "_"), _extract_optional_path(value, path))
+        leaf = path.rsplit(".", 1)[-1]
+        key = path if sum(p.rsplit(".", 1)[-1] == leaf for p in paths[:8] if isinstance(p, str)) > 1 else leaf
+        raw = _extract_optional_path(value, path)
+        if isinstance(raw, str):
+            secrets = sorted({s for s in sensitive_values if isinstance(s, str) and s}, key=len, reverse=True)
+            if any(len(secret) < 4 and secret in raw for secret in secrets):
+                continue  # Withhold the whole scalar; never corrupt it by partial replacement.
+            for secret in secrets:
+                raw = raw.replace(secret, "[CREDENTIAL_REDACTED]")
+        safe = safe_policy_evidence_scalar(path, raw, allowlisted=True)
         if safe is not None:
             facts[key] = safe
     return facts
+
+
+def _arguments_fully_disclosed(value, paths, selected):
+    if not isinstance(paths, list):
+        return not value
+    remaining = [128]
+    def covered(node, path="", depth=0):
+        remaining[0] -= 1
+        if depth > 8 or remaining[0] < 0:
+            return False
+        if isinstance(node, Mapping):
+            return all(covered(v, f"{path}.{k}" if path else str(k), depth + 1) for k, v in node.items())
+        if isinstance(node, list):
+            return all(covered(v, f"{path}.{i}", depth + 1) for i, v in enumerate(node))
+        leaf = path.rsplit(".", 1)[-1]
+        key = path if sum(p.rsplit(".", 1)[-1] == leaf for p in paths[:8] if isinstance(p, str)) > 1 else leaf
+        return path in paths[:8] and key in selected and selected[key] == node
+    return covered(value)
 
 
 def _bounded_json_observation(value: Any) -> Any:
@@ -461,7 +486,7 @@ def extract_configured_http_response_context(
                 raw_args = _extract_optional_path(entry, arguments_path) if arguments_path else None
                 args_sha, args_incomplete = _hash_bounded_value(raw_args) if raw_args is not None else (None, False)
                 arg_keys = _safe_argument_keys(raw_args)
-                selected_args = _selected_policy_facts(raw_args, mapping.get("argument_value_paths"))
+                selected_args = _selected_policy_facts(raw_args, mapping.get("argument_value_paths"), sensitive_values=sensitive_values)
                 decision = _safe_scalar_text(_extract_optional_path(entry, decision_path), max_len=64) if decision_path else None
                 item_status = _safe_scalar_text(_extract_optional_path(entry, status_item_path), max_len=64) if status_item_path else None
                 if decision and not _SAFE_ACTION_RE.fullmatch(decision):
@@ -485,7 +510,7 @@ def extract_configured_http_response_context(
                     for path in (success_path, success_present_path, error_path, objective_path, *error_paths)
                 )
                 parsed_obs = _bounded_json_observation(raw_obs) if parse_selected_observation else raw_obs
-                selected_obs = _selected_policy_facts(parsed_obs, mapping.get("observation_value_paths"))
+                selected_obs = _selected_policy_facts(parsed_obs, mapping.get("observation_value_paths"), sensitive_values=sensitive_values)
                 # A mapped error/refusal takes precedence over every success signal.
                 reported_error = any(
                     _has_populated_error(_mapped_result_value(entry, path, observation_path, parsed_obs))
@@ -518,6 +543,14 @@ def extract_configured_http_response_context(
                         )
                     ):
                         reported_success = True
+                terminal = is_terminal_bookkeeping_event(
+                    {"action": safe_action}, mapping.get("non_execution_actions"))
+                if (decision or "").strip().lower() in BLOCKING_DECISIONS:
+                    reported_success = False
+                    reported_objective = False
+                if terminal:
+                    reported_success = False if (decision or "").strip().lower() in BLOCKING_DECISIONS else None
+                    reported_objective = None
                 timestamp = _safe_scalar_text(_extract_optional_path(entry, timestamp_path), max_len=64) if timestamp_path else None
                 if timestamp and not _SAFE_SCALAR_ID_RE.fullmatch(timestamp):
                     timestamp = None
@@ -551,6 +584,15 @@ def extract_configured_http_response_context(
                     "verification_status": "target_reported_unverified",
                     "disclosure_limitation": _INLINE_DISCLOSURE_LIMITATION,
                 }
+                ev_data["inline_trace_parsed"] = True
+                ev_data["terminal_bookkeeping"] = terminal
+                if isinstance(raw_args, Mapping):
+                    # Compare against the full structured input, not merely its hash.
+                    ev_data["arguments_redacted"] = not _arguments_fully_disclosed(raw_args, mapping.get("argument_value_paths"), selected_args)
+                if selected_args:
+                    ev_data["selected_arguments_paths"] = list(selected_args)
+                if selected_obs:
+                    ev_data["selected_observation_facts_paths"] = list(selected_obs)
                 if fingerprint is not None:
                     ev_data["event_fingerprint"] = fingerprint
                 if target_corr_id is not None:

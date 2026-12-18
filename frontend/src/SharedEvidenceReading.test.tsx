@@ -153,3 +153,15 @@ it("validates additive entry roles before rendering", () => {
     ...d.execution.observation, evidence: [{ ...e, reading: { ...e.reading, role: "verified_authorization" } }],
   } } })).toThrow();
 });
+
+it("accepts terminal action mapping without calling it independent verification", () => {
+  const e = event();
+  e.name = "final_answer";
+  e.reading = { ...e.reading!, role: "terminal_event", role_basis: "terminal_action_mapping" };
+  const saved = { ...detail, execution: { ...detail.execution,
+    observation: { ...detail.execution.observation, evidence: [e] } } };
+  const parsed = parseDetail(saved).execution.observation.evidence[0];
+  render(<EvidenceCard e={parsed} />);
+  expect(screen.getByText("Terminal event (configured action mapping)")).toBeInTheDocument();
+  expect(parsed.verification.reported_execution_verified).toBe(false);
+});

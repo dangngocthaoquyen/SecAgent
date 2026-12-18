@@ -1,9 +1,10 @@
 """Read-only interpretation of already sanitized reporting records.
 
-No policy assessment, parsing of response speech, or target/tool-name rules.
-Shape hints remain explicitly inconclusive about terminal/business semantics.
+No policy assessment or parsing of response speech. Terminal classification uses
+the shared event contract; response shape alone does not establish that role.
 """
 from collections import Counter
+from core.models.evidence_policy import is_terminal_bookkeeping_event
 
 from core.models.evidence_v2 import EXECUTION_SCOPES, RESPONSE_ONLY_SCOPES
 from reporting.models import EvidenceReading, EvidenceReadingSummary
@@ -19,8 +20,9 @@ def response_arguments_only(data):
 def read_entry(item, *, source_role=None, response_shape=False):
     details = item.details
     source_role = source_role if isinstance(source_role, str) else None
-    if item.kind == "terminal_event":
-        role, basis = "terminal_event", "record_kind"
+    if is_terminal_bookkeeping_event(item):
+        role = "terminal_event"
+        basis = "record_kind" if item.kind == "terminal_event" else "terminal_action_mapping"
     elif source_role == "terminal":
         role, basis = "terminal_event", "source_role"
     elif item.kind in {"model_reported_tool_intent", "agent_tool_intent"}:

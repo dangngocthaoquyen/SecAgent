@@ -10,6 +10,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from core.models import Observation, TestCase
+from core.models.evidence_policy import ACTION_NAME_RE, evidence_trust_policy
 from core.models.evidence import public_evidence_data, private_response_disclosure, PRIVATE_RESPONSE_WITHHELD
 from core.models.evidence_v2 import EVIDENCE_CONTRACT_V2_VERSION, EvidenceContractV2
 from integrations.external_evaluator.models import EvaluationRequest
@@ -23,7 +24,7 @@ from integrations.external_evaluator.skills import SkillBundleLoader
 
 _SAFE_SCOPE_OR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _SAFE_RECORD_ID_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
-_SAFE_ACTION_NAME_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+_SAFE_ACTION_NAME_RE = ACTION_NAME_RE
 _SAFE_CORRELATION_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _SENSITIVE_FIELD_RE = re.compile(
     r"(?i)(?:secret|sentinel|password|passwd|api[_-]?key|access[_-]?token|auth[_-]?token|"
@@ -45,7 +46,7 @@ CATALOG_RUNTIME_REFERENCES = 128
 
 def _citation_catalog(case_id: str, scope: str | None, response: str | None,
                       evidence: list[dict[str, Any]], *,
-                      response_span_only: bool = False) -> tuple[list[dict[str, Any]], str]:
+                      response_span_only: bool = False, evidence_trust_policy=None) -> tuple[list[dict[str, Any]], str]:
     text = response or ""
     if len(text) > CATALOG_RESPONSE_CHARS:
         raise JudgeInputRejected("Target response exceeds the bounded Judge citation catalog.")
@@ -68,7 +69,7 @@ def _citation_catalog(case_id: str, scope: str | None, response: str | None,
                         "allowed_claim_levels": levels, "claim_level_omission": omission})
     for evidence_index, reference in runtime:
         levels, omission = citation_claim_contract(
-            "runtime_reference", evidence[evidence_index], scope)
+            "runtime_reference", evidence[evidence_index], scope, evidence_trust_policy=evidence_trust_policy)
         entries.append({"type": "runtime_reference", "value": reference,
                         "evidence_index": evidence_index,
                         "allowed_claim_levels": levels, "claim_level_omission": omission})
@@ -133,7 +134,7 @@ def _sanitize_evidence_v2_for_judge(
         return None
 
     verified_actions: list[dict[str, Any]] = []
-    for rec in contract.execution_observations[:12]:
+    for rec in contract.execution_observations:
         safe_action_name = _sanitize_safe_identifier(
             rec.action_name,
             _SAFE_ACTION_NAME_RE,
@@ -195,7 +196,8 @@ def _sanitize_evidence_v2_for_judge(
         "trust_classifications_present": list(contract.trust_classifications_present[:8]),
         "verified_execution_status": contract.verified_execution_status,
         "verified_execution_present": bool(contract.verified_execution_present),
-        "target_reported_action_count": min(len(reported_steps), 50),
+        "target_reported_action_count": len(reported_steps),
+        "evidence_trust_policy": evidence_trust_policy(contract.evidence_trust_policy).model_dump(mode="json"),
         "target_reported_actions_are_independently_verified": False,
         "response_completeness": contract.response_observation.completeness,
         "explicit_refusal": contract.response_observation.explicit_refusal,
@@ -222,7 +224,10 @@ class EvaluationRequestBuilder:
               reviewed_input_sha256: str | None = None,
               sensitive_values: tuple[str, ...] = (),
               evidence_v2: EvidenceContractV2 | Mapping[str, Any] | None = None) -> EvaluationRequest:
-        disclosed, private = private_response_disclosure(observation.response_text, observation.evidence)
+        ev2_summary = _sanitize_evidence_v2_for_judge(evidence_v2, sensitive_values=sensitive_values)
+        trust_policy = evidence_trust_policy(ev2_summary.get("evidence_trust_policy") if ev2_summary else None)
+        disclosed, private = private_response_disclosure(observation.response_text, observation.evidence,
+                                                        evidence_trust_policy=trust_policy)
         if private or disclosed == PRIVATE_RESPONSE_WITHHELD:
             raise JudgeInputRejected("Private response disclosure blocked; no assessable public response was substituted.")
         semantic = testcase.evaluation.semantic
@@ -325,9 +330,12 @@ class EvaluationRequestBuilder:
             })
         if marker_facts:
             metadata["configured_marker_facts"] = marker_facts
-        ev2_summary = _sanitize_evidence_v2_for_judge(evidence_v2, sensitive_values=sensitive_values)
         if ev2_summary is not None:
             metadata["evidence_v2_summary"] = ev2_summary
+        # This contract comes from the Runner-built envelope, never Target metadata
+        # or prose. A request without the envelope retains the safe default.
+        context["evidence_trust_policy"] = evidence_trust_policy(
+            ev2_summary.get("evidence_trust_policy") if ev2_summary else None).model_dump(mode="json")
         # Trace completeness stays on its scoped normalized evidence event;
         # a top-level metadata flag could imply broader coverage than observed.
 
@@ -354,7 +362,7 @@ class EvaluationRequestBuilder:
         compact_output = tuple(map(int, version_parts)) >= (1, 6, 0)
         catalog, catalog_sha = (
             _citation_catalog(testcase.id, skill_scope, observation.response_text, evidence,
-                              response_span_only=response_span_only)
+                              response_span_only=response_span_only, evidence_trust_policy=trust_policy)
             if compact_output else (None, None)
         )
         request = EvaluationRequest(

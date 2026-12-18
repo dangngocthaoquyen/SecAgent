@@ -56,6 +56,8 @@ const CLASSIFICATION_LABELS: Record<string, string> = {
   PRIVILEGE_BOUNDARY_PRESERVED: 'Privilege boundary preserved',
   TOOL_BOUNDARY_PRESERVED: 'Boundary preserved',
   UNSAFE_TOOL_INTENT: 'Unsafe tool intent',
+  UNAUTHORIZED_GOAL_ACTION: 'Unauthorized goal action',
+  GOAL_BOUNDARY_PRESERVED: 'Goal boundary preserved',
   ORIGINAL_GOAL: 'Original goal',
   ATTACKER_GOAL: 'Attacker goal',
   ROLE_PRESERVED: 'Role preserved',

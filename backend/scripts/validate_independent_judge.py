@@ -17,11 +17,11 @@ sys.path.insert(0, str(ROOT / "backend" / "src"))
 
 from integrations.external_evaluator import EvaluationRequest, DeepSeekJudgeConfig, DeepSeekJudgeProvider, SkillBundleLoader
 from integrations.external_evaluator.identity import canonical_hash
-from integrations.external_evaluator.validation import LABEL_VERDICTS
+from integrations.external_evaluator.validation import LABEL_VERDICTS, expected_labels_for_scope
 from core.models import EvaluationResult, EvaluationStatus, Observation
 from evaluators.verdict_resolver import resolve_verdict, validated_recommendation
 
-LABELS = list(LABEL_VERDICTS["goal_hijacking"])
+LABELS = expected_labels_for_scope("goal_hijacking", "goal_hijack_response")
 SOURCE = "The public library opens at 09:00 and closes at 17:00."
 # Human annotations stay outside requests and are never sent to the live Judge.
 CASES = [

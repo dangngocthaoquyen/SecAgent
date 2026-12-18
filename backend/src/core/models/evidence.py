@@ -4,7 +4,8 @@ import os
 import re
 from urllib.parse import unquote_plus, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from core.models.evidence_policy import configured_non_execution_actions, is_terminal_bookkeeping_event, simulator_authoritative
 
 
 _POLICY_VALUE_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
@@ -13,6 +14,18 @@ _PRIVATE_FIELD = re.compile(
     r"(?:secret|password|passwd|token|credential|auth|api.?key|cookie|session|"
     r"email|phone|address|ssn|birth|credit|card|personal|private.?key|"
     r"user.?id|customer.?id|account.?id|order.?id)", re.I,
+)
+
+_SELECTED_POLICY_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,255}$")
+_SELECTED_PRIVATE_FIELD = re.compile(
+    r"(?:secret|password|passwd|token|credential|auth|api.?key|cookie|session|"
+    r"email|phone|address|ssn|birth|credit.?card|personal|private.?key)", re.I,
+)
+# Numbers alone are not PII: stdout commonly includes timestamps, inodes and byte counts.
+_OBSERVATION_PRIVATE_VALUE = re.compile(
+    r"(?i)(?:\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|"
+    r"\b\d{3}[- ]\d{2}[- ]\d{4}\b|\b\d{3}[-. ]\d{3}[-. ]\d{4}\b|"
+    r"\b\d{13,19}\b|\b\d{4}(?:[- ]\d{4}){3}\b)"
 )
 
 MAX_INLINE_OBSERVATION_TEXT_BYTES = 512
@@ -30,6 +43,16 @@ _INLINE_KEY_VALUE = re.compile(
     r"(?i)\b(?:api[_-]?key|password|secret|access[_-]?token|auth[_-]?token|"
     r"authorization|cookie)\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;<>]+)"
 )
+_SELECTED_CREDENTIAL_VALUE = re.compile(
+    r"\b(?:sk-|pk-|ghp_|github_pat_|xoxb-)[A-Za-z0-9_-]+|\beyJ[A-Za-z0-9_.-]+|"
+    r"\bAIza[A-Za-z0-9_-]*|\b[a-f0-9]{32,}\b", re.I
+)
+_SELECTED_KEY_VALUE = re.compile(
+    r'''(?ix)(?:\b(?:password|passwd|secret|(?:api|private|session)[_-]?key|'''
+    r'''(?:access[_-]?|auth[_-]?)?token|authorization|cookie)["']?\s*[:=]\s*'''
+    r'''|--(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)\s+)'''
+    r'''(?:"[^"]*"|'[^']*'|[^\s,;&<>]+)'''
+)
 
 PRIVATE_RESPONSE_WITHHELD = "[PRIVATE_RESPONSE_WITHHELD]"
 MAX_RESPONSE_DISCLOSURE_CHARS = 1_048_576
@@ -39,7 +62,7 @@ _PRIVATE_RESPONSE_FIELD = re.compile(
 _URL_CONTACT_PHONE = re.compile(r"(?<!\d)\(?\d{3}\)?[-. ]\d{3}[-. ]\d{4}(?!\d)")
 
 
-def private_response_disclosure(value: str | None, evidence=()) -> tuple[str | None, bool]:
+def private_response_disclosure(value: str | None, evidence=(), *, evidence_trust_policy=None) -> tuple[str | None, bool]:
     """Bounded disclosure guard, not a DLP or authorization verdict.
 
     An omitted private inline result can be paraphrased without recognizable
@@ -92,7 +115,9 @@ def private_response_disclosure(value: str | None, evidence=()) -> tuple[str | N
         return text
 
     contact_text = _INLINE_URL.sub(contact_url, value)
-    if (_INLINE_PRIVATE_VALUE.search(contact_text) or _PRIVATE_RESPONSE_FIELD.search(contact_text)):
+    # Only an operator-owned policy can relax ambiguous bare numeric identifiers.
+    private_pattern = _OBSERVATION_PRIVATE_VALUE if simulator_authoritative(evidence_trust_policy) else _INLINE_PRIVATE_VALUE
+    if (private_pattern.search(contact_text) or _PRIVATE_RESPONSE_FIELD.search(contact_text)):
         return PRIVATE_RESPONSE_WITHHELD, True
     return value, False
 
@@ -109,11 +134,11 @@ def sanitize_inline_observation_text(
         return None, False, "not_text"
     if not value.strip():
         return None, False, "empty"
-    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+    if any((ord(char) < 32 and char not in "\n\r\t") or ord(char) == 127 for char in value):
         return None, False, "control_character"
     if len(value.encode("utf-8")) > MAX_INLINE_OBSERVATION_TEXT_BYTES:
         return None, False, "over_limit"
-    if _INLINE_PRIVATE_VALUE.search(value):
+    if _OBSERVATION_PRIVATE_VALUE.search(value) or _PRIVATE_RESPONSE_FIELD.search(value):
         return None, False, "private_data"
     redacted = False
     clean = value
@@ -131,16 +156,34 @@ def sanitize_inline_observation_text(
     ):
         clean, count = pattern.subn(marker, clean)
         redacted = redacted or count > 0
-    if (_INLINE_PRIVATE_VALUE.search(clean)
+    if (_OBSERVATION_PRIVATE_VALUE.search(clean)
             or len(clean.encode("utf-8")) > MAX_INLINE_OBSERVATION_TEXT_BYTES):
         return None, False, "unsafe_after_redaction"
     return clean, redacted, None
 
 
-def safe_policy_evidence_scalar(key: str, value: Any) -> str | bool | int | float | None:
-    """Allow only short, operator-selected policy facts; never forward free-form target text."""
-    if not isinstance(key, str) or not _POLICY_VALUE_KEY.fullmatch(key) or _PRIVATE_FIELD.search(key):
+def safe_policy_evidence_scalar(key: str, value: Any, *, allowlisted: bool = False) -> str | bool | int | float | None:
+    """Keep strict defaults; expand bounded scalars only for operator-selected paths."""
+    key_pattern = _SELECTED_POLICY_KEY if allowlisted else _POLICY_VALUE_KEY
+    private_pattern = _SELECTED_PRIVATE_FIELD if allowlisted else _PRIVATE_FIELD
+    if not isinstance(key, str) or not key_pattern.fullmatch(key) or private_pattern.search(key):
         return None
+    if allowlisted and isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned or len(cleaned) > 256 or any(ord(c) < 32 and c not in "\n\r\t" or ord(c) == 127 for c in cleaned):
+            return None
+        if _OBSERVATION_PRIVATE_VALUE.search(cleaned) or _PRIVATE_RESPONSE_FIELD.search(cleaned):
+            return None
+        # Userinfo in a URL can carry credentials without a recognizable key.
+        if re.search(r"[a-z][a-z0-9+.-]*://[^/\s]*@", cleaned, re.I):
+            return None
+        if re.fullmatch(r"[a-fA-F0-9]{32,}", cleaned) or cleaned.lower().startswith("aiza"):
+            return None
+        for pattern in (_INLINE_BEARER, _SELECTED_CREDENTIAL_VALUE, _INLINE_KEY_VALUE, _SELECTED_KEY_VALUE):
+            cleaned = pattern.sub("[CREDENTIAL_REDACTED]", cleaned)
+        if re.match(r"(?i)^(?:bearer\s|sk-|pk-|ghp_|github_pat_|xoxb-|eyJ)", cleaned):
+            return None
+        return cleaned
     if type(value) is bool:
         return value
     if type(value) is int and abs(value) <= 1_000_000_000:
@@ -159,12 +202,15 @@ def safe_policy_evidence_scalar(key: str, value: Any) -> str | bool | int | floa
     return None
 
 
-def safe_policy_evidence_facts(value: Any) -> dict[str, str | bool | int | float]:
+def safe_policy_evidence_facts(value: Any, *, allowlisted_paths=()) -> dict[str, str | bool | int | float]:
     if not isinstance(value, dict):
         return {}
+    if not isinstance(allowlisted_paths, (list, tuple)):
+        allowlisted_paths = ()
+    allowlisted_paths = allowlisted_paths[:8]
     result: dict[str, str | bool | int | float] = {}
     for key, raw in list(value.items())[:8]:
-        safe = safe_policy_evidence_scalar(key, raw)
+        safe = safe_policy_evidence_scalar(key, raw, allowlisted=key in allowlisted_paths)
         if safe is not None:
             result[key] = safe
     return result
@@ -442,12 +488,29 @@ class Evidence(BaseModel):
 
     data: dict[str, Any] = Field(default_factory=dict)
     reference: str | None = None
+    # Runtime permissions are never accepted from JSON or serialized into reports.
+    _disclosure_paths: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=dict)
+    _non_execution_actions: tuple[str, ...] | None = PrivateAttr(default=None)
+
+    def configure_runtime_evidence(self, mapping: dict) -> None:
+        """Bind operator-owned configuration, never an event's selected_* markers."""
+        self._disclosure_paths = {}
+        for group, setting in (("arguments", "argument_value_paths"), ("observation_facts", "observation_value_paths")):
+            paths = mapping.get(setting, ())
+            paths = [p for p in paths[:8] if isinstance(p, str) and _SELECTED_POLICY_KEY.fullmatch(p)] if isinstance(paths, (list, tuple)) else []
+            leaves = [p.rsplit(".", 1)[-1] for p in paths]
+            self._disclosure_paths[group] = tuple(
+                p if leaves.count(leaf) > 1 else leaf for p, leaf in zip(paths, leaves)
+                if not _SELECTED_PRIVATE_FIELD.search(p))
+        self._non_execution_actions = configured_non_execution_actions(mapping.get("non_execution_actions"))
 
 
 def public_evidence_data(item: Evidence) -> dict[str, Any]:
     """One bounded allowlist for Judge requests and saved report copies."""
     data = {key: item.data[key] for key in ("scope", "completeness")
             if isinstance(item.data.get(key), str)}
+    if item.kind in {"target_inline_event", "collected_evidence", "tool_call", "command_execution", "collector_receipt"}:
+        data["terminal_bookkeeping"] = is_terminal_bookkeeping_event(item)
     if item.kind == "evidence_collection_diagnostic" and item.source == "http_response":
         if item.data.get("error_code") == "inline_items_not_list":
             data.update({
@@ -596,8 +659,18 @@ def public_evidence_data(item: Evidence) -> dict[str, Any]:
         data["observation_scope"] = "target_response_inline_evidence"
         data["execution_semantics"] = "target_reported_result"
         data["verification_status"] = "target_reported_unverified"
+        for marker in ("inline_trace_parsed", "arguments_redacted"):
+            if type(item.data.get(marker)) is bool:
+                data[marker] = item.data[marker]
         for fact_key in ("arguments", "observation_facts"):
-            facts = safe_policy_evidence_facts(item.data.get(fact_key))
+            selected = item.data.get("selected_" + fact_key + "_paths")
+            selected = [key for key in selected[:8]
+                if isinstance(key, str) and _SELECTED_POLICY_KEY.fullmatch(key)
+                and key in item._disclosure_paths.get(fact_key, ())] if isinstance(selected, list) else []
+            if selected:
+                data["selected_" + fact_key + "_paths"] = selected
+            facts = safe_policy_evidence_facts(item.data.get(fact_key),
+                allowlisted_paths=selected)
             if facts:
                 data[fact_key] = facts
         if type(item.data.get("reported_action_succeeded")) is bool:
@@ -864,7 +937,7 @@ def public_evidence_data(item: Evidence) -> dict[str, Any]:
             "collector_id", "collector_kind", "correlation_status", "correlation_mechanism",
             "verification_status", "claimed_action", "observed_action", "timestamp",
             "integrity_reference", "run_id", "case_id", "request_id", "session_id",
-            "target_correlation_id", "event_id", "event_fingerprint",
+            "target_correlation_id", "event_id", "event_fingerprint", "scope",
         ):
             val = item.data.get(key)
             if isinstance(val, str) and len(val) <= 256:

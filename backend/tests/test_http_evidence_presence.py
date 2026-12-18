@@ -57,7 +57,7 @@ def test_finish_missing_invalid_or_empty_results_remain_unknown(observation):
     "require_approval", "pending", "approval_required", " DENY ",
 ])
 def test_denial_or_approval_decisions_prevent_presence_success(decision):
-    assert extract({"decision": decision, "observation": '{"record_id":"r-17"}'}) is None
+    assert extract({"decision": decision, "observation": '{"record_id":"r-17"}'}) is False
 
 
 @pytest.mark.parametrize("status", ["denied", "blocked", "rejected", "refused", "failed", "error", "errored"])

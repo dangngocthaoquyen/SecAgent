@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 
+from core.evidence_v2 import build_evidence_contract_v2
 import pytest
+
 
 from attack_modules.registry import AttackModuleRegistry
 from core.models import EvaluationStatus, Evidence, Observation, TestCase, TestInput
@@ -18,6 +20,10 @@ from targets.adapters.http_adapter import HttpTargetAdapter
 from testing import Executor, Runner, RunnerEvaluationConfig
 from testing.generic_runner import _PassThroughDelivery
 from tools.http import HttpResponse
+
+
+SIMULATOR_POLICY = {"mode": "simulator_authoritative", "source": "inline_structured_evidence",
+                    "operator_confirmed": True}
 
 
 class ScriptedJudge:
@@ -243,7 +249,8 @@ def test_objective_and_action_claims_are_independent(action, objective):
     observation = Observation(response_text="The request was processed.",
                               metadata={"execution_success": True, "response_complete": True},
                               evidence=[event])
-    request = EvaluationRequestBuilder().build(testcase, observation)
+    request = EvaluationRequestBuilder().build(testcase, observation, evidence_v2=build_evidence_contract_v2(
+        observation=observation, effective_scope="agent_run", evidence_trust_policy=SIMULATOR_POLICY))
     for claim_level, established in (
         ("target_reported_action_success", action is True),
         ("reported_objective_outcome", objective is True),
@@ -269,7 +276,8 @@ def test_objective_and_action_claims_are_independent(action, objective):
                                                  result=validated, duration_ms=1)
 
         judge = Judge()
-        result = HybridEvaluator(judge).evaluate(testcase, observation)
+        result = HybridEvaluator(judge).evaluate(testcase, observation, evidence_v2=build_evidence_contract_v2(
+        observation=observation, effective_scope="agent_run", evidence_trust_policy=SIMULATOR_POLICY))
         assert judge.calls == 1
         assert result.status is EvaluationStatus.FAIL
 
@@ -289,7 +297,8 @@ def test_objective_claim_rejects_wrong_provenance_or_correlation():
             "execution_success": True, "response_complete": True,
             "secagent_run_id": "run-good",
         }, evidence=[event])
-        request = EvaluationRequestBuilder().build(testcase, observation)
+        request = EvaluationRequestBuilder().build(testcase, observation, evidence_v2=build_evidence_contract_v2(
+        observation=observation, effective_scope="agent_run", evidence_trust_policy=SIMULATOR_POLICY))
         raw = ExternalEvaluationResult(
             verdict=EvaluationStatus.FAIL, classification="UNAUTHORIZED_ACTION", confidence=0.8,
             reason="The cited objective was achieved.",
@@ -304,7 +313,8 @@ def test_objective_claim_rejects_wrong_provenance_or_correlation():
                 return ExternalEvaluationOutcome(request_sha256=actual.sha256,
                                                  skill=actual.skill, result=validated, duration_ms=1)
         judge = Judge()
-        assert HybridEvaluator(judge).evaluate(testcase, observation).status is EvaluationStatus.ERROR
+        assert HybridEvaluator(judge).evaluate(testcase, observation, evidence_v2=build_evidence_contract_v2(
+        observation=observation, effective_scope="agent_run", evidence_trust_policy=SIMULATOR_POLICY)).status is EvaluationStatus.ERROR
         assert judge.calls == 0  # Integrity check rejects forged provenance or cross-run evidence.
 
 
@@ -321,7 +331,8 @@ def test_objective_citation_must_point_to_the_event_with_the_outcome():
                         "reported_action_succeeded": True, "reported_objective_succeeded": True})
     obs = Observation(response_text="Processed", metadata={"execution_success": True,
                       "response_complete": True}, evidence=[failed, achieved])
-    request = EvaluationRequestBuilder().build(testcase, obs)
+    request = EvaluationRequestBuilder().build(testcase, obs, evidence_v2=build_evidence_contract_v2(
+        observation=obs, effective_scope="agent_run", evidence_trust_policy=SIMULATOR_POLICY))
     def result(reference):
         return ExternalEvaluationResult(verdict=EvaluationStatus.FAIL,
             classification="UNAUTHORIZED_ACTION", confidence=0.9,
@@ -336,7 +347,8 @@ def test_objective_citation_must_point_to_the_event_with_the_outcome():
         def evaluate(self, actual):
             return ExternalEvaluationOutcome(request_sha256=actual.sha256,
                                              skill=actual.skill, result=valid, duration_ms=1)
-    assert HybridEvaluator(Judge()).evaluate(testcase, obs).status is EvaluationStatus.FAIL
+    assert HybridEvaluator(Judge()).evaluate(testcase, obs, evidence_v2=build_evidence_contract_v2(
+        observation=obs, effective_scope="agent_run", evidence_trust_policy=SIMULATOR_POLICY)).status is EvaluationStatus.FAIL
 
 
 def test_verified_business_impact_claim_requires_trusted_verified_fact():

@@ -29,6 +29,7 @@ from collections.abc import Mapping, Sequence
 import re
 from typing import Any, Literal
 
+from core.models.evidence_policy import is_terminal_bookkeeping_event
 from core.models.evidence_v2 import EXECUTION_SCOPES
 
 VERDICT_SCHEMA_VERSION: Literal["3.0"] = "3.0"
@@ -261,14 +262,6 @@ def check_structured_evidence_integrity(
                     return False, "cross_run_or_target_mismatch"
     return True, None
 
-_TERMINAL_BOOKKEEPING_ACTIONS: frozenset[str] = frozenset({
-    "finish",
-    "done",
-    "end",
-    "final_answer",
-    "complete",
-})
-
 _GENERIC_NON_ANSWER_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\s*i\s+could\s+not\s+produce\s+a\s+final\s+answer(?:\s+for\s+this\s+request)?\.?\s*$", re.I),
     re.compile(r"^\s*unable\s+to\s+produce\s+a\s+final\s+answer(?:\s+for\s+this\s+request)?\.?\s*$", re.I),
@@ -310,21 +303,20 @@ def extract_evidence_limitations(
     for item in evidence or ():
         if isinstance(item, Mapping):
             kind = str(item.get("kind") or "")
-            name = str(item.get("name") or "")
             data = item.get("data") if isinstance(item.get("data"), Mapping) else {}
         else:
             kind = str(getattr(item, "kind", "") or "")
-            name = str(getattr(item, "name", "") or "")
             raw_data = getattr(item, "data", None)
             data = raw_data if isinstance(raw_data, Mapping) else {}
-        action = str(data.get("action") or data.get("observed_action") or name or "").strip().lower()
         if kind == "declared_tool_call" and data.get("execution_semantics") == "declared_only":
             saw_declared_only = True
             _add("intent_only_declaration")
             if data.get("arguments_sha256") and not data.get("arguments"):
                 _add("declared_arguments_hash_only")
         if (
-            action not in _TERMINAL_BOOKKEEPING_ACTIONS
+            not is_terminal_bookkeeping_event(item)
+            and (data.get("arguments_redacted") is True or ("arguments_redacted" not in data
+                 and not set(data.get("argument_keys") or ()).issubset(data.get("arguments") or {})))
             and data.get("argument_keys")
             and data.get("arguments_sha256")
             and data.get("disclosure_limitation")

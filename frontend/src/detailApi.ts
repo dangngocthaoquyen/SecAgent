@@ -19,7 +19,7 @@ export type Judge = {
 export type EntryReading = {
   role: "response_claim" | "reported_event" | "terminal_event" | "response_bearing_event"
     | "tool_declaration" | "collector_observation" | "response_metadata" | "unclassified";
-  role_basis: "record_kind" | "source_role" | "response_argument_shape" | "unclassified";
+  role_basis: "record_kind" | "source_role" | "terminal_action_mapping" | "response_argument_shape" | "unclassified";
   decision_recorded: boolean;
   result_representation: "reported_outcome" | "excerpt_available" | "omitted" | "metadata_only" | "not_recorded";
   missing_fields: ("event_name" | "decision" | "explicit_result_outcome")[];
@@ -244,7 +244,7 @@ function evidence(v: unknown) {
     const r = obj(e.reading);
     state(r.role, ["response_claim", "reported_event", "terminal_event", "response_bearing_event",
       "tool_declaration", "collector_observation", "response_metadata", "unclassified"]);
-    state(r.role_basis, ["record_kind", "source_role", "response_argument_shape", "unclassified"]);
+    state(r.role_basis, ["record_kind", "source_role", "terminal_action_mapping", "response_argument_shape", "unclassified"]);
     state(r.result_representation, ["reported_outcome", "excerpt_available", "omitted", "metadata_only", "not_recorded"]);
     if (typeof r.decision_recorded !== "boolean" || r.interpretation_only !== true) throw Error("contract");
     array(r.missing_fields, (field) => state(field, ["event_name", "decision", "explicit_result_outcome"]));
