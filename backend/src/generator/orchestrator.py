@@ -1683,6 +1683,7 @@ class GenerateAndRunOrchestrator:
         application_contexts: Any | None,
         generic_run_service: GenericRunRunnerProtocol | None,
         policy_store: Any | None = None,
+        evidence_source_store: Any | None = None,
         normalizer: Callable[[bytes, str], Any] = normalize_dataset,
         max_workflows: int = DEFAULT_MAX_WORKFLOWS,
         wall_clock: Callable[[], datetime] | None = None,
@@ -1695,6 +1696,8 @@ class GenerateAndRunOrchestrator:
         self._application_contexts = application_contexts
         self._generic_run_service = generic_run_service
         self._policy_store = policy_store
+        self._evidence_source_store = (evidence_source_store if evidence_source_store is not None
+                                       else getattr(generator_service, "_evidence_source_store", None))
         self._normalizer = normalizer
         self._max_workflows = max_workflows
         self._wall_clock = wall_clock or (lambda: datetime.now(timezone.utc))
@@ -2367,7 +2370,9 @@ class GenerateAndRunOrchestrator:
             catalog=self._catalog,
             application_contexts=self._application_contexts,
             policy_store=self._policy_store,
+            evidence_source_store=self._evidence_source_store,
             policy_ids_by_asi=service_req.policy_ids_by_asi or None,
+            requested_scopes=service_req.requested_scopes or None,
         )
         if snapshot is None:
             raise OrchestrationError(
@@ -2451,6 +2456,7 @@ class GenerateAndRunOrchestrator:
                 catalog=self._catalog,
                 application_contexts=self._application_contexts,
                 policy_store=self._policy_store,
+                evidence_source_store=self._evidence_source_store,
                 selected_asi=selected_asi,
                 requested_scopes=service_req.requested_scopes or None,
                 policy_ids_by_asi=service_req.policy_ids_by_asi or None,

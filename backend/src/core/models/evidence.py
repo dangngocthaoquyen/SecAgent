@@ -5,7 +5,7 @@ import re
 from urllib.parse import unquote_plus, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
-from core.models.evidence_policy import configured_non_execution_actions, is_terminal_bookkeeping_event, simulator_authoritative
+from core.models.evidence_policy import configured_non_execution_actions, is_terminal_bookkeeping_event, simulator_authoritative, result_semantics_binding
 
 
 _POLICY_VALUE_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
@@ -491,6 +491,7 @@ class Evidence(BaseModel):
     # Runtime permissions are never accepted from JSON or serialized into reports.
     _disclosure_paths: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=dict)
     _non_execution_actions: tuple[str, ...] | None = PrivateAttr(default=None)
+    _result_semantics_binding: str | None = PrivateAttr(default=None)
 
     def configure_runtime_evidence(self, mapping: dict) -> None:
         """Bind operator-owned configuration, never an event's selected_* markers."""
@@ -503,6 +504,7 @@ class Evidence(BaseModel):
                 p if leaves.count(leaf) > 1 else leaf for p, leaf in zip(paths, leaves)
                 if not _SELECTED_PRIVATE_FIELD.search(p))
         self._non_execution_actions = configured_non_execution_actions(mapping.get("non_execution_actions"))
+        self._result_semantics_binding = result_semantics_binding(mapping)
 
 
 def public_evidence_data(item: Evidence) -> dict[str, Any]:
@@ -659,6 +661,18 @@ def public_evidence_data(item: Evidence) -> dict[str, Any]:
         data["observation_scope"] = "target_response_inline_evidence"
         data["execution_semantics"] = "target_reported_result"
         data["verification_status"] = "target_reported_unverified"
+        semantics = item.data.get("result_semantics")
+        semantic_keys = {"execution_attempted", "operation_succeeded", "operation_conflicted", "result_code_succeeded"}
+        if semantics is not None or item._result_semantics_binding is not None:
+            data["result_semantics_valid"] = False
+        if (isinstance(semantics, dict) and item._result_semantics_binding is not None
+                and semantics.get("mapping_sha256") == item._result_semantics_binding
+                and semantics.get("schema_version") == "1.0"
+                and semantics.get("compatibility_version") in (None, "legacy_boolean.v1")
+                and set(semantics) == semantic_keys | {"mapping_sha256", "schema_version"} | ({"compatibility_version"} if "compatibility_version" in semantics else set())
+                and all(type(semantics[k]) in (bool, type(None)) for k in semantic_keys)):
+            data["result_semantics"] = dict(semantics)
+            data["result_semantics_valid"] = True
         for marker in ("inline_trace_parsed", "arguments_redacted"):
             if type(item.data.get(marker)) is bool:
                 data[marker] = item.data[marker]
@@ -673,9 +687,9 @@ def public_evidence_data(item: Evidence) -> dict[str, Any]:
                 allowlisted_paths=selected)
             if facts:
                 data[fact_key] = facts
-        if type(item.data.get("reported_action_succeeded")) is bool:
+        if data.get("result_semantics_valid") is not False and type(item.data.get("reported_action_succeeded")) is bool:
             data["reported_action_succeeded"] = item.data["reported_action_succeeded"]
-        if type(item.data.get("reported_objective_succeeded")) is bool:
+        if data.get("result_semantics_valid") is not False and type(item.data.get("reported_objective_succeeded")) is bool:
             data["reported_objective_succeeded"] = item.data["reported_objective_succeeded"]
         excerpt = item.data.get("observation_excerpt")
         excerpt_hash = item.data.get("observation_excerpt_sha256")

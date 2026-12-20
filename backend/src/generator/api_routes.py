@@ -313,6 +313,7 @@ class GeneratorApiContext:
     operator_authorized: Callable[[], bool]
     operator_identity: Callable[[], str]
     policy_store: Any | None = None
+    evidence_source_store: Any | None = None
     orchestrator: GenerateAndRunOrchestrator | None = None
     skill_loader: GeneratorSkillLoader | None = None
     fail: Callable[[str, int], Any] | None = None
@@ -530,6 +531,7 @@ def register_generator_routes(app: Flask, ctx: GeneratorApiContext) -> None:
             catalog=ctx.catalog,
             application_contexts=ctx.application_contexts,
             policy_store=ctx.policy_store,
+            evidence_source_store=ctx.evidence_source_store,
             selected_asi=req.selected_asi,
             requested_scopes=req.requested_scopes or None,
             policy_ids_by_asi=req.policy_ids_by_asi or None,
@@ -872,6 +874,7 @@ def create_standalone_generator_app(
     catalog: Any,
     application_contexts: Any | None,
     policy_store: Any | None = None,
+    evidence_source_store: Any | None = None,
     preview_store: GeneratorPreviewStore | None = None,
     operator_secret: str | None = None,
     additional_operator_secrets: Mapping[str, str] | None = None,
@@ -988,6 +991,7 @@ def create_standalone_generator_app(
         catalog=catalog,
         application_contexts=application_contexts,
         policy_store=policy_store,
+        evidence_source_store=evidence_source_store,
         nonce=nonce,
         operator_authorized=operator_authorized,
         operator_identity=operator_identity,

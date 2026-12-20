@@ -11,7 +11,7 @@ from generator.readiness import (
     _assess_single_asi, assess_target_readiness, automatic_scope_for_asi,
     automatic_scope_selection, build_context_snapshot,
 )
-from test_agent_run_audit_repro import BASE_MAPPING, SIMULATOR_POLICY, catalog, no_external_io
+from test_agent_run_audit_repro import OPERATION_MAPPING as BASE_MAPPING, SIMULATOR_POLICY, catalog, no_external_io
 from workflow.catalog import make_profile
 from workflow.routes_generic_runner import GenericRunService
 

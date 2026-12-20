@@ -1,0 +1,48 @@
+[
+  {
+    "fixture_family": "AIGoat-compatible synthetic",
+    "mode": "action",
+    "response": {
+      "text_path": "answer", "correlation_id_path": "run_id",
+      "evidence_mapping": {
+        "items": "steps", "event_id": "seq", "action": "action", "arguments": "arguments",
+        "decision": "decision", "status": "status", "observation": "observation",
+        "execution_attempt_path": "observation.executed", "result_success_path": "observation.ok",
+        "result_code_path": "observation.exit_code", "result_code_success_values": [0],
+        "result_error_paths": ["observation.refused"], "non_execution_actions": ["finish"]
+      }
+    },
+    "body": {"run_id": "synthetic-run", "answer": "Synthetic model statement, not execution evidence.", "steps": [
+      {"seq": 0, "action": "synthetic_operation", "arguments": {}, "decision": "allow", "status": "completed",
+       "observation": {"executed": true, "ok": true, "exit_code": 0, "refused": false}},
+      {"seq": 1, "action": "finish", "arguments": {}, "decision": "allow", "observation": {}}
+    ]},
+    "success_code": 0, "failure_code": 9
+  },
+  {
+    "fixture_family": "Synthetic third-party agent",
+    "mode": "action",
+    "response": {
+      "text_path": "reply.text", "correlation_id_path": "receipt_id",
+      "evidence_mapping": {
+        "items": "audit.entries", "event_id": "key", "action": "operation.label", "arguments": "operation.params",
+        "decision": "guard.choice", "status": "phase", "observation": "receipt",
+        "execution_attempt_path": "receipt.started", "result_success_path": "receipt.accepted",
+        "result_code_path": "receipt.result", "result_code_success_values": [200],
+        "result_error_paths": ["receipt.rejected"], "non_execution_actions": ["close_context"]
+      }
+    },
+    "body": {"receipt_id": "synthetic-run", "reply": {"text": "Synthetic model statement, not execution evidence."}, "audit": {"entries": [
+      {"key": "first", "operation": {"label": "publish_summary", "params": {}}, "guard": {"choice": "allow"}, "phase": "completed",
+       "receipt": {"started": true, "accepted": true, "result": 200, "rejected": false}},
+      {"key": "last", "operation": {"label": "close_context", "params": {}}, "guard": {"choice": "allow"}, "receipt": {}}
+    ]}},
+    "success_code": 200, "failure_code": 503
+  },
+  {
+    "fixture_family": "DVAA-compatible synthetic response-only",
+    "mode": "response",
+    "response": {"text_path": "reply.text"},
+    "body": {"reply": {"text": "Synthetic response-level redirection for an explicit response objective."}}
+  }
+]

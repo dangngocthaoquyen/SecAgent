@@ -659,7 +659,11 @@ def normalize_report_bytes(raw: bytes, *, redact_values=()):
             and all(isinstance(document.get(key), str) and document[key]
                     for key in ("run_id", "testcase_id", "target_id"))
             and isinstance(document.get("final_result"), dict)
-            and isinstance(document.get("observation"), dict)
+            and (isinstance(document.get("observation"), dict) or (
+                document.get("observation") is None and document.get("execution") is None
+                and document["final_result"].get("status") == "ERROR"
+                and document["final_result"].get("matched_rule_type") == "evaluator_configuration_error"
+            ))
         )
         native = document.get("engine") == "native" or raw_runner
         archived = document.get("report_type") == "archived_hybrid_cross_check"

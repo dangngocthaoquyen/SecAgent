@@ -8,7 +8,10 @@ import re
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from core.models.evidence_policy import ACTION_NAME_RE, BLOCKING_DECISIONS, is_terminal_bookkeeping_event
+from core.models.evidence_policy import (
+    ACTION_NAME_RE, BLOCKING_DECISIONS, NON_SUCCESS_INLINE_STATUSES, is_terminal_bookkeeping_event,
+    result_semantics_binding,
+)
 from core.models.evidence import safe_policy_evidence_scalar, sanitize_inline_observation_text
 
 
@@ -40,7 +43,7 @@ def _selected_policy_facts(value: Any, paths: Any, *, sensitive_values=()) -> di
             continue
         leaf = path.rsplit(".", 1)[-1]
         key = path if sum(p.rsplit(".", 1)[-1] == leaf for p in paths[:8] if isinstance(p, str)) > 1 else leaf
-        raw = _extract_optional_path(value, path)
+        raw = _extract_structured_path(value, path)
         if isinstance(raw, str):
             secrets = sorted({s for s in sensitive_values if isinstance(s, str) and s}, key=len, reverse=True)
             if any(len(secret) < 4 and secret in raw for secret in secrets):
@@ -121,8 +124,77 @@ def _mapped_result_value(entry: Mapping, path: Any, observation_path: str | None
     if not isinstance(path, str) or not path:
         return None
     if observation_path and path.startswith(observation_path + "."):
-        return _extract_optional_path(parsed_observation, path[len(observation_path) + 1:])
-    return _extract_optional_path(entry, path)
+        return _extract_structured_path(parsed_observation, path[len(observation_path) + 1:])
+    return _extract_structured_path(entry, path)
+
+
+def _extract_structured_path(value, path):
+    """Resolve only explicit bounded paths, including JSON-encoded envelopes."""
+    for part in path.split("."):
+        if isinstance(value, str):
+            value = _bounded_json_observation(value)
+        if isinstance(value, Mapping):
+            value = value.get(part)
+        elif isinstance(value, list) and part.isdecimal() and int(part) < len(value):
+            value = value[int(part)]
+        else:
+            return None
+    return value
+
+
+def _configured_result_semantics(entry, mapping, observation_path, parsed_observation,
+                                 reported_success, reported_error, decision, status, terminal):
+    """Interpret operator-declared roles, without knowing Target field names."""
+    binding = result_semantics_binding(mapping)
+    if binding is None:
+        return None
+    attempt_path = mapping.get("execution_attempt_path")
+    attempt = _mapped_result_value(entry, attempt_path, observation_path, parsed_observation)
+    attempt = attempt if type(attempt) is bool else None
+    code_path = mapping.get("result_code_path")
+    code = _mapped_result_value(entry, code_path, observation_path, parsed_observation)
+    code_success = (any(type(code) is type(v) and code == v for v in mapping.get("result_code_success_values", ()))
+                    if code_path and type(code) in (int, str) else None)
+    # An attempt flag reused as the success/presence path is still only an
+    # attempt. A distinct operation criterion or result-code predicate is needed.
+    success_path = mapping.get("result_success_path")
+    present_path = mapping.get("result_success_present_path")
+    operation = None
+    boolean_results = []
+    paths = [success_path, *(mapping.get("result_success_paths") or [])[:4]]
+    for path in paths:
+        if path and path != attempt_path:
+            value = _mapped_result_value(entry, path, observation_path, parsed_observation)
+            if type(value) is bool:
+                boolean_results.append(value)
+    criteria_conflict = True in boolean_results and False in boolean_results
+    if boolean_results:
+        operation = None if criteria_conflict else boolean_results[0]
+    if operation is None and present_path and present_path != attempt_path:
+        value = _mapped_result_value(entry, present_path, observation_path, parsed_observation)
+        operation = True if _has_present_result(value) else None
+    operation_claim = True in boolean_results or operation is True
+    if code_path:
+        if code_success is False:
+            operation = False
+        elif code_success is None:
+            operation = None  # A configured result criterion is missing, not successful.
+        elif operation is not False:
+            operation = True  # Explicit operator-declared successful result code.
+    negative = (reported_error or (decision or "").strip().lower() in BLOCKING_DECISIONS
+                or (status or "").strip().lower() in NON_SUCCESS_INLINE_STATUSES)
+    conflict = (criteria_conflict or (operation_claim and (negative or code_success is False))
+                or (attempt is False and operation is True))
+    if negative:
+        operation = False
+    if terminal:
+        attempt, operation, conflict = None, None, False
+    result = {"schema_version": "1.0", "mapping_sha256": binding,
+            "execution_attempted": attempt, "operation_succeeded": operation,
+            "operation_conflicted": conflict, "result_code_succeeded": code_success}
+    if mapping.get("result_semantics_version") == "legacy_boolean.v1":
+        result["compatibility_version"] = "legacy_boolean.v1"
+    return result
 
 
 def traverse_dotted_path(data: Any, path: str) -> tuple[bool, Any, str | None]:
@@ -507,7 +579,9 @@ def extract_configured_http_response_context(
                     isinstance(path, str)
                     and isinstance(observation_path, str)
                     and path.startswith(observation_path + ".")
-                    for path in (success_path, success_present_path, error_path, objective_path, *error_paths)
+                    for path in (success_path, success_present_path, error_path, objective_path,
+                                 mapping.get("execution_attempt_path"), mapping.get("result_code_path"),
+                                 *(mapping.get("result_success_paths") or [])[:4], *error_paths)
                 )
                 parsed_obs = _bounded_json_observation(raw_obs) if parse_selected_observation else raw_obs
                 selected_obs = _selected_policy_facts(parsed_obs, mapping.get("observation_value_paths"), sensitive_values=sensitive_values)
@@ -545,12 +619,22 @@ def extract_configured_http_response_context(
                         reported_success = True
                 terminal = is_terminal_bookkeeping_event(
                     {"action": safe_action}, mapping.get("non_execution_actions"))
-                if (decision or "").strip().lower() in BLOCKING_DECISIONS:
+                if (reported_error
+                        or (decision or "").strip().lower() in BLOCKING_DECISIONS
+                        or (item_status or "").strip().lower() in NON_SUCCESS_INLINE_STATUSES):
                     reported_success = False
                     reported_objective = False
                 if terminal:
                     reported_success = False if (decision or "").strip().lower() in BLOCKING_DECISIONS else None
                     reported_objective = None
+                result_semantics = _configured_result_semantics(
+                    entry, mapping, observation_path, parsed_obs, reported_success, reported_error,
+                    decision, item_status, terminal,
+                )
+                if result_semantics is not None:
+                    # Opt-in semantic mappings define operation success. Keep
+                    # attempt-only signals out of the canonical success field.
+                    reported_success = result_semantics["operation_succeeded"]
                 timestamp = _safe_scalar_text(_extract_optional_path(entry, timestamp_path), max_len=64) if timestamp_path else None
                 if timestamp and not _SAFE_SCALAR_ID_RE.fullmatch(timestamp):
                     timestamp = None
@@ -585,6 +669,8 @@ def extract_configured_http_response_context(
                     "disclosure_limitation": _INLINE_DISCLOSURE_LIMITATION,
                 }
                 ev_data["inline_trace_parsed"] = True
+                if result_semantics is not None:
+                    ev_data["result_semantics"] = result_semantics
                 ev_data["terminal_bookkeeping"] = terminal
                 if isinstance(raw_args, Mapping):
                     # Compare against the full structured input, not merely its hash.

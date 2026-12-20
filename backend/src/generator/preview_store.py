@@ -1294,6 +1294,14 @@ class GeneratorPreviewStore:
             for code, info in bound_policy_revs.items()
             if code in selected_asi_codes
         }
+        # Reuse the original resolution mode. An Automatic effective scope is
+        # not an operator override and must retain all-policy change detection.
+        requested_scopes = {
+            code: result.asi_results[code].effective_scope
+            for code in selected_asi_codes
+            if result.asi_results[code].scope_selection_reason == "requested_scope"
+            and result.asi_results[code].effective_scope is not None
+        }
 
         current_snapshot = build_context_snapshot(
             target_id=result.target_id,
@@ -1301,6 +1309,7 @@ class GeneratorPreviewStore:
             application_contexts=application_contexts,
             policy_store=policy_store,
             policy_ids_by_asi=selected_policy_ids or None,
+            requested_scopes=requested_scopes or None,
         )
         if current_snapshot is None:
             raise PreviewStoreError(
@@ -1327,6 +1336,10 @@ class GeneratorPreviewStore:
                 status_code=409,
             )
 
+        if any(current_snapshot.policy_lookup_errors.get(code) for code in selected_asi_codes):
+            raise PreviewStoreError("preview_policy_revision_stale",
+                "Reviewed policy selection is no longer valid. Generate a fresh preview before saving.", status_code=409)
+
         for code, expected_id in selected_policy_ids.items():
             expected_rev = bound_policy_revs[code]["revision_sha256"]
             current_pol = current_snapshot.reviewed_policies.get(code)
@@ -1350,9 +1363,14 @@ class GeneratorPreviewStore:
                 application_contexts=application_contexts,
                 policy_store=policy_store,
                 policy_ids_by_asi=None,
+                requested_scopes=requested_scopes or None,
             )
             if unpinned_snapshot is not None:
                 for code in selected_asi_codes:
+                    lookup_error = unpinned_snapshot.policy_lookup_errors.get(code)
+                    if lookup_error not in (None, "multiple_reviewed_policies_ambiguous"):
+                        raise PreviewStoreError("preview_policy_revision_stale",
+                            "Reviewed policy selection is no longer valid. Generate a fresh preview before saving.", status_code=409)
                     expected_info = bound_policy_revs.get(code)
                     live_pol = unpinned_snapshot.reviewed_policies.get(code)
                     live_ambig = unpinned_snapshot.ambiguous_policy_candidates.get(code, ())

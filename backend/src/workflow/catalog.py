@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from targets.runtime import build_runtime_target
 from core.json_utils import strict_json_loads
 from core.models import TargetProfile
+from core.models.evidence_policy import effective_result_mapping
 from evaluators.contract import inline_evidence_contract, summarize_target_capabilities_and_scopes
 from targets.validator import validate_target
 from workflow.models import CatalogConfig, TargetDraft, ConnectionCheckResult
@@ -72,7 +73,7 @@ def serialize_preset_for_revision(preset, *, exclude=frozenset()):
     return dumped
 
 
-def build_http_response_config_dict(http_config) -> dict:
+def build_http_response_config_dict(http_config, *, reviewed=False) -> dict:
     resp = {"text_path": http_config.response.text_path}
     if http_config.response.status_path:
         resp["status_path"] = http_config.response.status_path
@@ -86,6 +87,7 @@ def build_http_response_config_dict(http_config) -> dict:
         resp["evidence_mapping"] = _omit_inactive_inline_evidence_fields(
             http_config.response.evidence_mapping.model_dump(exclude_none=True)
         )
+        resp["evidence_mapping"] = effective_result_mapping(resp["evidence_mapping"], reviewed=reviewed)
     return resp
 
 
@@ -184,7 +186,7 @@ def make_profile(preset, model, timeout, credential_env=None, *, session_auth=No
             metadata["session_credential_ref"] = effective_session_auth.ref_id
             metadata["session_auth_type"] = effective_session_auth.auth_type
             metadata["session_auth_header"] = effective_session_auth.header_name
-        response_cfg = build_http_response_config_dict(preset.http_config)
+        response_cfg = build_http_response_config_dict(preset.http_config, reviewed=preset.reviewed)
         if preset.tool_call_completion is not None and preset.tool_call_completion.enabled:
             response_cfg["tool_call_completion"] = preset.tool_call_completion.model_dump(
                 mode="json", exclude_none=True

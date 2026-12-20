@@ -14,6 +14,7 @@ from attack_modules import (
     build_default_attack_module_registry,
 )
 from core.cancellation import RunCancelledError
+from core.models.evidence_policy import describe_result_mapping, result_contract_blocker, simulator_authoritative
 from core.models import (
     EvaluationResult,
     EvaluationStatus,
@@ -219,6 +220,14 @@ class Runner:
             if isinstance(rp_meta, dict) and isinstance(rp_meta.get("evaluation_scope"), str):
                 declared_scope = rp_meta["evaluation_scope"].strip() or None
         if declared_scope is not None:
+            if simulator_authoritative(getattr(target, "evidence_trust_policy", None)):
+                result_blocker = result_contract_blocker(
+                    describe_result_mapping((target.interface.config.get("response") or {}).get("evidence_mapping")),
+                    declared_scope, **{key:semantic.trusted_context[key] for key in ("objective_kind", "required_evidence_kind") if key in semantic.trusted_context},
+                    independent_source_available=any(getattr(c, "_independent_verifier", False) is True for c in self._collectors))
+                if result_blocker:
+                    return EvaluationResult(status=EvaluationStatus.ERROR, reason=f"Evaluation configuration error: {result_blocker}.",
+                                            matched_rule_type="evaluator_configuration_error")
             scope_compat = assess_target_scope_compatibility(
                 declared_scope,
                 getattr(target, "capability_states", {}),
@@ -660,6 +669,7 @@ class Runner:
 
         binary_outcome = classify_case_outcome(
             internal_status=result.status.value,
+            matched_rule_type=result.matched_rule_type,
             response_text=(observed.response_text if observed is not None else None),
             response_complete=obs_complete,
             execution_status=("succeeded" if executed is not None and executed.success else "failed" if executed is not None else None),

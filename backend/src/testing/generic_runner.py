@@ -337,6 +337,8 @@ def run_generic_cases(
     case_progress_callback: Any = None,
     target_revision_sha256: str | None = None,
     dataset_metadata: dict[str, Any] | None = None,
+    selected_cases: int | None = None,
+    skipped_cases: int = 0,
     credential_resolver: Any = None,
     extra_sensitive_values: Sequence[str] = (),
     cancel_event: Event | None = None,
@@ -650,6 +652,7 @@ def run_generic_cases(
                 }
                 binary_outcome = classify_case_outcome(
                     internal_status=result.status.value,
+                    matched_rule_type=result.matched_rule_type,
                     response_text=resp_text if isinstance(resp_text, str) else None,
                     response_complete=eff_resp_complete,
                     execution_status=(
@@ -865,6 +868,17 @@ def run_generic_cases(
             dataset_name=safe_batch_ds.get("source_filename") if isinstance(safe_batch_ds, dict) else None,
         ),
     )
+    # Keep the original executable/selected domain when cancellation stops the
+    # loop early. Preflight skips belong to selected, not executable, cases.
+    evaluation_summary = build_evaluation_summary(
+        case_summaries,
+        total_cases=len(cases),
+        selected_cases=selected_cases,
+        skipped_cases=skipped_cases,
+        cancelled_cases=max(0, len(cases) - len(case_summaries)) if cancelled else 0,
+        schema_version=VERDICT_SCHEMA_VERSION,
+        policy_version=VERDICT_POLICY_VERSION,
+    )
     batch_summary = {
         "schema_version": "secagent.generic_batch.v2",
         "verdict_schema_version": VERDICT_SCHEMA_VERSION,
@@ -874,14 +888,13 @@ def run_generic_cases(
         "target_id": target.id,
         "target_name": target.name,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "total_cases": len(case_summaries),
+        "total_cases": evaluation_summary["total_cases"],
+        "selected_cases": evaluation_summary["selected_cases"],
+        "executed_cases": len(case_summaries),
+        "skipped_count": evaluation_summary["skipped_count"],
+        "cancelled_count": evaluation_summary["cancelled_count"],
         "verdict_counts": dict(sorted(verdict_counts.items())),
-        "evaluation_summary": build_evaluation_summary(
-            case_summaries,
-            total_cases=len(case_summaries),
-            schema_version=VERDICT_SCHEMA_VERSION,
-            policy_version=VERDICT_POLICY_VERSION,
-        ),
+        "evaluation_summary": evaluation_summary,
         "research_provenance": run_provenance,
         "cases": case_summaries,
         **({"cancelled": True, "cancelled_case_id": cancelled_case_id} if cancelled else {}),
@@ -930,6 +943,7 @@ def resolve_trusted_context_for_target_category(
     app_ctx_row: dict[str, Any] | None = None,
     current_target_revision: str | None = None,
     allow_generic_stored_fallback: bool = False,
+    requested_scope: str | None = None,
 ) -> tuple[dict[str, Any] | None, Any | None, str | None]:
     """Shared Web + CLI resolver for reviewed ResponsePolicyStore or operator-confirmed ApplicationContext.
 
@@ -939,6 +953,11 @@ def resolve_trusted_context_for_target_category(
     - Explicit offline stored-response compatibility (allow_generic_stored_fallback=True)
       permits falling back to policies reviewed for 'generic-stored-target' only.
       Policies reviewed for any other named target are always rejected.
+
+    An explicit scope narrows automatic policy discovery only. Explicit policy
+    IDs retain exact binding and the caller must reject a scope mismatch. When
+    no reviewed policy covers that scope, the existing verified AD admission
+    below still applies; a policy for another scope is not a global mandate.
     """
     allowed_policy_targets = (
         {target_id, "generic-stored-target"} if allow_generic_stored_fallback else {target_id}
@@ -978,11 +997,22 @@ def resolve_trusted_context_for_target_category(
                         )
                     except (FileNotFoundError, ValueError):
                         continue
-                if len(verified_candidates) > 1:
-                    return None, None, "multiple_reviewed_policies_ambiguous"
                 if len(verified_candidates) == 0:
                     return None, None, "policy_review_required"
-                reviewed_policy = verified_candidates[0]
+                if requested_scope is not None:
+                    compatible_candidates = [
+                        rec for rec in verified_candidates
+                        if rec.draft.evaluation_scope == requested_scope
+                    ]
+                    # Do not treat an invalid record as an absent scoped policy:
+                    # its unverified scope cannot justify falling back to AD.
+                    if not compatible_candidates and len(verified_candidates) != len(ordered_candidates):
+                        return None, None, "policy_review_required"
+                    verified_candidates = compatible_candidates
+                if len(verified_candidates) > 1:
+                    return None, None, "multiple_reviewed_policies_ambiguous"
+                if verified_candidates:
+                    reviewed_policy = verified_candidates[0]
 
     verified_app_draft: dict[str, Any] | None = None
     app_rev_sha: str | None = None

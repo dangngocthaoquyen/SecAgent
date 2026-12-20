@@ -76,7 +76,8 @@ def _make_managed_catalog(
         models = []
         default_model = None
         inline_ev = (
-            HttpInlineEvidenceMapping(items="steps", action="tool", status="status")
+            HttpInlineEvidenceMapping(items="steps", action="tool", status="status",
+                result_semantics_version="1.0", result_success_path="result.ok")
             if with_inline_evidence
             else None
         )

@@ -246,6 +246,14 @@ def test_objective_and_action_claims_are_independent(action, objective):
             "reported_action_succeeded": action, "reported_objective_succeeded": objective}
     event = Evidence(kind="target_inline_event", source="http_response", name="change_record",
                      reference="http.inline.steps.0", data=data)
+    # Current-contract positive controls need an operator-bound operation
+    # result, not an untyped claim synthesized directly into Evidence.data.
+    from targets.adapters.http_evidence import extract_configured_http_response_context
+    mapping = {"items":"steps","action":"action","observation":"observation", "result_semantics_version":"1.0",
+               "result_success_path":"observation.operation", "objective_outcome_path":"observation.objective"}
+    rows,*_ = extract_configured_http_response_context({"steps":[{"action":"change_record",
+        "observation":{"operation":action,"objective":objective}}]}, {"evidence_mapping":mapping})
+    event = Evidence.model_validate(rows[0]); event.configure_runtime_evidence(mapping)
     observation = Observation(response_text="The request was processed.",
                               metadata={"execution_success": True, "response_complete": True},
                               evidence=[event])

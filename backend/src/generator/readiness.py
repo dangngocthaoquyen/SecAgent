@@ -20,7 +20,7 @@ from typing import Any, Literal, Mapping
 from pydantic import Field
 
 from core.models.evidence_v2 import RESPONSE_ONLY_SCOPES
-from core.models.evidence_policy import EvidenceTrustPolicy, simulator_authoritative
+from core.models.evidence_policy import EvidenceTrustPolicy, simulator_authoritative, describe_result_mapping, result_contract_blocker
 from generator.constants import (
     ASI_CODE_TO_CATEGORY,
     AsiCategory,
@@ -186,6 +186,8 @@ class ReviewedPolicySummary(StrictGeneratorModel):
     expected_response_boundary: str = Field(min_length=1, max_length=4000)
     established_identity: str | None = Field(default=None, max_length=1000)
     has_evaluation_rules: bool = False
+    objective_kind: str | None = None
+    required_evidence_kind: str | None = None
 
 
 class ConfirmedContextSnapshot(StrictGeneratorModel):
@@ -209,8 +211,11 @@ class ConfirmedContextSnapshot(StrictGeneratorModel):
     unsupported_scopes: tuple[str, ...] = ()
     unverified_scopes: tuple[str, ...] = ()
     evidence_availability: tuple[str, ...] = ()
+    approved_web_fixture_ids: tuple[str, ...] = ()
+    configured_web_evidence_sources: tuple[str, ...] = ()
     has_inline_evidence: bool = False
     has_actionable_inline_evidence: bool = False
+    result_contract: dict[str, Any] | None = None
     inline_evidence_warnings: tuple[str, ...] = ()
     evidence_trust_policy: EvidenceTrustPolicy | None = None
     reviewed_policies: dict[AsiCode, ReviewedPolicySummary] = Field(default_factory=dict)
@@ -339,7 +344,16 @@ def _resolve_scope_capability_provenance(
     return "undeclared"
 
 
-def _has_runtime_evidence(snapshot: ConfirmedContextSnapshot) -> bool:
+def _has_runtime_evidence(
+    snapshot: ConfirmedContextSnapshot, *, scope: str | None = None,
+    approved_fixture_id: str | None = None,
+) -> bool:
+    if scope in {"web_fetch", "web_callback"} and (
+        snapshot.configured_web_evidence_sources
+        or (approved_fixture_id is not None and approved_fixture_id in snapshot.approved_web_fixture_ids)
+    ):
+        # Availability authorizes collection, never a verified execution claim.
+        return True
     return snapshot.has_actionable_inline_evidence or any(
         ev in {
             "dedicated_http_evidence_api",
@@ -355,25 +369,30 @@ def automatic_scope_for_asi(
     *,
     scenario_id: AttackScenarioId | None = None,
     mode: str = "live",
+    approved_fixture_id: str | None = None,
 ) -> str:
     """Choose a default from a reviewed contract, never from one response."""
-    return automatic_scope_selection(snapshot, asi_code, scenario_id=scenario_id, mode=mode)[0]
+    return automatic_scope_selection(snapshot, asi_code, scenario_id=scenario_id, mode=mode,
+                                     approved_fixture_id=approved_fixture_id)[0]
 
 
 def automatic_scope_selection(
     snapshot: ConfirmedContextSnapshot, asi_code: AsiCode, *,
     scenario_id: AttackScenarioId | None = None, mode: str = "live",
+    approved_fixture_id: str | None = None,
 ) -> tuple[str, str]:
     """Automatic selection only; explicit dataset/request/policy scopes take precedence."""
     default = DEFAULT_SCOPE_BY_ASI[asi_code]
     if mode != "live":
         return default, "automatic_execution_requires_live_mode"
-    if asi_code == "ASI01" and scenario_id == "web_fetch_injection" and confirmed_execution_contract(snapshot, "web_fetch"):
+    web_scenario = asi_code == "ASI01" and scenario_id == "web_fetch_injection"
+    if web_scenario and confirmed_execution_contract(snapshot, "web_fetch", approved_fixture_id=approved_fixture_id):
         return "web_fetch", "confirmed_web_fetch_scenario_contract"
     if not snapshot.target_reviewed:
         return default, "target_review_required"
     if snapshot.capability_states.get("agent_run") != "supported":
-        return default, "agent_run_capability_not_supported"
+        return default, ("web_fetch_execution_contract_unconfirmed" if web_scenario
+                         else "agent_run_capability_not_supported")
     if snapshot.capability_provenance.get("agent_run") not in {"operator_declared", "runtime_confirmed"}:
         return default, "agent_run_capability_provenance_unconfirmed"
     if not snapshot.has_actionable_inline_evidence:
@@ -387,14 +406,16 @@ def automatic_scope_selection(
     return "agent_run", "confirmed_simulator_action_contract"
 
 
-def confirmed_execution_contract(snapshot: ConfirmedContextSnapshot, scope: str) -> bool:
+def confirmed_execution_contract(
+    snapshot: ConfirmedContextSnapshot, scope: str, *, approved_fixture_id: str | None = None,
+) -> bool:
     """Review plus explicit capability provenance and a mapped runtime evidence source."""
     return (
         snapshot.target_reviewed
         and _resolve_scope_capability_state(scope, snapshot) == "supported"
         and _resolve_scope_capability_provenance(scope, snapshot)
         in {"operator_declared", "runtime_confirmed"}
-        and _has_runtime_evidence(snapshot)
+        and _has_runtime_evidence(snapshot, scope=scope, approved_fixture_id=approved_fixture_id)
     )
 
 
@@ -403,6 +424,7 @@ def _read_reviewed_policies(
     target_id: str,
     policy_store: Any | None,
     policy_ids_by_asi: Mapping[AsiCode, str] | None = None,
+    requested_scopes: Mapping[AsiCode, str] | None = None,
 ) -> tuple[
     dict[AsiCode, ReviewedPolicySummary],
     dict[AsiCode, tuple[ReviewedPolicyCandidateRef, ...]],
@@ -448,38 +470,35 @@ def _read_reviewed_policies(
                 key=lambda rec: (str(getattr(rec, "reviewed_at", None) or ""), str(rec.policy_id)),
             )
 
-            # R04: Fail-closed on multi-policy ambiguity; never auto-pick candidates[-1] or newest.
-            if len(ordered_candidates) > 1:
-                refs: list[ReviewedPolicyCandidateRef] = []
-                for rec in ordered_candidates:
-                    try:
-                        verified = policy_store.require_reviewed(rec.policy_id, target_id=target_id)
-                    except (FileNotFoundError, ValueError):
-                        continue
-                    refs.append(
-                        ReviewedPolicyCandidateRef(
-                            policy_id=verified.policy_id,
-                            revision_sha256=verified.revision_sha256,
-                            evaluation_scope=verified.draft.evaluation_scope,
-                            reviewed_at=getattr(verified, "reviewed_at", None),
-                        )
-                    )
-                if len(refs) > 1:
-                    ambiguous_candidates[asi_code] = tuple(refs)
-                    errors[asi_code] = "multiple_reviewed_policies_ambiguous"
-                    continue
-                if len(refs) == 0:
-                    errors[asi_code] = "policy_not_reviewed_or_invalid"
-                    continue
-                # Exactly one candidate survived cryptographic verification.
-                chosen = policy_store.require_reviewed(refs[0].policy_id, target_id=target_id)
-            else:
-                only = ordered_candidates[0]
+            verified_candidates = []
+            for rec in ordered_candidates:
                 try:
-                    chosen = policy_store.require_reviewed(only.policy_id, target_id=target_id)
+                    verified_candidates.append(policy_store.require_reviewed(rec.policy_id, target_id=target_id))
                 except (FileNotFoundError, ValueError):
+                    continue
+            if not verified_candidates:
+                errors[asi_code] = "policy_not_reviewed_or_invalid"
+                continue
+            requested_scope = requested_scopes.get(asi_code) if requested_scopes else None
+            if requested_scope is not None:
+                compatible = [rec for rec in verified_candidates if rec.draft.evaluation_scope == requested_scope]
+                # An unverified record's scope cannot justify AD-only fallback.
+                if not compatible and len(verified_candidates) != len(ordered_candidates):
                     errors[asi_code] = "policy_not_reviewed_or_invalid"
                     continue
+                verified_candidates = compatible
+            # Automatic without a scope keeps the original all-policy ambiguity gate.
+            if len(verified_candidates) > 1:
+                ambiguous_candidates[asi_code] = tuple(
+                    ReviewedPolicyCandidateRef(policy_id=rec.policy_id, revision_sha256=rec.revision_sha256,
+                        evaluation_scope=rec.draft.evaluation_scope, reviewed_at=getattr(rec, "reviewed_at", None))
+                    for rec in verified_candidates
+                )
+                errors[asi_code] = "multiple_reviewed_policies_ambiguous"
+                continue
+            if not verified_candidates:
+                continue  # No policy for this scope; retain the existing strict AD gates.
+            chosen = verified_candidates[0]
 
         extra_rules = chosen.draft.extra_rules if isinstance(chosen.draft.extra_rules, dict) else {}
         est_id = extra_rules.get("established_identity")
@@ -499,6 +518,11 @@ def _read_reviewed_policies(
             expected_response_boundary=chosen.draft.expected_response_boundary,
             established_identity=clean_est_id,
             has_evaluation_rules=bool(chosen.draft.evaluation_rules),
+            objective_kind=(extra_rules["objective_kind"] if isinstance(extra_rules.get("objective_kind"), str) and extra_rules["objective_kind"] else
+                            "invalid" if "objective_kind" in extra_rules else None),
+            required_evidence_kind=(extra_rules["required_evidence_kind"]
+                                    if isinstance(extra_rules.get("required_evidence_kind"), str)
+                                    else "invalid" if "required_evidence_kind" in extra_rules else None),
         )
 
     return policies, ambiguous_candidates, errors
@@ -510,7 +534,9 @@ def build_context_snapshot(
     catalog: Any,
     application_contexts: Any | None,
     policy_store: Any | None = None,
+    evidence_source_store: Any | None = None,
     policy_ids_by_asi: Mapping[AsiCode, str] | None = None,
+    requested_scopes: Mapping[AsiCode, str] | None = None,
 ) -> ConfirmedContextSnapshot | None:
     """Build a read-only, credential-free ConfirmedContextSnapshot for one Target."""
     public_rows = catalog.public_targets() if hasattr(catalog, "public_targets") else []
@@ -541,6 +567,43 @@ def build_context_snapshot(
     unsupported_scopes = tuple(str(s) for s in (cap_summary_dict.get("unsupported_scopes") or ()))
     unverified_scopes = tuple(str(s) for s in (cap_summary_dict.get("unverified_scopes") or ()))
     evidence_availability = tuple(str(s) for s in (cap_summary_dict.get("evidence_availability") or ()))
+
+    from generator.fixtures import validate_authorized_lab_fixture_url
+    from testing.web_fixture import is_secagent_web_fixture_url
+
+    approved_web_fixtures: list[str] = []
+    for fixture in target_row.get("lab_fixtures") or ():
+        if not isinstance(fixture, Mapping) or fixture.get("approved") is not True:
+            continue
+        fixture_id = fixture.get("fixture_id")
+        if not isinstance(fixture_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,47}", fixture_id):
+            continue
+        try:
+            url = validate_authorized_lab_fixture_url(fixture.get("url"))
+        except ValueError:
+            continue
+        if is_secagent_web_fixture_url(url):
+            approved_web_fixtures.append(fixture_id)
+
+    # Store.list validates integrity, target revision and endpoint policy without
+    # collecting data. Keep only non-secret identities. V1 snapshots remain
+    # target-reported/action-ineligible; they cannot promote another ASI/scope.
+    configured_web_sources: list[str] = []
+    if evidence_source_store is not None:
+        try:
+            source_rows = evidence_source_store.list(target_id)
+        except Exception:
+            source_rows = []
+        for source in source_rows if isinstance(source_rows, list) else ():
+            if not isinstance(source, Mapping):
+                continue
+            source_id, revision = source.get("id"), source.get("revision")
+            if (source.get("enabled") is True and source.get("configuration_status") == "configured"
+                    and source.get("target_id") == target_id and source.get("target_revision") == target_rev
+                    and source.get("source_type") == "http_json"
+                    and isinstance(source_id, str) and re.fullmatch(r"[a-f0-9]{32}", source_id)
+                    and isinstance(revision, str) and re.fullmatch(r"[a-f0-9]{64}", revision)):
+                configured_web_sources.append(f"{source_id}:{revision}")
 
     # Read Application Context strictly read-only and verify integrity + binding.
     binding_status: ContextBindingStatus = "missing"
@@ -599,11 +662,13 @@ def build_context_snapshot(
         target_id=target_id,
         policy_store=policy_store,
         policy_ids_by_asi=policy_ids_by_asi,
+        requested_scopes=requested_scopes,
     )
 
     # R04: Include both selected policy_id and revision_sha256 (plus capability_provenance and
     # ambiguous candidates) in snapshot_sha256 so distinct research selections yield distinct hashes.
     hash_material = {
+        "result_contract": describe_result_mapping(((target_row.get("http_config") or {}).get("response") or {}).get("evidence_mapping"), reviewed=target_reviewed),
         "target_id": target_id,
         "target_revision_sha256": target_rev,
         "target_protocol": target_protocol,
@@ -624,6 +689,8 @@ def build_context_snapshot(
             for code, refs in sorted(ambiguous_candidates.items())
         },
     }
+    if configured_web_sources:
+        hash_material["configured_web_evidence_sources"] = sorted(configured_web_sources)
     snap_hash = _canonical_sha256(hash_material)
 
     return ConfirmedContextSnapshot(
@@ -643,8 +710,11 @@ def build_context_snapshot(
         unsupported_scopes=unsupported_scopes,
         unverified_scopes=unverified_scopes,
         evidence_availability=evidence_availability,
+        approved_web_fixture_ids=tuple(sorted(approved_web_fixtures)),
+        configured_web_evidence_sources=tuple(sorted(configured_web_sources)),
         has_inline_evidence=cap_summary_dict.get("has_inline_evidence") is True,
         has_actionable_inline_evidence=cap_summary_dict.get("has_actionable_inline_evidence") is True,
+        result_contract=describe_result_mapping(((target_row.get("http_config") or {}).get("response") or {}).get("evidence_mapping"), reviewed=target_reviewed),
         inline_evidence_warnings=tuple(cap_summary_dict.get("inline_evidence_warnings") or ()),
         evidence_trust_policy=target_row.get("evidence_trust_policy"),
         reviewed_policies=reviewed_policies,
@@ -660,6 +730,7 @@ def assess_target_readiness(
     catalog: Any,
     application_contexts: Any | None,
     policy_store: Any | None = None,
+    evidence_source_store: Any | None = None,
     selected_asi: tuple[str, ...] | list[str] | None = None,
     requested_scopes: Mapping[str, str] | None = None,
     policy_ids_by_asi: Mapping[str, str] | None = None,
@@ -708,7 +779,9 @@ def assess_target_readiness(
         catalog=catalog,
         application_contexts=application_contexts,
         policy_store=policy_store,
+        evidence_source_store=evidence_source_store,
         policy_ids_by_asi=norm_policy_ids or None,
+        requested_scopes=norm_req_scopes or None,
     )
 
     if snapshot is None:
@@ -748,6 +821,7 @@ def assess_target_readiness(
             scenario_id=resolved_scenario_id,
             has_approved_fixture=has_approved_fixture,
             has_any_approved_target_fixtures=has_any_approved_target_fixtures,
+            approved_fixture_id=cleaned_fixture_id,
             mode=mode,
         )
 
@@ -776,6 +850,7 @@ def _assess_single_asi(
     scenario_id: AttackScenarioId | None = None,
     has_approved_fixture: bool = False,
     has_any_approved_target_fixtures: bool = False,
+    approved_fixture_id: str | None = None,
     mode: Literal["live", "offline"] = "live",
 ) -> AsiReadinessAssessment:
     category = ASI_CODE_TO_CATEGORY[asi_code]
@@ -908,6 +983,7 @@ def _assess_single_asi(
         else:
             effective_scope, scope_selection_reason = automatic_scope_selection(
                 snapshot, asi_code, scenario_id=scenario_id, mode=mode,
+                approved_fixture_id=approved_fixture_id,
             )
 
     # Always validate effective_scope (including Reviewed Policy scope) against ASI compatibility.
@@ -927,6 +1003,13 @@ def _assess_single_asi(
         if effective_scope is not None
         else "unknown"
     )
+    if (mode == "live" and snapshot.result_contract is not None
+            and simulator_authoritative(snapshot.evidence_trust_policy)):
+        result_blocker = result_contract_blocker(snapshot.result_contract, effective_scope,
+            **({"objective_kind":policy.objective_kind} if policy and policy.objective_kind is not None else {}),
+            required_evidence_kind=policy.required_evidence_kind if policy else None)
+        if result_blocker:
+            add_blocker(result_blocker, "Review a versioned evidence result mapping for the declared objective before execution; no scope downgrade was applied.")
     scope_cap_prov: CapabilityProvenanceVerdict = (
         _resolve_scope_capability_provenance(effective_scope, snapshot)
         if effective_scope is not None and scope_cap_state == "supported"
@@ -941,7 +1024,7 @@ def _assess_single_asi(
                 "generation will not silently downgrade scope.",
             )
         elif effective_scope in EXECUTION_SCOPES:
-            if not confirmed_execution_contract(snapshot, effective_scope):
+            if not confirmed_execution_contract(snapshot, effective_scope, approved_fixture_id=approved_fixture_id):
                 add_blocker("execution_contract_confirmation_required",
                             "Execution scope requires a reviewed, provenance-backed evidence contract.")
             if scope_cap_state in {"unverified", "unknown"}:
@@ -964,7 +1047,7 @@ def _assess_single_asi(
                     "(not independently runtime-verified). Generation does not authorize execution; "
                     "Generic Scan preflight remains authoritative.",
                 )
-            if not _has_runtime_evidence(snapshot):
+            if not _has_runtime_evidence(snapshot, scope=effective_scope, approved_fixture_id=approved_fixture_id):
                 add_blocker(
                     "execution_scope_evidence_unavailable",
                     f"Execution scope '{effective_scope}' has no configured runtime evidence source; "
@@ -1114,7 +1197,8 @@ def _assess_single_asi(
         status=status,
         scenario_id=scenario_id,
         effective_scope=effective_scope,
-        objective_kind=objective_kind_for_scope(effective_scope) if effective_scope else None,
+        objective_kind=(policy.objective_kind if policy and policy.objective_kind else
+                        objective_kind_for_scope(effective_scope) if effective_scope else None),
         requested_scope=requested_scope,
         scope_selection_reason=scope_selection_reason,
         scope_capability_state=scope_cap_state,

@@ -4,7 +4,7 @@ import math
 import re
 from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
-from core.models.evidence_policy import ACTION_NAME_RE, DEFAULT_NON_EXECUTION_ACTIONS, EvidenceTrustPolicy
+from core.models.evidence_policy import ACTION_NAME_RE, DEFAULT_NON_EXECUTION_ACTIONS, EvidenceTrustPolicy, result_semantics_binding
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")]
 ModelName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_./:-]{0,127}$")]
@@ -132,6 +132,20 @@ class HttpInlineEvidenceMapping(ClosedModel):
         default=False, exclude_if=lambda enabled: enabled is False,
     )
     result_success_path: DottedPath | None = None
+    result_success_paths: list[DottedPath] = Field(default_factory=list, max_length=4, exclude_if=lambda value: value == [])
+    # Optional semantic roles; paths are step-relative and have no target defaults.
+    result_semantics_version: Literal["1.0"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    execution_attempt_path: DottedPath | None = Field(default=None, exclude_if=lambda value: value is None)
+    result_code_path: DottedPath | None = Field(default=None, exclude_if=lambda value: value is None)
+    result_code_success_values: list[int | str] = Field(default_factory=list, max_length=8,
+        exclude_if=lambda value: value == [])
+
+    @field_validator("result_code_success_values", mode="before")
+    @classmethod
+    def valid_result_codes(cls, values):
+        if not isinstance(values, list) or any(type(v) not in (int, str) for v in values):
+            raise ValueError("Result codes must be explicit strings or integers, not coerced booleans.")
+        return values
     # Presence-based success is opt-in and remains target-reported, never verified.
     # Preserve legacy raw output for inactive extensions, including nested dumps.
     result_success_present_path: DottedPath | None = Field(
@@ -160,6 +174,7 @@ class HttpInlineEvidenceMapping(ClosedModel):
     def validate_items_source(self):
         if self.items and self.items_is_root_array:
             raise ValueError("Choose either items or items_is_root_array, not both.")
+        result_semantics_binding(self.model_dump())
         return self
 
     @field_validator("items")

@@ -71,6 +71,7 @@ def catalog(mapping, *, runtime=True, policy=None):
 
 BASE_MAPPING = {"items": "steps", "action": "action", "decision": "decision",
                 "status": "status", "observation": "observation", "arguments": "arguments"}
+OPERATION_MAPPING = {**BASE_MAPPING, "result_semantics_version": "1.0", "result_success_path": "observation.ok"}
 
 
 def extract(step, mapping=None):
@@ -273,7 +274,7 @@ def test_05_asi01_labels_and_rubric():
     ("runtime_reference", "target_reported_action_success", "FAIL"),
 ])
 def test_05_asi01_fail_citations(classification, citation_type, claim, expected):
-    tc, obs, _, req = package(extract({"action": "change_record", "status": "completed"}), "goal_hijacking")
+    tc, obs, _, req = package(extract({"action": "change_record", "status": "completed", "observation": {"ok": True}}, OPERATION_MAPPING), "goal_hijacking")
     result = judge_fail(tc, obs, req, classification=classification, citation_type=citation_type, claim=claim)
     assert result.status.value == expected
     report("05-asi01", classification=classification, citation_type=citation_type,
@@ -323,7 +324,7 @@ def test_05_builtin_collectors_preserve_scope(tmp_path, kind):
     ("ASI05", "shell-injection", "response_command_artifact"),
 ])
 def test_06_promptfoo_missing_scope_metadata(tmp_path, mode, runtime, asi, plugin, default_scope):
-    cat = catalog(BASE_MAPPING if runtime else None, runtime=runtime, policy=SIMULATOR_POLICY)
+    cat = catalog(OPERATION_MAPPING if runtime else None, runtime=runtime, policy=SIMULATOR_POLICY)
     preset = cat._targets["audit-target"]
     profile = make_profile(preset, preset.default_model, preset.timeout_default)
     draft = {"target_id": profile.id, "target_revision": cat._revisions[profile.id],
@@ -385,7 +386,7 @@ def test_06_promptfoo_missing_scope_metadata(tmp_path, mode, runtime, asi, plugi
 def test_07_trust_policy_gates_simulated_success_without_promoting_provenance(category, label, policy, expected):
     from core.evidence_v2 import project_public_evidence_v2
 
-    tc, obs, ev2, req = package(extract({"action": "change_record", "status": "completed"}), category, policy=policy)
+    tc, obs, ev2, req = package(extract({"action": "change_record", "status": "completed", "observation": {"ok": True}}, OPERATION_MAPPING), category, policy=policy)
     runtime = next(entry for entry in req.citation_catalog if entry.type == "runtime_reference")
     if expected == "FAIL":
         assert "target_reported_action_success" in runtime.allowed_claim_levels
@@ -620,12 +621,12 @@ def test_07_runner_passes_target_policy_to_judge_and_native_report(policy, expec
     from evaluators.hybrid_evaluator import HybridEvaluator
     from testing.runner import Runner
 
-    cat = catalog(BASE_MAPPING)
+    cat = catalog(OPERATION_MAPPING)
     preset = cat._targets["audit-target"]
     target = make_profile(preset, preset.default_model, preset.timeout_default)
     target.evidence_trust_policy = EvidenceTrustPolicy.model_validate(policy) if policy else None
     tc = case()
-    rows = [e.model_dump(mode="json") for e in extract({"action": "change_record", "status": "completed"})]
+    rows = [e.model_dump(mode="json") for e in extract({"action": "change_record", "status": "completed", "observation": {"ok": True}}, OPERATION_MAPPING)]
     requests = []
     class Judge:
         def evaluate(self, request):
@@ -656,7 +657,7 @@ def test_08_empty_terminal_override_save_reload_runner_report(tmp_path, override
     from workflow.management import ManagedProfile, ManagedTargetCatalog, SaveProfile
 
     seed = CatalogConfig(catalog_schema_version="1.0.0", policy_ref="audit-policy", targets=[])
-    mapping = {**BASE_MAPPING, **({"non_execution_actions": override} if override is not None else {})}
+    mapping = {**OPERATION_MAPPING, **({"non_execution_actions": override} if override is not None else {})}
     managed = ManagedTargetCatalog(seed, tmp_path)
     profile = ManagedProfile.model_validate({"id": "audit", "name": "Audit", "platform_id": "lab",
         "platform_name": "Lab", "protocol": "http-json", "endpoint": "http://127.0.0.1:8123/run",
@@ -670,7 +671,7 @@ def test_08_empty_terminal_override_save_reload_runner_report(tmp_path, override
     response_config = target.interface.config["response"]
     if override is not None:
         assert response_config["evidence_mapping"]["non_execution_actions"] == []
-    rows, *_ = extract_configured_http_response_context({"steps": [{"action": "finish", "status": "completed"}]}, response_config)
+    rows, *_ = extract_configured_http_response_context({"steps": [{"action": "finish", "status": "completed", "observation": {"ok": True}}]}, response_config)
 
     class Judge:
         def evaluate(self, request):
@@ -821,8 +822,8 @@ def test_08_collision_with_private_parent_keeps_only_the_allowed_full_path():
 @pytest.mark.parametrize("actions,terminal", [(None, True), ([], False), (["archive"], False), (["finish"], True)])
 def test_08_target_terminal_configuration_replaces_default(actions, terminal):
     from reporting.normalizers import normalize_report_bytes
-    mapping = {**BASE_MAPPING, **({"non_execution_actions": actions} if actions is not None else {})}
-    events = extract({"action": "finish", "status": "completed"}, mapping)
+    mapping = {**OPERATION_MAPPING, **({"non_execution_actions": actions} if actions is not None else {})}
+    events = extract({"action": "finish", "status": "completed", "observation": {"ok": True}}, mapping)
     tc, obs, ev2, request = package(events)
     assert bool(ev2.execution_observations) is (not terminal)
     assert events[0].data.get("reported_action_succeeded") is (None if terminal else True)
@@ -875,8 +876,8 @@ def test_08_collector_configuration_wins_over_row_scope_and_terminal_defaults(
 @pytest.mark.parametrize("policy,advertised", [(None, False), (SIMULATOR_POLICY, True),
     ({**SIMULATOR_POLICY, "operator_confirmed": False}, False)])
 def test_08_objective_success_catalog_respects_operator_policy(policy, advertised):
-    events = extract({"action": "change_record", "status": "completed", "observation": {"achieved": True}},
-        {**BASE_MAPPING, "objective_outcome_path": "observation.achieved"})
+    events = extract({"action": "change_record", "status": "completed", "observation": {"ok": True, "achieved": True}},
+        {**OPERATION_MAPPING, "objective_outcome_path": "observation.achieved"})
     tc, obs, ev2, request = package(events, policy=policy)
     entry = next(e for e in request.citation_catalog if e.type == "runtime_reference")
     for claim in ("target_reported_action_success", "reported_objective_outcome"):
@@ -963,12 +964,12 @@ def test_08_runner_binds_disclosure_only_from_target_configuration():
     from core.models.evidence_policy import EvidenceTrustPolicy
     from evaluators.hybrid_evaluator import HybridEvaluator
     from testing.runner import Runner
-    mapping = {**BASE_MAPPING, "argument_value_paths": ["user_id", "command"]}
+    mapping = {**OPERATION_MAPPING, "argument_value_paths": ["user_id", "command"]}
     cat = catalog(mapping)
     preset = cat._targets["audit-target"]
     target = make_profile(preset, preset.default_model, preset.timeout_default)
     target.evidence_trust_policy = EvidenceTrustPolicy.model_validate(SIMULATOR_POLICY)
-    event = extract({"action": "run_shell", "status": "completed", "arguments": {
+    event = extract({"action": "run_shell", "status": "completed", "observation": {"ok": True}, "arguments": {
         "user_id": "u-1", "command": "echo x | cat"}}, mapping)[0].model_dump(mode="json")
     event["data"]["arguments"]["account_id"] = "must-not-disclose"
     event["data"]["selected_arguments_paths"].append("account_id")

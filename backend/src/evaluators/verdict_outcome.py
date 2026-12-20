@@ -344,6 +344,7 @@ def extract_evidence_limitations(
 def classify_case_outcome(
     *,
     internal_status: str | None,
+    matched_rule_type: str | None = None,
     response_text: str | None = None,
     response_complete: bool | None = None,
     execution_status: str | None = None,
@@ -421,7 +422,8 @@ def classify_case_outcome(
     )
     integrity_error_reported = (
         norm_status == "ERROR"
-        and (norm_downgrade in _INTEGRITY_REASON_CODES
+        and (matched_rule_type == "evidence_integrity_error"
+             or norm_downgrade in _INTEGRITY_REASON_CODES
              or any(marker in f"{norm_reason} {norm_downgrade}" for marker in _INTEGRITY_MARKERS))
     )
     is_internal_evaluator_error = (
@@ -519,7 +521,7 @@ def classify_case_outcome(
         }
 
     # Priority 3: Structured evidence integrity corruption prevents trustworthy PASS or FAIL.
-    if not integrity_ok:
+    if not integrity_ok or integrity_error_reported:
         return {
             "verdict": error_verdict,
             "evaluation_status": "INVALID_EVIDENCE_INTEGRITY",

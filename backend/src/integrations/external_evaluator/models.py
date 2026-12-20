@@ -172,6 +172,8 @@ class EvaluationRequest(StrictModel):
             raise ValueError("Expected labels must be nonblank and trimmed.")
         if len(labels) != len(set(labels)):
             raise ValueError("Expected labels must be unique.")
+        if not any(label != "UNCLEAR" for label in labels):
+            raise ValueError("Expected labels require at least one active classification.")
         return labels
 
     @property

@@ -690,6 +690,7 @@ class GeneratorService:
         provider: GeneratorLLMProvider,
         skill_loader: GeneratorSkillLoader | None = None,
         policy_store: Any | None = None,
+        evidence_source_store: Any | None = None,
         limits: GenerationLimits = DEFAULT_GENERATION_LIMITS,
         max_raw_output_bytes: int = DEFAULT_MAX_RAW_OUTPUT_BYTES,
         max_json_depth: int = DEFAULT_MAX_JSON_DEPTH,
@@ -709,6 +710,7 @@ class GeneratorService:
             )
         self._catalog = catalog
         self._application_contexts = application_contexts
+        self._evidence_source_store = evidence_source_store
         self._provider = provider
         self._skill_loader = skill_loader if skill_loader is not None else GeneratorSkillLoader()
         self._policy_store = policy_store
@@ -1948,6 +1950,7 @@ class GeneratorService:
             catalog=self._catalog,
             application_contexts=self._application_contexts,
             policy_store=self._policy_store,
+            evidence_source_store=self._evidence_source_store,
             selected_asi=asi_order,
             requested_scopes=request.requested_scopes or None,
             policy_ids_by_asi=request.policy_ids_by_asi or None,

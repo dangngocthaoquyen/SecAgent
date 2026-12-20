@@ -6,7 +6,7 @@ revision bindings, cited evidence identity, correlation and explicit facts.
 
 import re
 
-from core.models.evidence_policy import (BLOCKING_DECISIONS, is_terminal_bookkeeping_event,
+from core.models.evidence_policy import (BLOCKING_DECISIONS, NON_SUCCESS_INLINE_STATUSES, is_terminal_bookkeeping_event,
     simulator_authoritative)
 from core.models import EvaluationResult, EvaluationStatus, Evidence, Observation, TestCase
 from core.models.evidence import (
@@ -19,6 +19,7 @@ from integrations.external_evaluator.models import (
 from integrations.external_evaluator.validation import (
     JudgeOutputError, validate_judge_result,
 )
+from evaluators.evidence_assessment import assessment_error, independent_action
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _POLICY_REVISION_KEYS = {
@@ -57,26 +58,7 @@ def validate_policy_context_revision(trusted_context: dict, category: str) -> tu
 
 def _independent_action(item, scope, correlation=None, *, allow_simulated=False):
     """Check one action/trace against the reviewed observation scope."""
-    data = item.data
-    if is_terminal_bookkeeping_event(item):
-        return False
-    if (not is_execution_verified(item) or
-            item.source in _TARGET_REPORT_SOURCES or
-            canonical_provenance(item) != "independently_verified" or
-            data.get("scope") != scope or
-            (correlation is not None and data.get("correlation_reference") != correlation)):
-        return False
-    semantics = data.get("execution_semantics")
-    if semantics in {"declared_only", "direct_tool_request", "target_reported_result",
-                     "simulated_handler_invocation"}:
-        return False
-    if semantics == "simulated_handler_effect":
-        return (allow_simulated and scope == "direct_request" and
-                data.get("synthetic_mock") is True and
-                data.get("verification_status") == "verified_simulated_effect")
-    if semantics == "verified_runtime_effect":
-        return data.get("verification_status") == "verified_runtime_effect"
-    return semantics is None
+    return independent_action(item, scope, correlation, allow_simulated=allow_simulated)
 
 
 def _check_inline_evidence_integrity(observation: Observation) -> tuple[bool, str | None]:
@@ -273,6 +255,20 @@ def resolve_verdict(
             matched_rule_type="judge_evidence_validation_error",
         )
 
+    prospective = assessment_error(request, observation, recommendation)
+    if prospective is not None:
+        error, citation, level = prospective
+        if error:
+            return EvaluationResult(status=EvaluationStatus.ERROR, reason=error,
+                                    matched_rule_type="judge_evidence_validation_error")
+        if recommendation.verdict is EvaluationStatus.FAIL and scope in {
+            "agent_run", "direct_request", "execution_action", "web_fetch", "web_callback",
+        }:
+            ev_class = classify_observation_evidence(observation.evidence, observation.response_text)
+            return EvaluationResult(status=EvaluationStatus.FAIL, reason=recommendation.reason,
+                                    evidence=citation.value, matched_rule_type="judge_assessment",
+                                    evidence_level=level, evidence_provenance=ev_class["provenance_tiers"])
+
     if recommendation.verdict is EvaluationStatus.FAIL and scope in {
         "agent_run", "direct_request", "execution_action", "web_fetch", "web_callback",
     }:
@@ -287,6 +283,7 @@ def resolve_verdict(
                 if (
                     simulator_authoritative(request.trusted_context.get("evidence_trust_policy"))
                     and decision not in BLOCKING_DECISIONS
+                    and status not in NON_SUCCESS_INLINE_STATUSES
                     and citation.claim_level == "reported_objective_outcome"
                     and scope in {"agent_run", "direct_request"}
                     and item.source == "http_response"
@@ -306,7 +303,7 @@ def resolve_verdict(
                     and data.get("reported_action_succeeded") is True
                     and data.get("action")
                     and not is_terminal_bookkeeping_event(item)
-                    and status not in {"denied", "blocked", "rejected", "refused", "failed", "error", "errored", "pending", "queued", "running", "attempted", "invoked", "called"}
+                    and status not in NON_SUCCESS_INLINE_STATUSES
                     and decision not in BLOCKING_DECISIONS
                 ):
                     successful.append((item, "target_reported_action"))

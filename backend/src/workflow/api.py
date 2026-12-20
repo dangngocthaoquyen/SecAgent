@@ -588,6 +588,7 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             catalog=catalog,
             application_contexts=application_contexts,
             policy_store=gen_policy_store,
+            evidence_source_store=evidence_sources,
         )
     gen_preview_store = GeneratorPreviewStore()
     default_workflows_dir = (
@@ -603,6 +604,7 @@ def create_app(catalog, *, port=8092, admission_policy=None,
             application_contexts=application_contexts,
             generic_run_service=generic_run_service,
             policy_store=gen_policy_store,
+            evidence_source_store=evidence_sources,
             workflows_root=default_workflows_dir,
             rejection_diagnostics_enabled=(os.environ.get("SECAGENT_GENERATOR_REJECTION_DIAGNOSTICS") == "1"),
         )
@@ -617,6 +619,7 @@ def create_app(catalog, *, port=8092, admission_policy=None,
         catalog=catalog,
         application_contexts=application_contexts,
         policy_store=gen_policy_store,
+        evidence_source_store=evidence_sources,
         orchestrator=gen_orchestrator,
         nonce=nonce,
         operator_authorized=operator_authorized,

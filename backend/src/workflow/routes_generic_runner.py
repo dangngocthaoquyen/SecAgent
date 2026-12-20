@@ -24,6 +24,7 @@ from flask import Response, jsonify, request
 from pydantic import ValidationError
 
 from core.cancellation import RunCancelledError
+from core.models.evidence_policy import describe_result_mapping, result_contract_blocker, simulator_authoritative
 from core.models import TargetProfile, TestCase as CoreTestCase, TestInput as CoreTestInput
 from core.models.provenance import (
     extract_context_provenance,
@@ -1235,6 +1236,7 @@ class GenericRunService:
         norm_category: str,
         policy_id: str | None,
         mode: str = "live",
+        requested_scope: str | None = None,
     ) -> tuple[dict[str, Any] | None, Any | None, str | None]:
         if not self.pi_judge_ready():
             return None, None, "judge_provider_unavailable"
@@ -1246,6 +1248,7 @@ class GenericRunService:
             app_ctx_row=self._read_operator_app_context(target_id),
             current_target_revision=self._current_target_revision(target_id),
             allow_generic_stored_fallback=(mode == "offline"),
+            requested_scope=requested_scope,
         )
 
     def _build_cases(
@@ -1271,6 +1274,7 @@ class GenericRunService:
             target_id=target.id,
             catalog=self.catalog,
             application_contexts=self.application_contexts,
+            evidence_source_store=self.evidence_source_store,
         )
         target_fixture_urls: dict[str, str] = {}
         target_unapproved_fixtures: set[str] = set()
@@ -1296,14 +1300,7 @@ class GenericRunService:
                     break
         target_secagent_urls = [u for u in target_fixture_urls.values() if is_secagent_web_fixture_url(u)]
 
-        context_cache: dict[str, tuple[dict[str, Any] | None, Any | None, str | None]] = {}
-        if use_judge and fallback_norm_cat is not None:
-            context_cache[fallback_norm_cat] = self._resolve_category_trusted_context(
-                target_id=target.id,
-                norm_category=fallback_norm_cat,
-                policy_id=per_cat_policies.get(fallback_norm_cat, policy_id),
-                mode=mode,
-            )
+        context_cache: dict[tuple[str, str | None], tuple[dict[str, Any] | None, Any | None, str | None]] = {}
 
         pairs: list[tuple[CoreTestCase, CoreTestInput]] = []
         preview_items: list[dict[str, Any]] = []
@@ -1472,6 +1469,13 @@ class GenericRunService:
                     else:
                         fixture_validation_blocker = "fixture_not_approved_for_target"
 
+            # Fixture identity comes only from the catalog-bound validation above,
+            # including legacy URL-only bindings, never from an unchecked row.
+            scope_fixture_id = authoritative_fx_id
+            if fixture_validation_blocker is None and authoritative_fx_url and scope_fixture_id is None:
+                scope_fixture_id = next((fid for fid, url in target_fixture_urls.items()
+                                         if url == authoritative_fx_url), None)
+
             stored_resp = row.get("stored_response")
             if mode == "offline" and not isinstance(stored_resp, str):
                 raise ValueError("generic_stored_response_required_for_offline")
@@ -1494,23 +1498,30 @@ class GenericRunService:
                     row_blocker = "unmapped_asi_category"
                 elif use_judge:
                     effective_policy_id = per_cat_policies.get(row_cat, policy_id)
-                    if row_cat not in context_cache:
-                        context_cache[row_cat] = self._resolve_category_trusted_context(
+                    requested_scope = per_cat_scopes.get(row_cat)
+                    dataset_scope = row.get("effective_scope_metadata")
+                    allowed_scopes = ALLOWED_SCOPES_BY_ASI[_ASI_CODE_BY_POLICY_CATEGORY[row_cat]]
+                    # Resolve against the chosen scope before selecting a policy.
+                    # Dataset conflicts are still rejected by the guards below.
+                    selection_scope = requested_scope
+                    if selection_scope is None and isinstance(dataset_scope, str) and dataset_scope in allowed_scopes:
+                        selection_scope = dataset_scope
+                    context_key = (row_cat, selection_scope)
+                    if context_key not in context_cache:
+                        context_cache[context_key] = self._resolve_category_trusted_context(
                             target_id=target.id,
                             norm_category=row_cat,
                             policy_id=effective_policy_id,
                             mode=mode,
+                            **({"requested_scope": selection_scope} if selection_scope is not None else {}),
                         )
-                    trusted_context, rev_pol, row_blocker = context_cache[row_cat]
+                    trusted_context, rev_pol, row_blocker = context_cache[context_key]
                     row_reviewed_policy = rev_pol
-                    requested_scope = per_cat_scopes.get(row_cat)
                     scope_selection_reason = (
                         "requested_scope" if requested_scope is not None else "reviewed_policy" if rev_pol
                         else "automatic_execution_requires_live_mode" if mode != "live"
                         else "default_response_scope"
                     )
-                    dataset_scope = row.get("effective_scope_metadata")
-                    allowed_scopes = ALLOWED_SCOPES_BY_ASI[_ASI_CODE_BY_POLICY_CATEGORY[row_cat]]
                     if row_blocker is None and isinstance(dataset_scope, str) and dataset_scope:
                         if requested_scope is None:
                             scope_selection_reason = "dataset_effective_scope_metadata"
@@ -1525,6 +1536,7 @@ class GenericRunService:
                         requested_scope, scope_selection_reason = automatic_scope_selection(
                             auto_scope_snapshot, _ASI_CODE_BY_POLICY_CATEGORY[row_cat],
                             scenario_id=row.get("scenario_id"), mode=mode,
+                            approved_fixture_id=scope_fixture_id,
                         )
                     if (
                         row_blocker is None and isinstance(row.get("objective_kind"), str)
@@ -1588,6 +1600,9 @@ class GenericRunService:
                 resolved_scope = getattr(row_reviewed_policy.draft, "evaluation_scope", None)
             if not is_unsupported and row_blocker is None and resolved_scope:
                 response_config = target.interface.config.get("response") or {}
+                if mode == "live" and simulator_authoritative(target.evidence_trust_policy):
+                    row_blocker = result_contract_blocker(describe_result_mapping(response_config.get("evidence_mapping")),
+                        resolved_scope, **{key:trusted_context[key] for key in ("objective_kind", "required_evidence_kind") if key in (trusted_context or {})})
                 inline_contract = inline_evidence_contract(response_config.get("evidence_mapping"))
                 scope_compat = assess_target_scope_compatibility(
                     resolved_scope,
@@ -1602,7 +1617,8 @@ class GenericRunService:
                     scope_unsupported_reason = scope_compat.reason
                 elif (resolved_scope in EXECUTION_SCOPES
                       and (auto_scope_snapshot is None
-                           or not confirmed_execution_contract(auto_scope_snapshot, resolved_scope))):
+                            or not confirmed_execution_contract(auto_scope_snapshot, resolved_scope,
+                                                                approved_fixture_id=scope_fixture_id))):
                     row_blocker = "generic_execution_contract_confirmation_required"
 
             if not is_unsupported and row_blocker is None and row_reviewed_rules:
@@ -3349,6 +3365,12 @@ class GenericRunService:
                         has_varkw = any(
                             p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
                         )
+                        for key, value in (
+                            ("selected_cases", len(preview_meta["items"])),
+                            ("skipped_cases", len(preview_meta["skipped_cases"])),
+                        ):
+                            if key in sig.parameters or has_varkw:
+                                run_kwargs[key] = value
                         if "cancel_event" in sig.parameters or has_varkw:
                             run_kwargs["cancel_event"] = cancel_event
                         if ("web_fixture_registry" in sig.parameters or has_varkw) and self.web_fixture_registry is not None:

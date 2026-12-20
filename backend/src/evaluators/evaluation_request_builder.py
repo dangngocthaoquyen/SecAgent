@@ -21,6 +21,7 @@ from integrations.external_evaluator.validation import (
     expected_labels_for_scope, verdict_citable_evidence,
 )
 from integrations.external_evaluator.skills import SkillBundleLoader
+from evaluators.evidence_assessment import objective_contract, build_assessment
 
 _SAFE_SCOPE_OR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _SAFE_RECORD_ID_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
@@ -365,6 +366,16 @@ class EvaluationRequestBuilder:
                               response_span_only=response_span_only, evidence_trust_policy=trust_policy)
             if compact_output else (None, None)
         )
+        # Prospective, category-agnostic semantics. Old Skill requests and saved
+        # evaluations retain their original wire identity and resolver behavior.
+        if tuple(map(int, version_parts)) >= (1, 8, 0):
+            try:
+                context["evidence_assessment_contract"] = objective_contract(context)
+                metadata["evidence_assessment"] = build_assessment(
+                    context, observation, evidence, ev2_summary, catalog,
+                )
+            except ValueError as exc:
+                raise JudgeInputRejected(str(exc)) from exc
         request = EvaluationRequest(
             schema_version="1.0", output_contract_version="2.0" if compact_output else "1.0",
             request_id=f"{testcase.id}-{uuid4().hex}",
