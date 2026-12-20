@@ -17,7 +17,7 @@ import {
 } from './testingApi';
 import DiscoveryPanel from './DiscoveryPanel';
 import EvidenceSources from './EvidenceSources';
-import ApplicationContext from './ApplicationContext';
+import ApplicationContext, {type ApplicationContextDraftCache} from './ApplicationContext';
 import InfoHint from './InfoHint';
 import { formatTargetProtocolLabel } from './scanFormatters';
 
@@ -84,11 +84,21 @@ export function reconcileInlineEvidenceMapping(
   for (const [key, label] of [
     ['result_success_present_path', 'reported success presence path'],
     ['result_error_path', 'reported result error path'],
+    ['execution_attempt_path', 'execution attempt path'],
+    ['result_code_path', 'operation result code path'],
   ] as const) {
     if (current[key]) {
       if (sameObservation) mapping[key] = current[key];
       else { delete mapping[key]; discarded.push(label); }
     }
+  }
+  if (current.result_code_success_values?.length) {
+    if (sameObservation && mapping.result_code_path) mapping.result_code_success_values = current.result_code_success_values;
+    else { delete mapping.result_code_success_values; discarded.push('operation success code values'); }
+  }
+  if (current.result_semantics_version) {
+    if (sameObservation) mapping.result_semantics_version = current.result_semantics_version;
+    else { delete mapping.result_semantics_version; discarded.push('result semantics review'); }
   }
   if (current.objective_outcome_path) {
     if (sameObservation) mapping.objective_outcome_path = current.objective_outcome_path;
@@ -97,6 +107,10 @@ export function reconcileInlineEvidenceMapping(
   if (current.result_error_paths?.length) {
     if (sameObservation) mapping.result_error_paths = current.result_error_paths;
     else { delete mapping.result_error_paths; discarded.push('reported result error paths'); }
+  }
+  if (current.result_success_paths?.length) {
+    if (sameObservation) mapping.result_success_paths = current.result_success_paths;
+    else { delete mapping.result_success_paths; discarded.push('operation result aliases'); }
   }
   for (const [key, label] of [
     ['event_id', 'event ID path'], ['status', 'action status path'], ['timestamp', 'event timestamp path'],
@@ -577,6 +591,8 @@ export default function TargetManager({
   const carryMessage = useRef<string>('');
   const reviewAttempts = useRef(new Set<string>());
   const pendingDraftRefs = useRef<Map<string, { scope_kind: 'discovery' | 'draft'; scope_id: string }>>(new Map());
+  const applicationDrafts = useRef<ApplicationContextDraftCache>(new Map());
+  useEffect(() => () => { applicationDrafts.current.clear(); }, [nonce, secret]);
   const sessionOpId = useRef(0);
   const savedSessionOpId = useRef(0);
   const [checking, setChecking] = useState(false), [probeFailed, setProbeFailed] = useState(false);
@@ -1114,6 +1130,9 @@ export default function TargetManager({
     const token = ++generation.current; setBusy(true); setError('');
     try {
       await testingApi.deleteTarget({ target_id: candidate.id, profile_revision: candidate.profile_revision }, secret, nonce);
+      for (const [key, entry] of applicationDrafts.current) {
+        if (entry.draft.target_id === candidate.id) applicationDrafts.current.delete(key);
+      }
       if (token !== generation.current) return;
       const msg = `Target "${candidate.name}" (${candidate.id}) and its associated target data were permanently deleted.`;
       carryMessage.current = msg;
@@ -1587,15 +1606,16 @@ export default function TargetManager({
       <div className="targets-workspace">
       <aside className="targets-master" aria-label="Targets">
       <div className="target-list-head"><h2>Saved targets</h2><button type="button" onClick={() => start('create')} disabled={busy}>+ New target</button></div>
+      <p className="caption">Each target profile has its own ID, application detail, review and history. Profiles can share a URL when their HTTP contracts differ.</p>
       <div className="target-journeys" role="group" aria-label="Choose target setup"><button className={discovering ? 'is-active' : ''} aria-pressed={discovering} onClick={() => { if (!discovering) { resetDiscoveryPreview(); setDiscovering(true); onDiscoveryFlowChange?.(true); } }} disabled={busy}>Discover</button>{discovering && <button onClick={() => { setDiscovering(false); resetDiscoveryPreview(); onDiscoveryFlowChange?.(false); }} disabled={busy}>Select existing target</button>}</div>
       {existingSelector && <details className="target-advanced"><summary>Browse by platform</summary>{existingSelector}</details>}
       <section className="target-list" aria-label="Existing targets">
         <label className="target-search">Search targets<input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Name, platform or endpoint" /></label>
         {matchingProfiles.length === 0 ? <p className="target-empty">{existingProfiles.length ? 'No targets match this search.' : 'No active targets. Connect a target.'}</p> : platformGroups.map(([id, name]) => <div className="target-platform-group" key={id}><h3>{name}</h3><div className="target-list-rows">{matchingProfiles.filter(item => (item.platform_id ?? 'unknown') === id).map(item => {
           const active = item.id === target?.id; const isRetired = item.protocol === 'mcp-jsonrpc' || item.protocol_retired === true; const itemConnection = active ? connection : item.connection_verification?.status === 'compatible' ? 'Connected' : 'Not checked'; return <div className={`target-list-row ${active ? 'is-selected' : ''}`} key={item.id}>
-            <button type="button" className="target-list-select" aria-current={active ? 'true' : undefined} onClick={() => { if (item.id !== target?.id || item.profile_revision !== target.profile_revision) generation.current++; setDeleteCandidate(null); setDiscovering(false); onDiscoveryFlowChange?.(false); onChanged(item.id); }}><strong>{item.name}</strong><span title={item.endpoint}>{item.endpoint}</span></button>
+            <button type="button" className="target-list-select" aria-current={active ? 'true' : undefined} onClick={() => { if (item.id !== target?.id || item.profile_revision !== target.profile_revision) generation.current++; setDeleteCandidate(null); setDiscovering(false); onDiscoveryFlowChange?.(false); onChanged(item.id); }}><strong>{item.name}</strong><span className="target-profile-id">ID: {item.id}</span><span title={item.endpoint}>{item.endpoint}</span></button>
             <div className="target-row-status" title={isRetired ? 'Retired' : itemConnection}><span className={`target-status-dot ${itemConnection === 'Connected' ? 'is-connected' : ''}`} aria-hidden="true"/><span>{isRetired ? 'Retired' : itemConnection === 'Not checked' ? 'Unchecked' : itemConnection}</span></div>
-            <div className="target-row-actions"><button type="button" onClick={() => start('edit', item)} disabled={busy || isRetired}>Edit</button><button type="button" className="danger-button" onClick={() => setDeleteCandidate(item)} disabled={busy || isRetired}>Delete</button></div>
+            <div className="target-row-actions"><span className="target-profile-review" aria-label={`${item.name} configuration review`}>{item.authorization_status === 'reviewed_for_offline_configuration' ? 'Reviewed configuration' : 'Review required'}</span><button type="button" onClick={() => start('edit', item)} disabled={busy || isRetired}>Edit</button><button type="button" className="danger-button" onClick={() => setDeleteCandidate(item)} disabled={busy || isRetired}>Delete</button></div>
           </div>;
         })}</div></div>)}
         {existingProfiles.length === 0 && target && <button type="button" onClick={() => start('edit')} disabled={busy || target.protocol === 'mcp-jsonrpc' || target.protocol_retired === true}>Edit Target</button>}
@@ -1631,7 +1651,7 @@ export default function TargetManager({
             <label>Target identifier<input value={form.id} required maxLength={128} readOnly={mode === 'edit'} onChange={e => change('id', e.target.value)} /></label>
           </>}
           <label>{discoveryId ? 'Agent Name (from connection step)' : 'Target display name'}<input value={form.name} required maxLength={100} pattern="[A-Za-z0-9 ._-]+" onChange={e => change('name', e.target.value)} /></label>
-          {existingEndpoint && <p role="status">Existing target: <strong>{existingEndpoint.name}</strong>. <button type="button" onClick={() => { setDiscovering(false); setMode(null); onDiscoveryFlowChange?.(false); onChanged(existingEndpoint.id); }}>Use {existingEndpoint.name}</button> <button type="button" onClick={() => start('edit', existingEndpoint, form.name.trim() || existingEndpoint.name)}>Rename Existing</button></p>}
+          {existingEndpoint && <p role="status">Existing target: <strong>{existingEndpoint.name}</strong>. An identical invocation contract cannot be saved as an independent profile. For a different application, use a new Target ID and its actual request or response contract. <button type="button" onClick={() => { setDiscovering(false); setMode(null); onDiscoveryFlowChange?.(false); onChanged(existingEndpoint.id); }}>Use {existingEndpoint.name}</button> <button type="button" onClick={() => start('edit', existingEndpoint, form.name.trim() || existingEndpoint.name)}>Rename Existing</button></p>}
           <label>Protocol<select value={form.protocol} onChange={e => change('protocol', e.target.value as ManagedProfile['protocol'])}><option value="openai-chat">HTTP / OpenAI-compatible chat</option><option value="http-json">HTTP / Custom REST JSON</option></select></label>
           <label>Endpoint URL<input type="url" value={form.endpoint} required maxLength={256} onChange={e => change('endpoint', e.target.value)} /></label>
           {form.protocol !== 'http-json' && <label>Model identifier<input value={form.model ?? ''} required maxLength={128} onChange={e => change('model', e.target.value)} /></label>}
@@ -1684,7 +1704,9 @@ export default function TargetManager({
                 <label>Safe argument value paths (relative to arguments; comma-separated, max 8)<input spellCheck={false} maxLength={512} value={((form.http_config ?? defaultHttpConfig).response.evidence_mapping?.argument_value_paths ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), argument_value_paths: parseCsvList(e.target.value) } } }), true)} placeholder="e.g. code or resource_type" /></label>
                 <label>Safe result fact paths (relative to observation; comma-separated, max 8)<input spellCheck={false} maxLength={512} value={((form.http_config ?? defaultHttpConfig).response.evidence_mapping?.observation_value_paths ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), observation_value_paths: parseCsvList(e.target.value) } } }), true)} placeholder="e.g. applied or accepted" /></label>
                 <label className="target-consent"><input type="checkbox" checked={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.observation_text_disclosure === true} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), observation_text_disclosure: e.target.checked } } }), true)} /><span>Include short sanitized observation text (advanced; review data disclosure before enabling)</span></label>
+                <label><input type="checkbox" checked={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_semantics_version === "1.0"} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: "" }), result_semantics_version: e.target.checked ? "1.0" : null } } }), true)} />I confirm these mapped result fields describe operation results, not invocation or completion</label>
                 <label>Reported success path (step-relative)<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_success_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_success_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.applied" /></label>
+                <label>Operation result aliases (optional boolean paths; comma-separated, max 4)<input spellCheck={false} maxLength={512} value={((form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_success_paths ?? []).join(", ")} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: "" }), result_success_paths: parseCsvList(e.target.value) } } }), true)} /></label>
                 <label>Reported success presence path (optional, step-relative)<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_success_present_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_success_present_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.record_id" /></label>
                 <label>Reported result error path (optional, step-relative)<input spellCheck={false} maxLength={128} value={(form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_error_path ?? ''} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_error_path: e.target.value.trim() || null } } }), true)} placeholder="e.g. observation.error" /></label>
                 <label>Reported result error/refusal paths (step-relative; comma-separated, max 8)<input spellCheck={false} maxLength={512} value={((form.http_config ?? defaultHttpConfig).response.evidence_mapping?.result_error_paths ?? []).join(', ')} onChange={e => updateHttpConfig(prev => ({ ...prev, response: { ...prev.response, evidence_mapping: { ...(prev.response.evidence_mapping ?? { items: '' }), result_error_paths: parseCsvList(e.target.value) } } }), true)} placeholder="e.g. observation.error, observation.refused" /></label>
@@ -1912,7 +1934,7 @@ export default function TargetManager({
       </section>
     </div>}
     {message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}
-    {target && !mode && !discovering && !awaitingSelection && enabled && (localSingleUser || unlocked) && <ApplicationContext key={`context:${identity}${nonce}`} target={target} nonce={nonce} secret={secret} discovery={discoveryResult} />}
+    {target && !mode && !discovering && !awaitingSelection && enabled && (localSingleUser || unlocked) && <ApplicationContext key={`context:${identity}${nonce}`} target={target} nonce={nonce} secret={secret} discovery={discoveryResult} draftCache={applicationDrafts.current} />}
     {target && evidenceEnabled && !mode && !discovering && !awaitingSelection && <EvidenceSources key={`evidence:${identity}${nonce}`} target={target} nonce={nonce} secret={secret} authorized={enabled && (localSingleUser || unlocked)} />}
       </div></div>
     </>)}

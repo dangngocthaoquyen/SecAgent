@@ -15,6 +15,11 @@ export type HttpInlineEvidenceMapping = {
   observation_value_paths?: string[];
   observation_text_disclosure?: boolean;
   result_success_path?: string|null;
+  result_success_paths?: string[];
+  result_semantics_version?: '1.0'|null;
+  execution_attempt_path?: string|null;
+  result_code_path?: string|null;
+  result_code_success_values?: (number|string)[];
   result_success_present_path?: string|null;
   result_error_path?: string|null;
   result_error_paths?: string[];
