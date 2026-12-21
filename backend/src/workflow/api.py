@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import secrets
 import re
-import subprocess
 import sys
 
 from flask import Flask, Response, jsonify, request
@@ -32,8 +31,7 @@ from workflow.response_policies import ResponsePolicyStore
 from workflow.routes_generic_runner import GenericRunService, register_generic_runner_routes
 from testing.web_fixture import WebFetchFixtureRegistry, parse_web_fixture_path
 from workflow.target_locks import TargetExecutionLockRegistry
-from workflow.routes_targets import (DiscoveryProbeRequest, LocalProbeRequest,
-    register_target_routes)
+from workflow.routes_targets import register_target_routes
 from generator.api_routes import (
     GENERATOR_EXACT_ROUTES,
     GENERATOR_REGEX_ROUTES,
@@ -723,7 +721,7 @@ def main(argv=None):
     except LiveJudgeConfigurationError as error:
         print(f'Judge preflight failed: {error}', file=sys.stderr)
         return 2
-    except (CatalogError,ValueError,OSError,ValidationError,RuntimeError,subprocess.TimeoutExpired):
+    except (CatalogError,ValueError,OSError,ValidationError,RuntimeError):
         print('Invalid operator catalog or admission policy.', file=sys.stderr)
         return 2
     app.run(host="127.0.0.1", port=args.port, debug=False, use_reloader=False)

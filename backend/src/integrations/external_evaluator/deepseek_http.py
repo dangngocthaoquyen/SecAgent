@@ -1,6 +1,6 @@
-"""Standalone HTTP assessment of supplied records; not wired into execution workflows.
+"""DeepSeek HTTP semantic Judge provider used by SecAgent evaluation workflows.
 
-No tools, discovery, provider fallback or retries. Legacy Judge request/result
+No tools, discovery, provider fallback or retries. Judge request/result
 contracts and validators remain authoritative. Remote disclosure is opt-in and
 bounded independently of any caller's budget. Credentials are never config data.
 """
@@ -28,7 +28,7 @@ from integrations.external_evaluator.validation import JudgeOutputError, parse_j
 
 
 class DeepSeekJudgeConfig(BaseModel):
-    """Non-secret, server-owned configuration for standalone recorded-data review.
+    """Non-secret, server-owned configuration for the DeepSeek HTTP Judge provider.
 
     The endpoint/model list follows the repository's existing DeepSeek profiles;
     this is not a general OpenAI-compatible endpoint selector.
