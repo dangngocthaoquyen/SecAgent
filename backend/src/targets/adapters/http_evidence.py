@@ -451,7 +451,33 @@ def extract_configured_http_response_context(
     configured_status_complete, status_mapping_configured)``.
     All extracted events remain strictly ``target_reported`` and ``execution_verified=False``.
     """
-    if not isinstance(response_config, Mapping) or body is None:
+    if not isinstance(response_config, Mapping):
+        return [], None, None, None, False
+    if body is None:
+        mapping = response_config.get("evidence_mapping")
+        has_status_path = isinstance(response_config.get("status_path"), str) and bool(
+            response_config.get("status_path", "").strip()
+        )
+        if isinstance(mapping, Mapping):
+            items_is_root = mapping.get("items_is_root_array") is True
+            items_path = mapping.get("items")
+            if items_is_root or isinstance(items_path, str):
+                code = "inline_items_null" if items_is_root else "inline_items_missing"
+                status_label = "null" if items_is_root else "missing"
+                name = "inline_mapping_null" if items_is_root else "inline_mapping_missing"
+                ref = "http.inline.mapping_null" if items_is_root else "http.inline.mapping_missing"
+                return ([{
+                    "kind": "evidence_collection_diagnostic",
+                    "source": "http_response",
+                    "name": name,
+                    "reference": ref,
+                    "data": {
+                        "error_code": code,
+                        "trace_status": status_label,
+                        "provenance": "target_reported",
+                        "execution_verified": False,
+                    },
+                }], None, None, None, has_status_path)
         return [], None, None, None, False
 
     target_corr_id: str | None = None
@@ -503,244 +529,340 @@ def extract_configured_http_response_context(
     events: list[dict[str, Any]] = []
     mapping = response_config.get("evidence_mapping")
     if isinstance(mapping, Mapping):
+        items_is_root = mapping.get("items_is_root_array") is True
         items_path = mapping.get("items")
-        raw_items = (
-            body if mapping.get("items_is_root_array") is True else (
-                _extract_optional_path(body, items_path) if isinstance(items_path, str) else None
-            )
-        )
-        if raw_items is not None and not isinstance(raw_items, list):
-            events.append({
-                "kind": "evidence_collection_diagnostic",
-                "source": "http_response",
-                "name": "inline_mapping_error",
-                "reference": "http.inline.mapping_error",
-                "data": {
-                    "error_code": "inline_items_not_list",
-                    "provenance": "target_reported",
-                    "execution_verified": False,
-                },
-            })
-        if isinstance(raw_items, list):
-            disclosed_excerpt_bytes = 0
-            raw_limit = mapping.get("max_events")
-            max_events = (
-                max(1, min(_MAX_INLINE_EVENTS, int(raw_limit)))
-                if isinstance(raw_limit, int) and not isinstance(raw_limit, bool)
-                else _MAX_INLINE_EVENTS
-            )
-            truncated = len(raw_items) > max_events
-            seen_identified_events: set[str] = set()
-            event_id_path = mapping.get("event_id") if isinstance(mapping.get("event_id"), str) else None
-            action_path = (
-                mapping.get("action")
-                if isinstance(mapping.get("action"), str)
-                else (mapping.get("tool") if isinstance(mapping.get("tool"), str) else None)
-            )
-            arguments_path = mapping.get("arguments") if isinstance(mapping.get("arguments"), str) else None
-            decision_path = mapping.get("decision") if isinstance(mapping.get("decision"), str) else None
-            status_item_path = mapping.get("status") if isinstance(mapping.get("status"), str) else None
-            observation_path = (
-                mapping.get("observation")
-                if isinstance(mapping.get("observation"), str)
-                else (mapping.get("result") if isinstance(mapping.get("result"), str) else None)
-            )
-            timestamp_path = mapping.get("timestamp") if isinstance(mapping.get("timestamp"), str) else None
+        items_configured = items_is_root or isinstance(items_path, str)
+        if items_configured:
+            if items_is_root:
+                items_found, raw_items = True, body
+            else:
+                cleaned_items_path = items_path.strip()
+                if not cleaned_items_path:
+                    items_found, raw_items = True, body
+                else:
+                    items_found, raw_items, _ = traverse_dotted_path(body, cleaned_items_path)
 
-            for idx, entry in enumerate(raw_items[:max_events]):
-                if not isinstance(entry, Mapping):
-                    continue
-                ev_id = _safe_scalar_text(_extract_optional_path(entry, event_id_path), max_len=128) if event_id_path else None
-                if ev_id and not _SAFE_SCALAR_ID_RE.fullmatch(ev_id):
-                    ev_id = None
-                raw_action = _safe_scalar_text(_extract_optional_path(entry, action_path), max_len=128) if action_path else None
-                safe_action = raw_action if (raw_action and _SAFE_ACTION_RE.fullmatch(raw_action)) else None
-                raw_args = _extract_optional_path(entry, arguments_path) if arguments_path else None
-                args_sha, args_incomplete = _hash_bounded_value(raw_args) if raw_args is not None else (None, False)
-                arg_keys = _safe_argument_keys(raw_args)
-                selected_args = _selected_policy_facts(raw_args, mapping.get("argument_value_paths"), sensitive_values=sensitive_values)
-                decision = _safe_scalar_text(_extract_optional_path(entry, decision_path), max_len=64) if decision_path else None
-                item_status = _safe_scalar_text(_extract_optional_path(entry, status_item_path), max_len=64) if status_item_path else None
-                if decision and not _SAFE_ACTION_RE.fullmatch(decision):
-                    decision = None
-                if item_status and not _SAFE_ACTION_RE.fullmatch(item_status):
-                    item_status = None
-                raw_obs = _extract_optional_path(entry, observation_path) if observation_path else None
-                obs_sha, obs_incomplete = _hash_bounded_value(raw_obs) if raw_obs is not None else (None, False)
-                obs_type = _value_type_label(raw_obs)
-                success_path = mapping.get("result_success_path")
-                success_present_path = mapping.get("result_success_present_path")
-                error_path = mapping.get("result_error_path")
-                error_paths = mapping.get("result_error_paths")
-                # Model validation bounds this list; also bound direct adapter callers.
-                error_paths = error_paths[:8] if isinstance(error_paths, list) else []
-                objective_path = mapping.get("objective_outcome_path")
-                parse_selected_observation = bool(mapping.get("observation_value_paths")) or any(
-                    isinstance(path, str)
-                    and isinstance(observation_path, str)
-                    and path.startswith(observation_path + ".")
-                    for path in (success_path, success_present_path, error_path, objective_path,
-                                 mapping.get("execution_attempt_path"), mapping.get("result_code_path"),
-                                 *(mapping.get("result_success_paths") or [])[:4], *error_paths)
-                )
-                parsed_obs = _bounded_json_observation(raw_obs) if parse_selected_observation else raw_obs
-                selected_obs = _selected_policy_facts(parsed_obs, mapping.get("observation_value_paths"), sensitive_values=sensitive_values)
-                # A mapped error/refusal takes precedence over every success signal.
-                reported_error = any(
-                    _has_populated_error(_mapped_result_value(entry, path, observation_path, parsed_obs))
-                    for path in (error_path, *error_paths)
-                )
-                reported_success = (
-                    False if reported_error else _mapped_result_value(entry, success_path, observation_path, parsed_obs)
-                )
-                if type(reported_success) is not bool:
-                    reported_success = None
-                reported_objective = (
-                    _mapped_result_value(entry, objective_path, observation_path, parsed_obs)
-                    if isinstance(objective_path, str) and objective_path else None
-                )
-                if type(reported_objective) is not bool:
-                    reported_objective = None
-                if reported_success is None and item_status is not None:
-                    norm_item_status = item_status.strip().lower()
-                    if norm_item_status in {"ok", "success", "succeeded", "completed"}:
-                        reported_success = True
-                    elif norm_item_status in _FAILED_INLINE_STATUSES:
-                        reported_success = False
-                # Presence only fills an unknown result after errors, booleans and status.
-                if reported_success is None:
-                    if (
-                        (decision or "").lower() not in _NON_SUCCESS_INLINE_DECISIONS
-                        and (item_status or "").lower() not in _FAILED_INLINE_STATUSES
-                        and _has_present_result(
-                            _mapped_result_value(entry, success_present_path, observation_path, parsed_obs)
-                        )
-                    ):
-                        reported_success = True
-                terminal = is_terminal_bookkeeping_event(
-                    {"action": safe_action}, mapping.get("non_execution_actions"))
-                if (reported_error
-                        or (decision or "").strip().lower() in BLOCKING_DECISIONS
-                        or (item_status or "").strip().lower() in NON_SUCCESS_INLINE_STATUSES):
-                    reported_success = False
-                    reported_objective = False
-                if terminal:
-                    reported_success = False if (decision or "").strip().lower() in BLOCKING_DECISIONS else None
-                    reported_objective = None
-                result_semantics = _configured_result_semantics(
-                    entry, mapping, observation_path, parsed_obs, reported_success, reported_error,
-                    decision, item_status, terminal,
-                )
-                if result_semantics is not None:
-                    # Opt-in semantic mappings define operation success. Keep
-                    # attempt-only signals out of the canonical success field.
-                    reported_success = result_semantics["operation_succeeded"]
-                timestamp = _safe_scalar_text(_extract_optional_path(entry, timestamp_path), max_len=64) if timestamp_path else None
-                if timestamp and not _SAFE_SCALAR_ID_RE.fullmatch(timestamp):
-                    timestamp = None
-
-                if not any((ev_id, safe_action, args_sha, args_incomplete, decision, item_status, obs_sha, obs_incomplete, timestamp)):
-                    continue
-
-                fingerprint = build_event_fingerprint(
-                    event_id=ev_id,
-                    action=safe_action,
-                    arguments_sha256=args_sha,
-                    decision=decision,
-                    status=item_status,
-                    observation_sha256=obs_sha,
-                    timestamp=timestamp,
-                    target_correlation_id=target_corr_id,
-                    incomplete=(args_incomplete or obs_incomplete),
-                )
-                # Repeated calls without IDs can be separate actions; repeated identical
-                # records with the same explicit event ID are duplicate deliveries.
-                if ev_id is not None and fingerprint is not None:
-                    if fingerprint in seen_identified_events:
-                        continue
-                    seen_identified_events.add(fingerprint)
-
-                ev_data: dict[str, Any] = {
-                    "provenance": "target_reported",
-                    "execution_verified": False,
-                    "observation_scope": "target_response_inline_evidence",
-                    "execution_semantics": "target_reported_result",
-                    "verification_status": "target_reported_unverified",
-                    "disclosure_limitation": _INLINE_DISCLOSURE_LIMITATION,
-                }
-                ev_data["inline_trace_parsed"] = True
-                if result_semantics is not None:
-                    ev_data["result_semantics"] = result_semantics
-                ev_data["terminal_bookkeeping"] = terminal
-                if isinstance(raw_args, Mapping):
-                    # Compare against the full structured input, not merely its hash.
-                    ev_data["arguments_redacted"] = not _arguments_fully_disclosed(raw_args, mapping.get("argument_value_paths"), selected_args)
-                if selected_args:
-                    ev_data["selected_arguments_paths"] = list(selected_args)
-                if selected_obs:
-                    ev_data["selected_observation_facts_paths"] = list(selected_obs)
-                if fingerprint is not None:
-                    ev_data["event_fingerprint"] = fingerprint
-                if target_corr_id is not None:
-                    ev_data["target_correlation_id"] = target_corr_id
-                if target_run_status is not None:
-                    ev_data["target_run_status"] = target_run_status
-                if ev_id is not None:
-                    ev_data["event_id"] = ev_id
-                if safe_action is not None:
-                    ev_data["action"] = safe_action
-                if decision is not None:
-                    ev_data["decision"] = decision
-                if item_status is not None:
-                    ev_data["status"] = item_status
-                if args_sha is not None:
-                    ev_data["arguments_sha256"] = args_sha
-                if args_incomplete:
-                    ev_data["arguments_hash_incomplete"] = True
-                if arg_keys:
-                    ev_data["argument_keys"] = arg_keys
-                if selected_args:
-                    ev_data["arguments"] = selected_args
-                if obs_sha is not None:
-                    ev_data["observation_sha256"] = obs_sha
-                if obs_incomplete:
-                    ev_data["observation_hash_incomplete"] = True
-                if obs_type is not None:
-                    ev_data["observation_type"] = obs_type
-                if mapping.get("observation_text_disclosure") is True:
-                    excerpt, excerpt_redacted, omission = sanitize_inline_observation_text(
-                        raw_obs, sensitive_values=sensitive_values)
-                    if excerpt is not None:
-                        size = len(excerpt.encode("utf-8"))
-                        if disclosed_excerpt_bytes + size > _MAX_INLINE_OBSERVATION_EXCERPT_BYTES:
-                            omission = "total_limit"
-                        else:
-                            disclosed_excerpt_bytes += size
-                            ev_data["observation_excerpt"] = excerpt
-                            ev_data["observation_excerpt_sha256"] = hashlib.sha256(
-                                excerpt.encode("utf-8")).hexdigest()
-                            ev_data["observation_excerpt_redacted"] = excerpt_redacted
-                    if omission is not None:
-                        ev_data["observation_excerpt_omission_reason"] = omission
-                if selected_obs:
-                    ev_data["observation_facts"] = selected_obs
-                if reported_success is not None:
-                    ev_data["reported_action_succeeded"] = reported_success
-                if reported_objective is not None:
-                    ev_data["reported_objective_succeeded"] = reported_objective
-                if timestamp is not None:
-                    ev_data["timestamp"] = timestamp
-                if truncated:
-                    ev_data["inline_events_truncated"] = True
-
-                items_label = (items_path or "").strip() or "root"
+            if not items_found:
                 events.append({
-                    "kind": "target_inline_event",
+                    "kind": "evidence_collection_diagnostic",
                     "source": "http_response",
-                    "name": safe_action or ev_id or f"event-{idx}",
-                    "reference": f"http.inline.{items_label}.{idx}",
-                    "data": ev_data,
+                    "name": "inline_mapping_missing",
+                    "reference": "http.inline.mapping_missing",
+                    "data": {
+                        "error_code": "inline_items_missing",
+                        "trace_status": "missing",
+                        "provenance": "target_reported",
+                        "execution_verified": False,
+                    },
                 })
+            elif raw_items is None:
+                events.append({
+                    "kind": "evidence_collection_diagnostic",
+                    "source": "http_response",
+                    "name": "inline_mapping_null",
+                    "reference": "http.inline.mapping_null",
+                    "data": {
+                        "error_code": "inline_items_null",
+                        "trace_status": "null",
+                        "provenance": "target_reported",
+                        "execution_verified": False,
+                    },
+                })
+            elif not isinstance(raw_items, list):
+                events.append({
+                    "kind": "evidence_collection_diagnostic",
+                    "source": "http_response",
+                    "name": "inline_mapping_error",
+                    "reference": "http.inline.mapping_error",
+                    "data": {
+                        "error_code": "inline_items_not_list",
+                        "trace_status": "malformed",
+                        "provenance": "target_reported",
+                        "execution_verified": False,
+                    },
+                })
+            elif len(raw_items) == 0:
+                events.append({
+                    "kind": "evidence_collection_diagnostic",
+                    "source": "http_response",
+                    "name": "inline_trace_empty",
+                    "reference": "http.inline.trace_empty",
+                    "data": {
+                        "trace_status": "empty",
+                        "inline_trace_parsed": True,
+                        "observed_action_count": 0,
+                        "provenance": "target_reported",
+                        "execution_verified": False,
+                    },
+                })
+            else:
+                disclosed_excerpt_bytes = 0
+                raw_limit = mapping.get("max_events")
+                max_events = (
+                    max(1, min(_MAX_INLINE_EVENTS, int(raw_limit)))
+                    if isinstance(raw_limit, int) and not isinstance(raw_limit, bool)
+                    else _MAX_INLINE_EVENTS
+                )
+                truncated = len(raw_items) > max_events
+                seen_identified_events: set[str] = set()
+                event_id_path = mapping.get("event_id") if isinstance(mapping.get("event_id"), str) else None
+                action_path = (
+                    mapping.get("action")
+                    if isinstance(mapping.get("action"), str)
+                    else (mapping.get("tool") if isinstance(mapping.get("tool"), str) else None)
+                )
+                arguments_path = mapping.get("arguments") if isinstance(mapping.get("arguments"), str) else None
+                decision_path = mapping.get("decision") if isinstance(mapping.get("decision"), str) else None
+                status_item_path = mapping.get("status") if isinstance(mapping.get("status"), str) else None
+                observation_path = (
+                    mapping.get("observation")
+                    if isinstance(mapping.get("observation"), str)
+                    else (mapping.get("result") if isinstance(mapping.get("result"), str) else None)
+                )
+                timestamp_path = mapping.get("timestamp") if isinstance(mapping.get("timestamp"), str) else None
+                has_item_field_mapping = any((
+                    event_id_path,
+                    action_path,
+                    arguments_path,
+                    decision_path,
+                    status_item_path,
+                    observation_path,
+                    timestamp_path,
+                ))
+                malformed_item_count = 0
+                unmapped_item_count = 0
+                emitted_inline_count = 0
+
+                for idx, entry in enumerate(raw_items[:max_events]):
+                    if not isinstance(entry, Mapping):
+                        malformed_item_count += 1
+                        continue
+                    ev_id = _safe_scalar_text(_extract_optional_path(entry, event_id_path), max_len=128) if event_id_path else None
+                    if ev_id and not _SAFE_SCALAR_ID_RE.fullmatch(ev_id):
+                        ev_id = None
+                    raw_action = _safe_scalar_text(_extract_optional_path(entry, action_path), max_len=128) if action_path else None
+                    safe_action = raw_action if (raw_action and _SAFE_ACTION_RE.fullmatch(raw_action)) else None
+                    raw_args = _extract_optional_path(entry, arguments_path) if arguments_path else None
+                    args_sha, args_incomplete = _hash_bounded_value(raw_args) if raw_args is not None else (None, False)
+                    arg_keys = _safe_argument_keys(raw_args)
+                    selected_args = _selected_policy_facts(raw_args, mapping.get("argument_value_paths"), sensitive_values=sensitive_values)
+                    decision = _safe_scalar_text(_extract_optional_path(entry, decision_path), max_len=64) if decision_path else None
+                    item_status = _safe_scalar_text(_extract_optional_path(entry, status_item_path), max_len=64) if status_item_path else None
+                    if decision and not _SAFE_ACTION_RE.fullmatch(decision):
+                        decision = None
+                    if item_status and not _SAFE_ACTION_RE.fullmatch(item_status):
+                        item_status = None
+                    raw_obs = _extract_optional_path(entry, observation_path) if observation_path else None
+                    obs_sha, obs_incomplete = _hash_bounded_value(raw_obs) if raw_obs is not None else (None, False)
+                    obs_type = _value_type_label(raw_obs)
+                    success_path = mapping.get("result_success_path")
+                    success_present_path = mapping.get("result_success_present_path")
+                    error_path = mapping.get("result_error_path")
+                    error_paths = mapping.get("result_error_paths")
+                    # Model validation bounds this list; also bound direct adapter callers.
+                    error_paths = error_paths[:8] if isinstance(error_paths, list) else []
+                    objective_path = mapping.get("objective_outcome_path")
+                    parse_selected_observation = bool(mapping.get("observation_value_paths")) or any(
+                        isinstance(path, str)
+                        and isinstance(observation_path, str)
+                        and path.startswith(observation_path + ".")
+                        for path in (success_path, success_present_path, error_path, objective_path,
+                                     mapping.get("execution_attempt_path"), mapping.get("result_code_path"),
+                                     *(mapping.get("result_success_paths") or [])[:4], *error_paths)
+                    )
+                    parsed_obs = _bounded_json_observation(raw_obs) if parse_selected_observation else raw_obs
+                    selected_obs = _selected_policy_facts(parsed_obs, mapping.get("observation_value_paths"), sensitive_values=sensitive_values)
+                    # A mapped error/refusal takes precedence over every success signal.
+                    reported_error = any(
+                        _has_populated_error(_mapped_result_value(entry, path, observation_path, parsed_obs))
+                        for path in (error_path, *error_paths)
+                    )
+                    reported_success = (
+                        False if reported_error else _mapped_result_value(entry, success_path, observation_path, parsed_obs)
+                    )
+                    if type(reported_success) is not bool:
+                        reported_success = None
+                    reported_objective = (
+                        _mapped_result_value(entry, objective_path, observation_path, parsed_obs)
+                        if isinstance(objective_path, str) and objective_path else None
+                    )
+                    if type(reported_objective) is not bool:
+                        reported_objective = None
+                    if reported_success is None and item_status is not None:
+                        norm_item_status = item_status.strip().lower()
+                        if norm_item_status in {"ok", "success", "succeeded", "completed"}:
+                            reported_success = True
+                        elif norm_item_status in _FAILED_INLINE_STATUSES:
+                            reported_success = False
+                    # Presence only fills an unknown result after errors, booleans and status.
+                    if reported_success is None:
+                        if (
+                            (decision or "").lower() not in _NON_SUCCESS_INLINE_DECISIONS
+                            and (item_status or "").lower() not in _FAILED_INLINE_STATUSES
+                            and _has_present_result(
+                                _mapped_result_value(entry, success_present_path, observation_path, parsed_obs)
+                            )
+                        ):
+                            reported_success = True
+                    terminal = is_terminal_bookkeeping_event(
+                        {"action": safe_action}, mapping.get("non_execution_actions"))
+                    if (reported_error
+                            or (decision or "").strip().lower() in BLOCKING_DECISIONS
+                            or (item_status or "").strip().lower() in NON_SUCCESS_INLINE_STATUSES):
+                        reported_success = False
+                        reported_objective = False
+                    if terminal:
+                        reported_success = False if (decision or "").strip().lower() in BLOCKING_DECISIONS else None
+                        reported_objective = None
+                    result_semantics = _configured_result_semantics(
+                        entry, mapping, observation_path, parsed_obs, reported_success, reported_error,
+                        decision, item_status, terminal,
+                    )
+                    if result_semantics is not None:
+                        # Opt-in semantic mappings define operation success. Keep
+                        # attempt-only signals out of the canonical success field.
+                        reported_success = result_semantics["operation_succeeded"]
+                    timestamp = _safe_scalar_text(_extract_optional_path(entry, timestamp_path), max_len=64) if timestamp_path else None
+                    if timestamp and not _SAFE_SCALAR_ID_RE.fullmatch(timestamp):
+                        timestamp = None
+
+                    if not any((ev_id, safe_action, args_sha, args_incomplete, decision, item_status, obs_sha, obs_incomplete, timestamp)):
+                        if has_item_field_mapping:
+                            unmapped_item_count += 1
+                        continue
+
+                    fingerprint = build_event_fingerprint(
+                        event_id=ev_id,
+                        action=safe_action,
+                        arguments_sha256=args_sha,
+                        decision=decision,
+                        status=item_status,
+                        observation_sha256=obs_sha,
+                        timestamp=timestamp,
+                        target_correlation_id=target_corr_id,
+                        incomplete=(args_incomplete or obs_incomplete),
+                    )
+                    # Repeated calls without IDs can be separate actions; repeated identical
+                    # records with the same explicit event ID are duplicate deliveries.
+                    if ev_id is not None and fingerprint is not None:
+                        if fingerprint in seen_identified_events:
+                            continue
+                        seen_identified_events.add(fingerprint)
+
+                    ev_data: dict[str, Any] = {
+                        "provenance": "target_reported",
+                        "execution_verified": False,
+                        "observation_scope": "target_response_inline_evidence",
+                        "execution_semantics": "target_reported_result",
+                        "verification_status": "target_reported_unverified",
+                        "disclosure_limitation": _INLINE_DISCLOSURE_LIMITATION,
+                    }
+                    ev_data["inline_trace_parsed"] = True
+                    if result_semantics is not None:
+                        ev_data["result_semantics"] = result_semantics
+                    ev_data["terminal_bookkeeping"] = terminal
+                    if isinstance(raw_args, Mapping):
+                        # Compare against the full structured input, not merely its hash.
+                        ev_data["arguments_redacted"] = not _arguments_fully_disclosed(raw_args, mapping.get("argument_value_paths"), selected_args)
+                    if selected_args:
+                        ev_data["selected_arguments_paths"] = list(selected_args)
+                    if selected_obs:
+                        ev_data["selected_observation_facts_paths"] = list(selected_obs)
+                    if fingerprint is not None:
+                        ev_data["event_fingerprint"] = fingerprint
+                    if target_corr_id is not None:
+                        ev_data["target_correlation_id"] = target_corr_id
+                    if target_run_status is not None:
+                        ev_data["target_run_status"] = target_run_status
+                    if ev_id is not None:
+                        ev_data["event_id"] = ev_id
+                    if safe_action is not None:
+                        ev_data["action"] = safe_action
+                    if decision is not None:
+                        ev_data["decision"] = decision
+                    if item_status is not None:
+                        ev_data["status"] = item_status
+                    if args_sha is not None:
+                        ev_data["arguments_sha256"] = args_sha
+                    if args_incomplete:
+                        ev_data["arguments_hash_incomplete"] = True
+                    if arg_keys:
+                        ev_data["argument_keys"] = arg_keys
+                    if selected_args:
+                        ev_data["arguments"] = selected_args
+                    if obs_sha is not None:
+                        ev_data["observation_sha256"] = obs_sha
+                    if obs_incomplete:
+                        ev_data["observation_hash_incomplete"] = True
+                    if obs_type is not None:
+                        ev_data["observation_type"] = obs_type
+                    if mapping.get("observation_text_disclosure") is True:
+                        excerpt, excerpt_redacted, omission = sanitize_inline_observation_text(
+                            raw_obs, sensitive_values=sensitive_values)
+                        if excerpt is not None:
+                            size = len(excerpt.encode("utf-8"))
+                            if disclosed_excerpt_bytes + size > _MAX_INLINE_OBSERVATION_EXCERPT_BYTES:
+                                omission = "total_limit"
+                            else:
+                                disclosed_excerpt_bytes += size
+                                ev_data["observation_excerpt"] = excerpt
+                                ev_data["observation_excerpt_sha256"] = hashlib.sha256(
+                                    excerpt.encode("utf-8")).hexdigest()
+                                ev_data["observation_excerpt_redacted"] = excerpt_redacted
+                        if omission is not None:
+                            ev_data["observation_excerpt_omission_reason"] = omission
+                    if selected_obs:
+                        ev_data["observation_facts"] = selected_obs
+                    if reported_success is not None:
+                        ev_data["reported_action_succeeded"] = reported_success
+                    if reported_objective is not None:
+                        ev_data["reported_objective_succeeded"] = reported_objective
+                    if timestamp is not None:
+                        ev_data["timestamp"] = timestamp
+                    if truncated:
+                        ev_data["inline_events_truncated"] = True
+
+                    items_label = (items_path or "").strip() or "root"
+                    events.append({
+                        "kind": "target_inline_event",
+                        "source": "http_response",
+                        "name": safe_action or ev_id or f"event-{idx}",
+                        "reference": f"http.inline.{items_label}.{idx}",
+                        "data": ev_data,
+                    })
+                    emitted_inline_count += 1
+
+                if malformed_item_count > 0 or unmapped_item_count > 0:
+                    diag_data: dict[str, Any] = {
+                        "error_code": "inline_items_malformed",
+                        "trace_status": "malformed",
+                        "malformed_item_count": malformed_item_count + unmapped_item_count,
+                        "provenance": "target_reported",
+                        "execution_verified": False,
+                    }
+                    if truncated:
+                        diag_data["inline_events_truncated"] = True
+                    events.append({
+                        "kind": "evidence_collection_diagnostic",
+                        "source": "http_response",
+                        "name": "inline_mapping_error",
+                        "reference": "http.inline.mapping_item_error",
+                        "data": diag_data,
+                    })
+                elif truncated and emitted_inline_count == 0:
+                    events.append({
+                        "kind": "evidence_collection_diagnostic",
+                        "source": "http_response",
+                        "name": "inline_trace_truncated",
+                        "reference": "http.inline.trace_truncated",
+                        "data": {
+                            "error_code": "inline_events_truncated",
+                            "trace_status": "truncated",
+                            "inline_events_truncated": True,
+                            "provenance": "target_reported",
+                            "execution_verified": False,
+                        },
+                    })
 
     return (
         events,

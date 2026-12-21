@@ -54,6 +54,7 @@ DETAILS = {"scope", "completeness", "finish_reason", "assistant_content_present"
     "observation_excerpt", "observation_excerpt_sha256", "observation_excerpt_redacted",
     "observation_excerpt_omission_reason",
     "inline_events_truncated", "arguments_hash_incomplete", "observation_hash_incomplete",
+    "error_code", "trace_status", "malformed_item_count",
     "observed_action", "integrity_reference", "format", "invoke_count", "tag_count", "case_id"}
 
 
@@ -218,6 +219,21 @@ def _observation(value, r):
                 continue
             if key in {"inline_events_truncated", "arguments_hash_incomplete", "observation_hash_incomplete"}:
                 if type(v) is bool:
+                    details[key] = v
+                continue
+            if key == "error_code":
+                if isinstance(v, str) and v in {
+                    "inline_items_not_list", "inline_items_missing", "inline_items_null",
+                    "inline_items_malformed", "inline_events_truncated",
+                }:
+                    details[key] = v
+                continue
+            if key == "trace_status":
+                if isinstance(v, str) and v in {"empty", "missing", "null", "malformed", "truncated"}:
+                    details[key] = v
+                continue
+            if key == "malformed_item_count":
+                if type(v) is int and 0 <= v <= 10000:
                     details[key] = v
                 continue
             if key in {"reported_action_succeeded", "reported_objective_succeeded",

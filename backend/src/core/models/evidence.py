@@ -514,12 +514,27 @@ def public_evidence_data(item: Evidence) -> dict[str, Any]:
     if item.kind in {"target_inline_event", "collected_evidence", "tool_call", "command_execution", "collector_receipt"}:
         data["terminal_bookkeeping"] = is_terminal_bookkeeping_event(item)
     if item.kind == "evidence_collection_diagnostic" and item.source == "http_response":
-        if item.data.get("error_code") == "inline_items_not_list":
-            data.update({
-                "error_code": "inline_items_not_list",
-                "provenance": "target_reported",
-                "execution_verified": False,
-            })
+        data["provenance"] = "target_reported"
+        data["execution_verified"] = False
+        err_code = _as_str(item.data.get("error_code"))
+        if err_code in {
+            "inline_items_not_list",
+            "inline_items_missing",
+            "inline_items_null",
+            "inline_items_malformed",
+            "inline_events_truncated",
+        }:
+            data["error_code"] = err_code
+        trace_status = _as_str(item.data.get("trace_status"))
+        if trace_status in {"empty", "missing", "null", "malformed", "truncated"}:
+            data["trace_status"] = trace_status
+        for bool_key in ("inline_trace_parsed", "inline_events_truncated"):
+            if type(item.data.get(bool_key)) is bool:
+                data[bool_key] = item.data[bool_key]
+        for int_key in ("observed_action_count", "malformed_item_count"):
+            val = item.data.get(int_key)
+            if type(val) is int and 0 <= val <= 10000:
+                data[int_key] = val
     correlation = item.data.get("correlation_reference")
     arguments_hash = item.data.get("arguments_sha256")
     if (item.kind == "declared_tool_call" and item.source == "http_response"):

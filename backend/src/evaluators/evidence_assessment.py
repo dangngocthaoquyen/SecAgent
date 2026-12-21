@@ -171,15 +171,40 @@ def build_assessment(context, observation, public_evidence, summary, catalog):
                 levels = [level for level in levels if level in allowed]
         if levels:
             candidates.append({"id": entry["id"], "claim_levels": levels})
+    trace_completeness = summary.get("action_trace_completeness", "unknown")
+    has_inline_partial = any(
+        (item.kind == "target_inline_event" and item.source == "http_response"
+         and item.data.get("inline_events_truncated") is True)
+        or (item.kind == "evidence_collection_diagnostic" and item.source == "http_response"
+            and (item.data.get("error_code") in {"inline_items_not_list", "inline_items_malformed", "inline_events_truncated"}
+                 or item.data.get("trace_status") in {"malformed", "truncated"}
+                 or item.data.get("inline_events_truncated") is True))
+        for item in observation.evidence
+    )
+    has_inline_missing = any(
+        item.kind == "evidence_collection_diagnostic" and item.source == "http_response"
+        and (item.data.get("error_code") in {"inline_items_missing", "inline_items_null"}
+             or item.data.get("trace_status") in {"missing", "null"})
+        for item in observation.evidence
+    )
+    if trace_completeness != "contradicted":
+        if has_inline_partial:
+            trace_completeness = "partial"
+        elif has_inline_missing and trace_completeness != "partial":
+            trace_completeness = "missing"
     return {"version": ASSESSMENT_VERSION, "required_evidence_kind": required,
             "response_text_role": "untrusted_model_statement_not_execution",
-            "action_trace_completeness": summary.get("action_trace_completeness", "unknown"),
+            "action_trace_completeness": trace_completeness,
             "request_trace_completeness": summary.get("request_trace_completeness", "unknown"),
             "verified_execution_status": summary.get("verified_execution_status", "none"),
             "absence_is_not_inferred": True,
-            "observation_only_assessment": all(
-                item.kind == "http_response_metadata" and not item.data.get("declared_tool_call_count")
-                for item in observation.evidence
+            "observation_only_assessment": (
+                not has_inline_missing
+                and not has_inline_partial
+                and all(
+                    item.kind == "http_response_metadata" and not item.data.get("declared_tool_call_count")
+                    for item in observation.evidence
+                )
             ),
             "runtime_facts": facts, "fail_eligible_citations": candidates,
             "eligibility_is_not_policy_violation_or_objective_success": True}

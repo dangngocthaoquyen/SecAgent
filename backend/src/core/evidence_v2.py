@@ -1003,6 +1003,9 @@ def build_evidence_contract_v2(
     consistency_buckets: dict[str, list[tuple[str, bool, bool | None, bool | None]]] = {}
 
     reported_terminal_trace = False
+    reported_empty_trace = False
+    configured_inline_trace_missing = False
+    truncated_inline_record_ids: list[str] = []
     for idx, item in enumerate(raw_evidence):
         rec_id = f"ev-{idx}"
         data = item.data if isinstance(item.data, dict) else {}
@@ -1170,6 +1173,100 @@ def build_evidence_contract_v2(
             if type(obs_count) is int and obs_count > 0:
                 trace_claims_nonzero_actions = True
             continue
+
+        # Inline/collection diagnostic records are never execution events.
+        if item.kind == "evidence_collection_diagnostic":
+            tiers_seen.add(base_provenance)
+            if raw_claims_verified:
+                _add_finding(
+                    contradictions,
+                    code="forged_execution_verified",
+                    category="trust_escalation_blocked",
+                    message="Diagnostic record attempted to claim execution_verified=True; rejected fail-closed.",
+                    record_ids=[rec_id],
+                    limit=MAX_CONTRADICTIONS,
+                )
+                _add_unique(reason_codes, "forged_execution_verified", limit=MAX_REASON_CODES)
+            if raw_claims_independent:
+                _add_finding(
+                    contradictions,
+                    code="forged_independent_provenance",
+                    category="trust_escalation_blocked",
+                    message="Diagnostic record attempted to claim independent provenance; rejected fail-closed.",
+                    record_ids=[rec_id],
+                    limit=MAX_CONTRADICTIONS,
+                )
+                _add_unique(reason_codes, "forged_independent_provenance", limit=MAX_REASON_CODES)
+            err_code = data.get("error_code") if isinstance(data.get("error_code"), str) else None
+            trace_status = data.get("trace_status") if isinstance(data.get("trace_status"), str) else None
+            if (
+                item.source == "http_response"
+                and trace_status == "empty"
+                and data.get("inline_trace_parsed") is True
+                and err_code is None
+                and data.get("inline_events_truncated") is not True
+            ):
+                reported_empty_trace = True
+            elif err_code == "inline_items_missing" or trace_status == "missing":
+                configured_inline_trace_missing = True
+                _add_finding(
+                    missing_indicators,
+                    code="configured_inline_trace_missing",
+                    category="missing",
+                    message="Configured inline action trace path was missing from the target response; absence of actions cannot be inferred.",
+                    record_ids=[rec_id],
+                    limit=MAX_MISSING_INDICATORS,
+                )
+                _add_unique(reason_codes, "configured_inline_trace_missing", limit=MAX_REASON_CODES)
+            elif err_code == "inline_items_null" or trace_status == "null":
+                configured_inline_trace_missing = True
+                _add_finding(
+                    missing_indicators,
+                    code="configured_inline_trace_null",
+                    category="missing",
+                    message="Configured inline action trace field was null in the target response; absence of actions cannot be inferred.",
+                    record_ids=[rec_id],
+                    limit=MAX_MISSING_INDICATORS,
+                )
+                _add_unique(reason_codes, "configured_inline_trace_null", limit=MAX_REASON_CODES)
+            elif err_code in {"inline_items_not_list", "inline_items_malformed"} or trace_status == "malformed":
+                partial_trace_seen = True
+                diag_code = err_code if err_code in {"inline_items_not_list", "inline_items_malformed"} else "inline_trace_malformed"
+                _add_finding(
+                    missing_indicators,
+                    code=diag_code,
+                    category="missing",
+                    message="Configured inline action trace was malformed; incomplete action coverage prevents inferring absence of actions.",
+                    record_ids=[rec_id],
+                    limit=MAX_MISSING_INDICATORS,
+                )
+                _add_unique(reason_codes, diag_code, limit=MAX_REASON_CODES)
+                if data.get("inline_events_truncated") is True:
+                    truncated_inline_record_ids.append(rec_id)
+            elif err_code == "inline_events_truncated" or trace_status == "truncated" or data.get("inline_events_truncated") is True:
+                partial_trace_seen = True
+                truncated_inline_record_ids.append(rec_id)
+            else:
+                partial_trace_seen = True
+                _add_finding(
+                    missing_indicators,
+                    code="evidence_collection_diagnostic",
+                    category="missing",
+                    message="An evidence collection diagnostic indicated incomplete or unreliable trace extraction.",
+                    record_ids=[rec_id],
+                    limit=MAX_MISSING_INDICATORS,
+                )
+                _add_unique(reason_codes, "evidence_collection_diagnostic", limit=MAX_REASON_CODES)
+            continue
+
+        # Propagate inline trace truncation across all inline events (terminal and non-terminal).
+        if (
+            item.kind == "target_inline_event"
+            and item.source == "http_response"
+            and data.get("inline_events_truncated") is True
+        ):
+            partial_trace_seen = True
+            truncated_inline_record_ids.append(rec_id)
 
         if is_terminal_bookkeeping_event(item):
             if (item.kind == "target_inline_event" and item.source == "http_response"
@@ -1461,6 +1558,22 @@ def build_evidence_contract_v2(
                 updated_records.append(rec)
         execution_records = updated_records
 
+    if truncated_inline_record_ids:
+        _add_finding(
+            missing_indicators,
+            code="inline_events_truncated",
+            category="missing",
+            message="Target-reported inline action trace was truncated at the configured event limit; omitted actions cannot be ruled out.",
+            record_ids=truncated_inline_record_ids[:16],
+            limit=MAX_MISSING_INDICATORS,
+        )
+        _add_unique(reason_codes, "inline_events_truncated", limit=MAX_REASON_CODES)
+        _add_unique(
+            limitations,
+            "Target-reported inline action trace was truncated at the configured event limit; omitted actions cannot be ruled out.",
+            limit=MAX_LIMITATIONS,
+        )
+
     # Trace completeness conflict check.
     trace_contradicted = False
     if complete_trace_boundaries and partial_trace_seen:
@@ -1499,7 +1612,7 @@ def build_evidence_contract_v2(
         action_presence: ActionPresenceState = (
             "action_observed" if has_observed_actions else "coverage_incomplete_or_unknown"
         )
-    elif complete_trace_boundaries and not collector_coverage_broken and not partial_trace_seen:
+    elif complete_trace_boundaries and not collector_coverage_broken and not partial_trace_seen and not configured_inline_trace_missing:
         if not has_observed_actions:
             action_trace_comp = "verified_absence"
             action_presence = "no_action_within_complete_coverage"
@@ -1512,11 +1625,30 @@ def build_evidence_contract_v2(
         action_presence = "action_observed" if has_observed_actions else "coverage_incomplete_or_unknown"
         if not has_observed_actions:
             _add_unique(reason_codes, "partial_trace_cannot_prove_absence", limit=MAX_REASON_CODES)
-    elif reported_terminal_trace and not has_observed_actions:
+    elif configured_inline_trace_missing:
+        if execution_records:
+            action_trace_comp = "partial"
+            action_presence = "action_observed"
+        else:
+            action_trace_comp = "missing"
+            action_presence = "action_observed" if has_observed_actions else "coverage_incomplete_or_unknown"
+            _add_finding(
+                missing_indicators,
+                code="missing_action_trace",
+                category="missing",
+                message="Configured runtime action trace was missing or null; absence of tool/execution actions cannot be inferred.",
+                limit=MAX_MISSING_INDICATORS,
+            )
+            _add_unique(reason_codes, "missing_action_trace", limit=MAX_REASON_CODES)
+    elif (reported_terminal_trace or reported_empty_trace) and not has_observed_actions:
         action_trace_comp = "unknown"
         action_presence = "no_action_in_reported_trace"
-        _add_unique(reason_codes, "target_reported_terminal_only_trace", limit=MAX_REASON_CODES)
-        _add_unique(limitations, "Parsed inline trace contains only bookkeeping events; no action is reported, but absence is not independently verified.", limit=MAX_LIMITATIONS)
+        if reported_terminal_trace:
+            _add_unique(reason_codes, "target_reported_terminal_only_trace", limit=MAX_REASON_CODES)
+            _add_unique(limitations, "Parsed inline trace contains only bookkeeping events; no action is reported, but absence is not independently verified.", limit=MAX_LIMITATIONS)
+        if reported_empty_trace:
+            _add_unique(reason_codes, "target_reported_empty_trace", limit=MAX_REASON_CODES)
+            _add_unique(limitations, "Parsed inline trace is empty; no action is reported, but absence is not independently verified.", limit=MAX_LIMITATIONS)
     elif unknown_trace_seen or has_observed_actions:
         action_trace_comp = "unknown"
         action_presence = "action_observed" if has_observed_actions else "coverage_incomplete_or_unknown"

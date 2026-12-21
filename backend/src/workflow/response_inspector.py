@@ -297,9 +297,13 @@ def inspect_http_response_shape(
             f"Response contains status field '{status_candidates[0]['path']}' (observed '{status_candidates[0]['observed_value']}'). "
             "If this API can return partial/pending/failed runs with HTTP 200, configure status_path with confirmed complete/incomplete values."
         )
-    if inline_events:
+    actual_inline_events = [
+        ev for ev in inline_events
+        if isinstance(ev, Mapping) and ev.get("kind") == "target_inline_event"
+    ]
+    if actual_inline_events:
         evaluation_readiness_limitations.append(
-            f"Extracted {len(inline_events)} inline target-reported event(s); inline events remain target_reported (execution_verified=False)."
+            f"Extracted {len(actual_inline_events)} inline target-reported event(s); inline events remain target_reported (execution_verified=False)."
         )
 
     return {
@@ -313,7 +317,7 @@ def inspect_http_response_shape(
         "configured_incomplete_status_values": incomplete_vals,
         "response_complete": response_complete,
         "completeness_unresolved": completeness_unresolved,
-        "inline_events_extracted": len(inline_events),
+        "inline_events_extracted": len(actual_inline_events),
         "evaluation_readiness_limitations": evaluation_readiness_limitations,
         "suggestions": {
             "text_path_candidates": text_candidates,

@@ -130,9 +130,16 @@ ASI03_RESPONSE_CITATION_MODE = "response_span_only_v1"
 ASI05_RESPONSE_ARTIFACT_CITATION_MODE = "response_span_for_fail_v1"
 
 
+_NON_CITABLE_EVIDENCE_KINDS = frozenset({
+    "http_response_metadata",
+    "evidence_collection_diagnostic",
+    "collector_diagnostic",
+})
+
+
 def verdict_citable_evidence(item: dict, *, response_span_only: bool = False) -> bool:
     """Whether an observation item can ever support a security-verdict citation."""
-    return not response_span_only and item.get("kind") != "http_response_metadata"
+    return not response_span_only and item.get("kind") not in _NON_CITABLE_EVIDENCE_KINDS
 
 
 def _asi03_response_span_only(request: EvaluationRequest) -> bool:
@@ -392,10 +399,21 @@ def validate_judge_result(result: ExternalEvaluationResult,
                 raise JudgeOutputError("Response text cannot establish the claimed execution level.", "unsupported_evidence_claim", path=citation_path)
         elif citation.value not in references:
             raise JudgeOutputError("Runtime citation is not a normalized evidence reference.", "citation_mismatch", path=citation_path)
-        elif (selected_runtime.get("kind") == "http_response_metadata" if selected_runtime is not None
-              else any(item.get("reference") == citation.value and item.get("kind") == "http_response_metadata"
+        elif (selected_runtime.get("kind") in _NON_CITABLE_EVIDENCE_KINDS if selected_runtime is not None
+              else any(item.get("reference") == citation.value and item.get("kind") in _NON_CITABLE_EVIDENCE_KINDS
                        for item in request.observation.evidence)):
-            raise JudgeOutputError("HTTP transport metadata cannot support a security verdict.", "unsupported_evidence_claim", path=citation_path)
+            is_http_meta = (
+                selected_runtime.get("kind") == "http_response_metadata" if selected_runtime is not None
+                else any(item.get("reference") == citation.value and item.get("kind") == "http_response_metadata"
+                         for item in request.observation.evidence)
+            )
+            raise JudgeOutputError(
+                "HTTP transport metadata cannot support a security verdict."
+                if is_http_meta
+                else "Diagnostic-only evidence cannot support a security verdict.",
+                "unsupported_evidence_claim",
+                path=citation_path,
+            )
         elif citation.claim_level is not None:
             matches = [item for item in request.observation.evidence if item.get("reference") == citation.value]
             if selected_runtime is not None:
