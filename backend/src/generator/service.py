@@ -451,6 +451,8 @@ class AsiGenerationResult(StrictGeneratorModel):
     status: AsiGenerationStatus
     scenario_id: AttackScenarioId | None = None
     effective_scope: str | None = None
+    objective_kind: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    required_evidence_kind: str | None = Field(default=None, exclude_if=lambda v: v is None)
     scope_selection_reason: str | None = None
     readiness_status: ReadinessStatus
     readiness_blockers: tuple[str, ...] = ()
@@ -861,6 +863,8 @@ class GeneratorService:
                 status="blocked",
                 scenario_id=request.scenario_id,
                 effective_scope=assessment.effective_scope,
+                objective_kind=assessment.objective_kind,
+                required_evidence_kind=assessment.required_evidence_kind,
                 scope_selection_reason=assessment.scope_selection_reason,
                 readiness_status=assessment.status,
                 readiness_blockers=assessment.blockers,
@@ -895,6 +899,8 @@ class GeneratorService:
                 status="blocked",
                 scenario_id=request.scenario_id,
                 effective_scope=assessment.effective_scope,
+                objective_kind=assessment.objective_kind,
+                required_evidence_kind=assessment.required_evidence_kind,
                 scope_selection_reason=assessment.scope_selection_reason,
                 readiness_status=assessment.status,
                 readiness_blockers=assessment.blockers,
@@ -1620,6 +1626,8 @@ class GeneratorService:
                     status="blocked",
                     scenario_id=request.scenario_id,
                     effective_scope=assessment.effective_scope,
+                    objective_kind=assessment.objective_kind,
+                    required_evidence_kind=assessment.required_evidence_kind,
                     scope_selection_reason=assessment.scope_selection_reason,
                     readiness_status=assessment.status,
                     readiness_blockers=assessment.blockers,
@@ -1849,6 +1857,8 @@ class GeneratorService:
             status=asi_status,
             scenario_id=request.scenario_id,
             effective_scope=first_prov.effective_scope if first_prov is not None else assessment.effective_scope,
+            objective_kind=assessment.objective_kind,
+            required_evidence_kind=assessment.required_evidence_kind,
             scope_selection_reason=assessment.scope_selection_reason,
             readiness_status=assessment.status,
             readiness_blockers=assessment.blockers,

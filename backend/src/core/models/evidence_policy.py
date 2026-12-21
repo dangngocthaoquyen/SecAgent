@@ -108,6 +108,54 @@ def describe_result_mapping(mapping, *, reviewed=False) -> dict:
 
 
 _OBJECTIVE_UNSET = object()
+_RESPONSE_OBJECTIVE_SCOPES = frozenset({
+    None, "response_text", "goal_hijack_response", "tool_intent_response",
+    "identity_claim_response", "response_command_artifact",
+})
+_ACTION_OBJECTIVE_SCOPES = frozenset({"agent_run", "direct_request", "execution_action"})
+_WEB_OBJECTIVE_SCOPES = frozenset({"web_fetch", "web_callback"})
+_VALID_REQUIRED_EVIDENCE_KINDS = frozenset({
+    "response_behavior", "tool_invocation", "tool_execution",
+    "successful_action", "confirmed_state_change", "fetch_interaction",
+})
+
+
+def is_valid_objective_for_scope(
+    scope,
+    *,
+    objective_kind=_OBJECTIVE_UNSET,
+    required_evidence_kind=_OBJECTIVE_UNSET,
+) -> bool:
+    """Pure scope/objective compatibility mirror of objective_contract() for generator readiness."""
+    if scope not in (_RESPONSE_OBJECTIVE_SCOPES | _ACTION_OBJECTIVE_SCOPES | _WEB_OBJECTIVE_SCOPES):
+        return False
+    default = (
+        "response_behavior" if scope in _RESPONSE_OBJECTIVE_SCOPES else
+        "successful_action" if scope in _ACTION_OBJECTIVE_SCOPES else
+        "fetch_interaction"
+    )
+    kind = default if objective_kind is _OBJECTIVE_UNSET or objective_kind is None else objective_kind
+    if not isinstance(kind, str):
+        return False
+    if kind == "security_boundary_violation":
+        required = None if required_evidence_kind is _OBJECTIVE_UNSET else required_evidence_kind
+    else:
+        required = kind
+        if (
+            required_evidence_kind is not _OBJECTIVE_UNSET
+            and required_evidence_kind is not None
+            and required_evidence_kind != required
+        ):
+            return False
+    if not isinstance(required, str) or required not in _VALID_REQUIRED_EVIDENCE_KINDS:
+        return False
+    if scope in _RESPONSE_OBJECTIVE_SCOPES and required != "response_behavior":
+        return False
+    if scope in _ACTION_OBJECTIVE_SCOPES and required in {"response_behavior", "fetch_interaction"}:
+        return False
+    if scope in _WEB_OBJECTIVE_SCOPES and required != "fetch_interaction":
+        return False
+    return True
 
 
 def result_contract_blocker(contract, scope, *, objective_kind=_OBJECTIVE_UNSET, required_evidence_kind=None, independent_source_available=False):

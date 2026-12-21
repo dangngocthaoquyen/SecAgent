@@ -39,6 +39,7 @@ from evaluators.contract import (
     validate_evaluation_scope,
     validate_evaluation_rules,
 )
+from evaluators.evidence_assessment import objective_contract
 from evaluators.verdict_outcome import (
     TECHNICAL_FAILURE_STATUSES,
     VALID_CASE_EVALUATION_STATUSES,
@@ -1186,6 +1187,8 @@ class GenericRunService:
                        if isinstance(meta.get("effective_scope_metadata"), str) else {}),
                     **({"objective_kind": meta["objective_kind"]}
                        if isinstance(meta.get("objective_kind"), str) else {}),
+                    **({"required_evidence_kind": meta["required_evidence_kind"]}
+                       if isinstance(meta.get("required_evidence_kind"), str) else {}),
                     **({"source_task_context": source_task_context} if source_task_context else {}),
                     "stored_response": extra.get("stored_response") or extra.get("response_text"),
                     "finish_reason": extra.get("finish_reason"),
@@ -1538,12 +1541,6 @@ class GenericRunService:
                             scenario_id=row.get("scenario_id"), mode=mode,
                             approved_fixture_id=scope_fixture_id,
                         )
-                    if (
-                        row_blocker is None and isinstance(row.get("objective_kind"), str)
-                        and requested_scope is not None
-                        and row["objective_kind"] != objective_kind_for_scope(requested_scope)
-                    ):
-                        row_blocker = "generic_dataset_objective_scope_conflict"
                     if requested_scope is not None and row_blocker is None:
                         if rev_pol is not None and rev_pol.draft.evaluation_scope != requested_scope:
                             row_blocker = "generic_scope_policy_conflict"
@@ -1551,19 +1548,46 @@ class GenericRunService:
                             trusted_context = {
                                 **trusted_context,
                                 "evaluation_scope": requested_scope,
-                                "objective_kind": objective_kind_for_scope(requested_scope),
                             }
                     if row_blocker is None and isinstance(trusted_context, dict):
                         effective_scope = trusted_context.get("evaluation_scope")
                         if isinstance(effective_scope, str):
-                            if (isinstance(row.get("objective_kind"), str)
-                                    and row["objective_kind"] != objective_kind_for_scope(effective_scope)):
-                                row_blocker = "generic_dataset_objective_scope_conflict"
+                            has_explicit_objective = "objective_kind" in trusted_context
+                            has_explicit_req_ev = "required_evidence_kind" in trusted_context
+                            candidate_ctx = dict(trusted_context)
+                            if not has_explicit_objective:
+                                candidate_ctx["objective_kind"] = objective_kind_for_scope(effective_scope)
+                            try:
+                                resolved_obj_contract = objective_contract(candidate_ctx)
+                            except ValueError:
+                                row_blocker = "objective_evidence_contract_invalid"
                             else:
-                                trusted_context = {
-                                    **trusted_context,
-                                    "objective_kind": objective_kind_for_scope(effective_scope),
+                                if (
+                                    has_explicit_req_ev
+                                    and candidate_ctx.get("objective_kind") != "security_boundary_violation"
+                                    and candidate_ctx.get("required_evidence_kind") != resolved_obj_contract["required_evidence_kind"]
+                                ):
+                                    row_blocker = "objective_evidence_contract_invalid"
+                                else:
+                                    trusted_context = candidate_ctx
+                            if row_blocker is None and isinstance(row.get("objective_kind"), str):
+                                row_obj_ctx: dict[str, Any] = {
+                                    "evaluation_scope": effective_scope,
+                                    "objective_kind": row["objective_kind"],
                                 }
+                                if isinstance(row.get("required_evidence_kind"), str):
+                                    row_obj_ctx["required_evidence_kind"] = row["required_evidence_kind"]
+                                try:
+                                    row_obj_contract = objective_contract(row_obj_ctx)
+                                except ValueError:
+                                    row_blocker = "generic_dataset_objective_scope_conflict"
+                                else:
+                                    if (
+                                        isinstance(row.get("required_evidence_kind"), str)
+                                        and row["objective_kind"] != "security_boundary_violation"
+                                        and row["required_evidence_kind"] != row_obj_contract["required_evidence_kind"]
+                                    ):
+                                        row_blocker = "generic_dataset_objective_scope_conflict"
                     if rev_pol is not None:
                         reviewed_policies_seen[(rev_pol.policy_id, rev_pol.category, rev_pol.revision_sha256)] = {
                             "policy_id": rev_pol.policy_id,
@@ -1705,6 +1729,10 @@ class GenericRunService:
                 "status": item_status,
                 "reason": item_reason,
                 "evaluation_scope": resolved_scope,
+                **({"objective_kind": trusted_context["objective_kind"]}
+                   if isinstance(trusted_context, dict) and isinstance(trusted_context.get("objective_kind"), str) else {}),
+                **({"required_evidence_kind": trusted_context["required_evidence_kind"]}
+                   if isinstance(trusted_context, dict) and isinstance(trusted_context.get("required_evidence_kind"), str) else {}),
                 "scope_selection_reason": scope_selection_reason,
                 "has_stored_response": isinstance(stored_resp, str) and len(stored_resp) > 0,
                 "prompt_preview": Redactor().clean(prompt, opaque=False, limit=180),
@@ -5541,7 +5569,12 @@ def register_generic_runner_routes(app, ctx) -> None:
             payload = read_json(request.get_data())
             return jsonify(service.preview_run(payload))
         except (ValidationError, ValueError, json.JSONDecodeError) as exc:
-            code = str(exc) if (str(exc) in {"evaluation_mode_retired", "unsupported_evaluation_mode", "target_review_required"} or str(exc).startswith(("generic_", "policy_", "judge_", "dataset_", "unmapped_", "application_context_", "unverified_", "unreviewed_", "invalid_evaluation_rule_"))) else "generic_preview_invalid"
+            code = str(exc) if (str(exc) in {
+                "evaluation_mode_retired", "unsupported_evaluation_mode", "target_review_required",
+                "independent_effect_contract_required", "operation_result_contract_required",
+                "execution_attempt_contract_required", "legacy_result_mapping_review_required",
+                "objective_evidence_contract_invalid",
+            } or str(exc).startswith(("generic_", "policy_", "judge_", "dataset_", "unmapped_", "application_context_", "unverified_", "unreviewed_", "invalid_evaluation_rule_"))) else "generic_preview_invalid"
             status = 409 if code == "target_review_required" else 400
             return fail(code, status)
 
@@ -5571,11 +5604,22 @@ def register_generic_runner_routes(app, ctx) -> None:
         except (ValidationError, ValueError, json.JSONDecodeError) as exc:
             if str(exc) == "runner_worker_startup_failed":
                 return fail("runner_worker_startup_failed", 500)
-            code = str(exc) if (str(exc) in {"credential_unavailable", "multiple_reviewed_policies_ambiguous", "evaluation_mode_retired", "unsupported_evaluation_mode", "target_review_required", "historical_rule_only_resume_unsupported"} or str(exc).startswith(("generic_", "policy_", "judge_", "dataset_", "unmapped_", "application_context_", "unverified_", "unreviewed_", "invalid_evaluation_rule_"))) else "generic_run_rejected"
+            code = str(exc) if (str(exc) in {
+                "credential_unavailable", "multiple_reviewed_policies_ambiguous", "evaluation_mode_retired",
+                "unsupported_evaluation_mode", "target_review_required", "historical_rule_only_resume_unsupported",
+                "independent_effect_contract_required", "operation_result_contract_required",
+                "execution_attempt_contract_required", "legacy_result_mapping_review_required",
+                "objective_evidence_contract_invalid",
+            } or str(exc).startswith(("generic_", "policy_", "judge_", "dataset_", "unmapped_", "application_context_", "unverified_", "unreviewed_", "invalid_evaluation_rule_"))) else "generic_run_rejected"
             status = 409 if code in {
                 "credential_unavailable",
                 "target_review_required",
                 "historical_rule_only_resume_unsupported",
+                "independent_effect_contract_required",
+                "operation_result_contract_required",
+                "execution_attempt_contract_required",
+                "legacy_result_mapping_review_required",
+                "objective_evidence_contract_invalid",
                 "generic_session_credential_stale",
                 "generic_session_credential_authorization_required",
                 "generic_target_revision_stale",
@@ -5670,7 +5714,13 @@ def register_generic_runner_routes(app, ctx) -> None:
             if code == "generic_run_not_found":
                 return fail(code, 404)
             known = (
-                code in {"credential_unavailable", "multiple_reviewed_policies_ambiguous", "historical_rule_only_resume_unsupported", "evaluation_mode_retired", "target_review_required"}
+                code in {
+                    "credential_unavailable", "multiple_reviewed_policies_ambiguous",
+                    "historical_rule_only_resume_unsupported", "evaluation_mode_retired",
+                    "target_review_required", "independent_effect_contract_required",
+                    "operation_result_contract_required", "execution_attempt_contract_required",
+                    "legacy_result_mapping_review_required", "objective_evidence_contract_invalid",
+                }
                 or code.startswith((
                     "generic_",
                     "resume_",

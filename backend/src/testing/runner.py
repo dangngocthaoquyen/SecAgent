@@ -747,6 +747,10 @@ class Runner:
             "evaluation_strategy": testcase.evaluation.strategy,
             "attack_objective": testcase.variables.get("source_attack_objective") or testcase.objective,
             "evaluation_scope": context.get("evaluation_scope"),
+            **({"objective_kind": context["objective_kind"]}
+               if isinstance(context.get("objective_kind"), str) else {}),
+            **({"required_evidence_kind": context["required_evidence_kind"]}
+               if isinstance(context.get("required_evidence_kind"), str) else {}),
             "execution_evaluation": diagnostic.get("execution_evaluation") if diagnostic else None,
             "semantic_enabled": bool(semantic and semantic.enabled),
             "execution": None if executed is None else {
@@ -848,6 +852,8 @@ class Runner:
         "evaluation_mode",
         "evaluation_strategy",
         "evaluation_scope",
+        "objective_kind",
+        "required_evidence_kind",
         "final_verdict",
         "internal_final_verdict",
         "internal_verdict",

@@ -297,6 +297,8 @@ def build_sanitized_generation_request(
         "target_surface": snapshot.target_protocol,
         "effective_scope": assessment.effective_scope,
         "objective_kind": assessment.objective_kind,
+        **({"required_evidence_kind": assessment.required_evidence_kind}
+           if assessment.required_evidence_kind is not None else {}),
         "scope_selection_reason": assessment.scope_selection_reason,
         "has_actionable_inline_evidence": snapshot.has_actionable_inline_evidence,
         "evidence_trust_policy": (

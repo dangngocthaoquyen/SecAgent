@@ -20,7 +20,13 @@ from typing import Any, Literal, Mapping
 from pydantic import Field
 
 from core.models.evidence_v2 import RESPONSE_ONLY_SCOPES
-from core.models.evidence_policy import EvidenceTrustPolicy, simulator_authoritative, describe_result_mapping, result_contract_blocker
+from core.models.evidence_policy import (
+    EvidenceTrustPolicy,
+    describe_result_mapping,
+    is_valid_objective_for_scope,
+    result_contract_blocker,
+    simulator_authoritative,
+)
 from generator.constants import (
     ASI_CODE_TO_CATEGORY,
     AsiCategory,
@@ -235,6 +241,7 @@ class AsiReadinessAssessment(StrictGeneratorModel):
     scenario_id: AttackScenarioId | None = None
     effective_scope: str | None = None
     objective_kind: str | None = None
+    required_evidence_kind: str | None = Field(default=None, exclude_if=lambda v: v is None)
     requested_scope: str | None = None
     scope_selection_reason: str | None = None
     scope_capability_state: CapabilityVerdict
@@ -1003,12 +1010,28 @@ def _assess_single_asi(
         if effective_scope is not None
         else "unknown"
     )
+    objective_contract_invalid = False
+    if (
+        effective_scope is not None
+        and policy is not None
+        and (policy.objective_kind is not None or policy.required_evidence_kind is not None)
+        and not is_valid_objective_for_scope(
+            effective_scope,
+            objective_kind=policy.objective_kind,
+            required_evidence_kind=policy.required_evidence_kind,
+        )
+    ):
+        objective_contract_invalid = True
+        add_blocker(
+            "objective_evidence_contract_invalid",
+            "Reviewed Policy objective_kind or required_evidence_kind is invalid or incompatible with the selected evaluation scope.",
+        )
     if (mode == "live" and snapshot.result_contract is not None
             and simulator_authoritative(snapshot.evidence_trust_policy)):
         result_blocker = result_contract_blocker(snapshot.result_contract, effective_scope,
             **({"objective_kind":policy.objective_kind} if policy and policy.objective_kind is not None else {}),
             required_evidence_kind=policy.required_evidence_kind if policy else None)
-        if result_blocker:
+        if result_blocker and not (objective_contract_invalid and result_blocker == "objective_evidence_contract_invalid"):
             add_blocker(result_blocker, "Review a versioned evidence result mapping for the declared objective before execution; no scope downgrade was applied.")
     scope_cap_prov: CapabilityProvenanceVerdict = (
         _resolve_scope_capability_provenance(effective_scope, snapshot)
@@ -1199,6 +1222,7 @@ def _assess_single_asi(
         effective_scope=effective_scope,
         objective_kind=(policy.objective_kind if policy and policy.objective_kind else
                         objective_kind_for_scope(effective_scope) if effective_scope else None),
+        required_evidence_kind=(policy.required_evidence_kind if policy and policy.required_evidence_kind else None),
         requested_scope=requested_scope,
         scope_selection_reason=scope_selection_reason,
         scope_capability_state=scope_cap_state,

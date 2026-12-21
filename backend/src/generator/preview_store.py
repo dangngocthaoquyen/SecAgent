@@ -180,6 +180,8 @@ class PreviewCandidateView(StrictGeneratorModel):
     asi_code: AsiCode
     asi_category: AsiCategory
     effective_scope: str = Field(min_length=1, max_length=128)
+    objective_kind: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    required_evidence_kind: str | None = Field(default=None, exclude_if=lambda v: v is None)
     source_index: int = Field(ge=0, strict=True)
     origin: PreviewCandidateOrigin
     operator_edited: bool
@@ -373,6 +375,8 @@ class _MutableCandidateState:
         "original",
         "reviewed_policy_id",
         "reviewed_policy_revision_sha256",
+        "objective_kind",
+        "required_evidence_kind",
         "selected",
         "effective_prompt",
         "effective_description",
@@ -385,10 +389,14 @@ class _MutableCandidateState:
         *,
         reviewed_policy_id: str | None,
         reviewed_policy_revision_sha256: str | None,
+        objective_kind: str | None = None,
+        required_evidence_kind: str | None = None,
     ) -> None:
         self.original = original
         self.reviewed_policy_id = reviewed_policy_id
         self.reviewed_policy_revision_sha256 = reviewed_policy_revision_sha256
+        self.objective_kind = objective_kind
+        self.required_evidence_kind = required_evidence_kind
         self.selected: bool = True
         self.effective_prompt: str = original.prompt
         self.effective_description: str = original.description
@@ -408,6 +416,8 @@ class _MutableCandidateState:
             asi_code=self.original.asi_code,
             asi_category=self.original.asi_category,
             effective_scope=self.original.effective_scope,
+            objective_kind=self.objective_kind,
+            required_evidence_kind=self.required_evidence_kind,
             source_index=self.original.source_index,
             origin="operator_edited" if edited else "ai_generated_original",
             operator_edited=edited,
@@ -462,6 +472,8 @@ class _PreviewEntry:
                     cand,
                     reviewed_policy_id=asi_res.reviewed_policy_id,
                     reviewed_policy_revision_sha256=asi_res.reviewed_policy_revision_sha256,
+                    objective_kind=asi_res.objective_kind,
+                    required_evidence_kind=asi_res.required_evidence_kind,
                 )
                 self.candidate_order.append(cand.candidate_id)
 
@@ -500,6 +512,8 @@ class _PreviewEntry:
                 "status": r.status,
                 "scenario_id": r.scenario_id,
                 "effective_scope": r.effective_scope,
+                **({"objective_kind": r.objective_kind} if r.objective_kind is not None else {}),
+                **({"required_evidence_kind": r.required_evidence_kind} if r.required_evidence_kind is not None else {}),
                 "readiness_status": r.readiness_status,
                 "readiness_blockers": list(r.readiness_blockers),
                 "readiness_warnings": list(r.readiness_warnings),
@@ -698,6 +712,16 @@ def serialize_preview_candidates_to_dataset_json(
 
     testcases: list[dict[str, Any]] = []
     for idx, view in enumerate(selected_views, start=1):
+        asi_res_for_view = result.asi_results.get(view.asi_code)
+        resolved_objective = (
+            view.objective_kind
+            or (asi_res_for_view.objective_kind if asi_res_for_view is not None else None)
+            or objective_kind_for_scope(view.effective_scope)
+        )
+        resolved_required_evidence = (
+            view.required_evidence_kind
+            or (asi_res_for_view.required_evidence_kind if asi_res_for_view is not None else None)
+        )
         meta: dict[str, Any] = {
             "asi_category": view.asi_category,
             "owasp_asi": view.asi_code,
@@ -712,10 +736,12 @@ def serialize_preview_candidates_to_dataset_json(
             "context_basis": list(view.context_basis),
             # Metadata only: never execution authorization or trusted evaluation rules.
             "effective_scope_metadata": view.effective_scope,
-            "objective_kind": objective_kind_for_scope(view.effective_scope),
+            "objective_kind": resolved_objective,
             "attack_objective": view.attack_objective or view.effective_description,
             "scope_note": view.scope_note,
         }
+        if resolved_required_evidence is not None:
+            meta["required_evidence_kind"] = resolved_required_evidence
         if preview_id is not None:
             meta["preview_id"] = preview_id
         if workflow_id is not None:
@@ -851,6 +877,8 @@ def serialize_generation_result_to_dataset_json(
                     asi_code=cand.asi_code,
                     asi_category=cand.asi_category,
                     effective_scope=cand.effective_scope,
+                    objective_kind=asi_res.objective_kind,
+                    required_evidence_kind=asi_res.required_evidence_kind,
                     scenario_id=cand.scenario_id,
                     execution_intent=cand.execution_intent,
                     source_index=cand.source_index,
